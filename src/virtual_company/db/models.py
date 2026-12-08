@@ -765,7 +765,7 @@ class EngagementRun(Base):
         nullable=False,
     )
     max_strategies: Mapped[int] = mapped_column(
-        Integer, nullable=False, default=1, server_default="1"
+        Integer, nullable=False, default=5, server_default="5"
     )
     status: Mapped[str] = mapped_column(String(32), nullable=False)
     error_message: Mapped[str | None] = mapped_column(Text)

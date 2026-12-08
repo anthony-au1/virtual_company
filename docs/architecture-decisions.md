@@ -180,9 +180,10 @@ or decision log was found to substantiate unrecorded history.
   repeatable asynchronous work; Outreach Generation is synchronous and
   persists successful drafts per contact.
 - **Constraints:** the data model contains nine Engagement tables; one target
-  per run and a maximum of five strategies are application-enforced. Outreach
-  has a configurable ten-contact maximum, no run/job record, and no sending or
-  delivery tracking. Engagement does not mutate Exploration source records.
+  per run and a strategy count from 1 through 10 (default 5) are
+  application-enforced. Outreach has a configurable ten-contact maximum, no
+  run/job record, and no sending or delivery tracking. Engagement does not
+  mutate Exploration source records.
 - **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
   pre-production schema; do not add a new revision or compatibility migration.
 - **Status:** Business contract approved; Phase 1 persistence and shared type

@@ -70,13 +70,13 @@ have multiple Engagement Runs. Its `name` and `description` remain editable.
 Its `exploration_id` may change only before its first Engagement Run is
 created.
 
-Each run uses one target company in MVP and has a default `max_strategies` of
-
-1. The application enforces a maximum of 5; the approved contract does not
-   specify a minimum. Strategy generation produces up to that number for the
-   selected target. The run and target have independent execution statuses and
-   timestamps. Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`,
-   `FAILED`, and `CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
+Each run uses one target company in MVP. `max_strategies` defaults to 5 and
+must be an integer from 1 through 10, inclusive. Phase 2 must enforce this
+range at the application boundary; it is not a database CHECK constraint.
+Strategy generation produces up to the requested number for the selected
+target. The run and target have independent execution statuses and timestamps.
+Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, and
+`CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
 
 For run, target, and discovery execution, work moves from `QUEUED` to
 `RUNNING`, then to one terminal status from the allowed vocabulary. Cancellation
@@ -182,7 +182,8 @@ do not claim exported telemetry unless the runtime configures it.
 ## MVP limits and exclusions
 
 - One target company per Engagement Run, enforced by the application only.
-- At most five requested strategies; default one; no DB CHECK for the limit.
+- Strategy count defaults to 5 and is limited to 1–10 by application
+  validation; no database CHECK enforces the range.
 - JSONB target roles; no separate target-role entity.
 - Repeatable, run-scoped discovery; no global contact registry or cross-run
   deduplication.
@@ -211,8 +212,8 @@ Future implementation is acceptable only when all of the following hold:
 
 1. Exactly these nine Engagement tables implement the approved field contract;
    no unapproved entity, status, field, or workflow is added.
-2. The DB does not enforce one target per run or `max_strategies <= 5`; the
-   application enforces both MVP limits.
+2. The DB does not enforce one target per run or the `max_strategies` range;
+   the application enforces one target and `1 <= max_strategies <= 10`.
 3. Exploration provenance is validated in services, and Engagement never
    mutates the source Exploration facts or hypotheses.
 4. Run completion ends at strategy generation. Strategy finalization is one
@@ -234,7 +235,6 @@ Future implementation is acceptable only when all of the following hold:
 
 The approved contract does not define API route and payload shapes, exact
 criteria for assigning `PARTIALLY_COMPLETED` versus `FAILED` to strategy
-generation, a minimum value for `max_strategies`, intra-discovery-run duplicate
-handling, or whether strategy content can be edited after generation. Resolve
-these before the corresponding implementation decisions are made; do not infer
-them from Exploration.
+generation, intra-discovery-run duplicate handling, or whether strategy
+content can be edited after generation. Resolve these before the corresponding
+implementation decisions are made; do not infer them from Exploration.

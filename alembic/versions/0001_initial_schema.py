@@ -602,7 +602,7 @@ def upgrade() -> None:
         "engagement_run",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("engagement_id", postgresql.UUID(as_uuid=True), nullable=False),
-        sa.Column("max_strategies", sa.Integer(), server_default="1", nullable=False),
+        sa.Column("max_strategies", sa.Integer(), server_default="5", nullable=False),
         sa.Column("status", sa.String(32), nullable=False),
         sa.Column("error_message", sa.Text()),
         sa.Column(

@@ -659,7 +659,7 @@ One background strategy-generation execution for an Engagement Campaign.
 |------------------|-----------------|--------------------------|--------------------------------------------------------------------------------|
 | `id`             | UUID            | NO; PK                   | Run identifier                                                                 |
 | `engagement_id`  | UUID            | NO; FK → `engagement.id` | Owning Engagement Campaign                                                     |
-| `max_strategies` | INTEGER         | NO; DEFAULT `1`          | Requested maximum number of strategies                                         |
+| `max_strategies` | INTEGER         | NO; DEFAULT `5`          | Requested maximum number of strategies; valid application range is 1–10        |
 | `status`         | VARCHAR(32)     | NO                       | `QUEUED`, `RUNNING`, `COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `CANCELLED` |
 | `error_message`  | TEXT            | YES                      | Concise sanitized run failure reason                                           |
 | `created_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`      | Creation time                                                                  |
@@ -668,10 +668,11 @@ One background strategy-generation execution for an Engagement Campaign.
 | `updated_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`      | Last update time                                                               |
 
 Database relationship: one `engagement` may have many `engagement_run` rows.
-The application caps `max_strategies` at 5; no database CHECK constraint for
-that maximum is approved. Run error text must not contain stack traces, secrets,
-full prompts, or raw provider responses. Indexes: primary-key index on (`id`)
-and `ix_engagement_run_engagement_id` (`engagement_id`).
+The approved application contract requires `1 <= max_strategies <= 10`; Phase 2
+will implement this validation. No database CHECK constraint enforces the
+range. Run error text must not contain stack traces, secrets, full prompts, or
+raw provider responses. Indexes: primary-key index on (`id`) and
+`ix_engagement_run_engagement_id` (`engagement_id`).
 
 ### `engagement_target`
 
@@ -892,10 +893,10 @@ Database constraints are the primary keys, including the two composite primary
 keys, and the declared foreign keys. All Engagement foreign keys use
 `ON DELETE RESTRICT` so database deletion cannot bypass protected-history
 checks. No additional unique or CHECK constraints are added to Engagement
-tables. The one-target limit and `max_strategies` maximum of 5 remain
-application rules. The association primary keys support lookups by their first
-column; reverse indexes support lookup by the referenced Exploration
-Hypothesis. No redundant index is added for either leading primary-key column.
+tables. The one-target limit and `max_strategies` range of 1–10 are application
+rules. The association primary keys support lookups by their first column;
+reverse indexes support lookup by the referenced Exploration Hypothesis. No
+redundant index is added for either leading primary-key column.
 
 Implemented secondary indexes are:
 
