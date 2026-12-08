@@ -614,3 +614,281 @@ Exploration Evidence, Fact, and Hypothesis writes lock the live execution row th
 invalidate ownership during a result transaction. There are no automatic retries, checkpoints, resumes, or multiple
 attempts. Stale reconciliation fails the execution and, in the same transaction, marks its corresponding business run
 FAILED only when that run is nonterminal. Business runs without an execution record are outside reconciliation.
+
+The values `research` and `exploration` above describe the currently implemented
+workflow types. The approved Engagement design adds background Engagement
+execution using this shared infrastructure. Phase 1 must update the
+`workflow_type` database constraint in `alembic/versions/0001_initial_schema.py`
+and its corresponding ORM constraint to admit the Engagement background
+workflow type or types selected during implementation. This is a future
+integration; it does not mean Engagement is currently registered or running.
+Outreach Generation is synchronous and must not create a
+`workflow_execution` record.
+
+## Engagement entities (approved, not yet implemented)
+
+Engagement persists nine tables. Engagement Campaigns belong to Explorations;
+Engagement Runs and targets select Exploration company observations and
+Hypotheses; generated strategies link back to supporting Hypotheses; repeatable
+Contact Discovery Runs own their contacts; contacts own editable outreach
+drafts. The database stores the declared foreign-key relationships. Cross-row
+provenance rules, including whether an observation and its selected Hypotheses
+belong to the same Exploration context, are enforced by the application.
+
+### `engagement`
+
+An Engagement Campaign definition associated with one Exploration Campaign.
+
+| Column           | PostgreSQL type | Nullable / default        | Description                 |
+|------------------|-----------------|---------------------------|-----------------------------|
+| `id`             | UUID            | NO; PK                    | Engagement identifier       |
+| `name`           | VARCHAR(255)    | NO                        | Campaign name               |
+| `description`    | TEXT            | YES                       | Optional description        |
+| `exploration_id` | UUID            | NO; FK → `exploration.id` | Parent Exploration Campaign |
+| `created_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`       | Creation time               |
+| `updated_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`       | Last update time            |
+
+Database relationship: one `exploration` may have many `engagement` rows.
+Indexes: primary-key index on (`id`). No secondary index is approved yet.
+
+### `engagement_run`
+
+One background strategy-generation execution for an Engagement Campaign.
+
+| Column           | PostgreSQL type | Nullable / default       | Description                                                                    |
+|------------------|-----------------|--------------------------|--------------------------------------------------------------------------------|
+| `id`             | UUID            | NO; PK                   | Run identifier                                                                 |
+| `engagement_id`  | UUID            | NO; FK → `engagement.id` | Owning Engagement Campaign                                                     |
+| `max_strategies` | INTEGER         | NO; DEFAULT `1`          | Requested maximum number of strategies                                         |
+| `status`         | VARCHAR(32)     | NO                       | `QUEUED`, `RUNNING`, `COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `CANCELLED` |
+| `error_message`  | TEXT            | YES                      | Concise sanitized run failure reason                                           |
+| `created_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`      | Creation time                                                                  |
+| `started_at`     | TIMESTAMPTZ     | YES                      | Execution start time                                                           |
+| `completed_at`   | TIMESTAMPTZ     | YES                      | Terminal time                                                                  |
+| `updated_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`      | Last update time                                                               |
+
+Database relationship: one `engagement` may have many `engagement_run` rows.
+The application caps `max_strategies` at 5; no database CHECK constraint for
+that maximum is approved. Run error text must not contain stack traces, secrets,
+full prompts, or raw provider responses. Indexes: primary-key index on (`id`).
+No secondary index is approved yet.
+
+### `engagement_target`
+
+The selected Exploration company observation processed by an Engagement Run.
+
+| Column                   | PostgreSQL type | Nullable / default                | Description                                             |
+|--------------------------|-----------------|-----------------------------------|---------------------------------------------------------|
+| `id`                     | UUID            | NO; PK                            | Target identifier                                       |
+| `engagement_run_id`      | UUID            | NO; FK → `engagement_run.id`      | Parent Engagement Run                                   |
+| `exploration_company_id` | UUID            | NO; FK → `exploration_company.id` | Selected company observation                            |
+| `status`                 | VARCHAR(32)     | NO                                | `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` |
+| `error_message`          | TEXT            | YES                               | Concise sanitized target failure reason                 |
+| `created_at`             | TIMESTAMPTZ     | NO; DEFAULT `now()`               | Creation time                                           |
+| `started_at`             | TIMESTAMPTZ     | YES                               | Execution start time                                    |
+| `completed_at`           | TIMESTAMPTZ     | YES                               | Terminal time                                           |
+| `updated_at`             | TIMESTAMPTZ     | NO; DEFAULT `now()`               | Last update time                                        |
+
+Database relationships: one `engagement_run` may have multiple target rows;
+each target references one `exploration_company`. MVP permits one selected
+target per run through application validation only; no unique or CHECK
+constraint enforcing that limit is approved. Indexes: primary-key index on (`id`). No secondary index is approved yet.
+
+### `engagement_target_hypothesis`
+
+Associates a selected target with a selected Exploration Hypothesis.
+
+| Column                      | PostgreSQL type | Nullable / default                                 | Description         |
+|-----------------------------|-----------------|----------------------------------------------------|---------------------|
+| `engagement_target_id`      | UUID            | NO; PK component; FK → `engagement_target.id`      | Selected target     |
+| `exploration_hypothesis_id` | UUID            | NO; PK component; FK → `exploration_hypothesis.id` | Selected Hypothesis |
+| `created_at`                | TIMESTAMPTZ     | NO; DEFAULT `now()`                                | Creation time       |
+| `updated_at`                | TIMESTAMPTZ     | NO; DEFAULT `now()`                                | Last update time    |
+
+The two foreign-key columns form the composite primary key. This creates a
+many-to-many association at the database level. The database FKs do not assert
+that the Hypothesis belongs to the target observation; the application must
+validate that provenance. Indexes: composite primary-key index on (`engagement_target_id`, `exploration_hypothesis_id`);
+no other index is
+approved yet.
+
+### `engagement_strategy`
+
+A generated strategy for an Engagement target, with a proposed, approved, or
+discarded selection status.
+
+| Column                 | PostgreSQL type | Nullable / default              | Description                                  |
+|------------------------|-----------------|---------------------------------|----------------------------------------------|
+| `id`                   | UUID            | NO; PK                          | Strategy identifier                          |
+| `engagement_target_id` | UUID            | NO; FK → `engagement_target.id` | Target this strategy addresses               |
+| `name`                 | VARCHAR(255)    | NO                              | Strategy name                                |
+| `value_proposition`    | TEXT            | NO                              | Value proposition                            |
+| `outreach_angle`       | TEXT            | NO                              | Outreach angle                               |
+| `target_roles`         | JSONB           | NO                              | Array of target-role objects described below |
+| `reasoning`            | TEXT            | YES                             | Strategy reasoning                           |
+| `status`               | VARCHAR(32)     | NO                              | `PROPOSED`, `APPROVED`, `DISCARDED`          |
+| `created_at`           | TIMESTAMPTZ     | NO; DEFAULT `now()`             | Creation time                                |
+| `updated_at`           | TIMESTAMPTZ     | NO; DEFAULT `now()`             | Last update time                             |
+
+`target_roles` is a JSON array of objects with `role`, `priority`, and `reason`:
+
+```json
+[
+  {
+    "role": "Head of Product",
+    "priority": 1,
+    "reason": "Responsible for product direction and integration priorities"
+  },
+  {
+    "role": "CTO",
+    "priority": 2,
+    "reason": "Responsible for technical architecture and platform integrations"
+  }
+]
+```
+
+Approved structure rules: `role` and `reason` are nonempty; `priority` is a
+positive integer unique within the strategy; an empty array is allowed when no
+defensible roles can be identified. These JSON shape rules are application
+validation, not additional database constraints. MVP does not use a separate
+target-role table. Indexes: primary-key index on (`id`). No secondary index is
+approved yet.
+
+### `engagement_strategy_hypothesis`
+
+Associates a generated strategy with its supporting Exploration Hypotheses.
+
+| Column                      | PostgreSQL type | Nullable / default                                 | Description           |
+|-----------------------------|-----------------|----------------------------------------------------|-----------------------|
+| `engagement_strategy_id`    | UUID            | NO; PK component; FK → `engagement_strategy.id`    | Strategy              |
+| `exploration_hypothesis_id` | UUID            | NO; PK component; FK → `exploration_hypothesis.id` | Supporting Hypothesis |
+| `created_at`                | TIMESTAMPTZ     | NO; DEFAULT `now()`                                | Creation time         |
+| `updated_at`                | TIMESTAMPTZ     | NO; DEFAULT `now()`                                | Last update time      |
+
+The two foreign-key columns form the composite primary key. This is a
+many-to-many association. Application validation must confirm each linked
+Hypothesis belongs to the strategy's target observation. Indexes: composite
+primary-key index on (`engagement_strategy_id`, `exploration_hypothesis_id`);
+no other index is approved yet.
+
+### `engagement_contact_discovery_run`
+
+One repeatable asynchronous Contact Discovery invocation for an approved
+strategy.
+
+| Column                   | PostgreSQL type | Nullable / default                | Description                                             |
+|--------------------------|-----------------|-----------------------------------|---------------------------------------------------------|
+| `id`                     | UUID            | NO; PK                            | Discovery Run identifier                                |
+| `engagement_strategy_id` | UUID            | NO; FK → `engagement_strategy.id` | Associated approved strategy                            |
+| `status`                 | VARCHAR(32)     | NO                                | `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED` |
+| `error_message`          | TEXT            | YES                               | Concise sanitized failure reason                        |
+| `created_at`             | TIMESTAMPTZ     | NO; DEFAULT `now()`               | Creation time                                           |
+| `started_at`             | TIMESTAMPTZ     | YES                               | Execution start time                                    |
+| `completed_at`           | TIMESTAMPTZ     | YES                               | Terminal time                                           |
+| `updated_at`             | TIMESTAMPTZ     | NO; DEFAULT `now()`               | Last update time                                        |
+
+Database relationship: one `engagement_strategy` may have many discovery runs.
+Indexes: primary-key index on (`id`). No secondary index is approved yet.
+
+### `engagement_contact`
+
+A person discovered for one Contact Discovery Run, with evidence URLs and
+verification status.
+
+| Column                | PostgreSQL type | Nullable / default                             | Description                                    |
+|-----------------------|-----------------|------------------------------------------------|------------------------------------------------|
+| `id`                  | UUID            | NO; PK                                         | Contact identifier                             |
+| `discovery_run_id`    | UUID            | NO; FK → `engagement_contact_discovery_run.id` | Owning discovery run                           |
+| `full_name`           | VARCHAR(255)    | NO                                             | Person's name                                  |
+| `job_title`           | VARCHAR(255)    | YES                                            | Job title                                      |
+| `company_name`        | VARCHAR(255)    | YES                                            | Company name                                   |
+| `email`               | VARCHAR(320)    | YES                                            | Email address                                  |
+| `linkedin_url`        | TEXT            | YES                                            | LinkedIn URL                                   |
+| `source_urls`         | JSONB           | NO; DEFAULT `'[]'::jsonb`                      | Array of evidence source objects               |
+| `discovery_reason`    | TEXT            | YES                                            | Why the person is relevant to the strategy     |
+| `verification_status` | VARCHAR(32)     | NO                                             | `VERIFIED`, `PARTIALLY_VERIFIED`, `UNVERIFIED` |
+| `created_at`          | TIMESTAMPTZ     | NO; DEFAULT `now()`                            | Creation time                                  |
+| `updated_at`          | TIMESTAMPTZ     | NO; DEFAULT `now()`                            | Last update time                               |
+
+Each `source_urls` item contains a URL and its description. Representative
+value:
+
+```json
+[
+  {
+    "url": "https://acme.example/about/leadership",
+    "description": "Company leadership page listing John Smith as CTO"
+  },
+  {
+    "url": "https://news.example/acme-new-cto",
+    "description": "Article announcing John Smith's appointment as CTO"
+  },
+  {
+    "url": "https://events.example/speakers/john-smith",
+    "description": "Conference speaker profile confirming his role"
+  }
+]
+```
+
+Database relationship: one discovery run may have many contacts. No global
+contact registry or cross-run uniqueness constraint is approved; the same
+person may appear in different discovery runs. Indexes: primary-key index on (`id`). No secondary index is approved yet.
+
+### `engagement_outreach_draft`
+
+An editable generated outreach message owned by one discovered contact.
+
+| Column                  | PostgreSQL type | Nullable / default               | Description                 |
+|-------------------------|-----------------|----------------------------------|-----------------------------|
+| `id`                    | UUID            | NO; PK                           | Draft identifier            |
+| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact receiving the draft |
+| `message_type`          | VARCHAR(32)     | NO                               | `INITIAL`, `FOLLOW_UP`      |
+| `channel`               | VARCHAR(32)     | NO                               | `EMAIL`, `LINKEDIN`         |
+| `subject`               | TEXT            | YES                              | Optional subject            |
+| `body`                  | TEXT            | NO                               | Message body                |
+| `created_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Creation time               |
+| `updated_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Last update time            |
+
+Database relationship: one contact may have multiple drafts. No draft status,
+sequence order, sending/delivery fields, or outreach job/run table is part of
+the approved schema. Indexes: primary-key index on (`id`). No secondary index
+is approved yet.
+
+### Engagement relationship diagram
+
+```mermaid
+erDiagram
+    exploration ||--o{ engagement: owns
+    engagement ||--o{ engagement_run: has
+    engagement_run ||--o{ engagement_target: processes
+    exploration_company ||--o{ engagement_target: selected_as
+    engagement_target ||--o{ engagement_target_hypothesis: selects
+    exploration_hypothesis ||--o{ engagement_target_hypothesis: selected_for
+    engagement_target ||--o{ engagement_strategy: proposes
+    engagement_strategy ||--o{ engagement_strategy_hypothesis: supported_by
+    exploration_hypothesis ||--o{ engagement_strategy_hypothesis: supports
+    engagement_strategy ||--o{ engagement_contact_discovery_run: discovers
+    engagement_contact_discovery_run ||--o{ engagement_contact: finds
+    engagement_contact ||--o{ engagement_outreach_draft: receives
+```
+
+The database relationships above are ordinary foreign keys and composite
+association keys. They do not encode application provenance rules such as the
+selected Hypothesis belonging to the selected observation or that observation
+belonging to the Engagement's parent Exploration.
+
+### Engagement constraints and indexes
+
+Approved database constraints are the primary keys, including the two composite
+primary keys, and the foreign keys listed in the table definitions. No other
+unique, CHECK, or one-target-per-run constraint is approved. The one-target
+limit and `max_strategies` maximum of 5 are application rules. No secondary
+index set has been approved yet. Primary keys provide their normal PostgreSQL
+indexes; whether additional indexes are needed for foreign-key lookups or
+workflow queries will be finalized during Phase 1 from actual access paths.
+Do not treat unfinalized secondary indexes as part of this approved contract.
+
+The schema changes are approved for the pre-production project by modifying
+`alembic/versions/0001_initial_schema.py`; no new revision or compatibility
+migration is planned. Do not alter backup/restore compatibility shims in this
+work.

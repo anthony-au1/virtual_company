@@ -38,19 +38,18 @@ optional.
 
 - Root-level Exploration implementation/audit reports remain historical
   artifacts. They are not canonical current specifications.
-- The task framing identifies Engagement as the next workflow focus. That
-  priority is a supplied development direction; no Engagement requirements or
-  architecture are recorded as approved in source by this document.
-- Improvements such as durable workflow resume, richer OpenTelemetry export,
-  and Engagement are not recorded as approved or scheduled features here.
+- Engagement's approved business behavior is in
+  `docs/workflows/engagement-specification.md`; its database contract is in
+  `docs/database-schema.md`. Implementation has not begun.
+- Improvements such as durable workflow resume and richer OpenTelemetry export
+  are not recorded as approved or scheduled features here.
 
 ## Immediate priorities
 
 1. Maintain the canonical documentation when Research, Exploration, shared
    execution, or data contracts change.
-2. Before Engagement implementation, establish its business requirements and
-   acceptance criteria; do not derive them from Exploration's conceptual
-   boundary text.
+2. Implement Engagement only against its approved specification; do not derive
+   additional requirements from Exploration's conventions.
 3. For operational/reliability work, decide explicitly whether stale runs
    should remain terminal failures or gain a separately designed recovery
    mechanism. Current implementation does not resume graphs.

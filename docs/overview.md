@@ -42,17 +42,18 @@ The product name used in current documentation is **Virtual Company**.
 Research → Exploration → Engagement
 ```
 
-| Workflow    | Status          | Implemented boundary                                                                                                                                                                                                                                                                    |
-|-------------|-----------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Research    | Implemented     | Campaign discovery and investigation, Evidence persistence, qualification evidence extraction, deterministic qualification, run results.                                                                                                                                                |
-| Exploration | Implemented     | Business Context and obligation generation, selected-company runs, company-by-obligation research, Evidence, Facts, Hypotheses, and results. A terminal completed status does not certify that every external fetch succeeded or that every generated claim was independently verified. |
-| Engagement  | Not implemented | No Engagement workflow, API, persistence model, service, or frontend feature was found in the inspected repository. The term appears as a conceptual boundary in Exploration material only. No Engagement architecture or contract is established here.                                 |
+| Workflow    | Status                    | Implemented boundary                                                                                                                                                                                                                                                                                                                                           |
+|-------------|---------------------------|----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Research    | Implemented               | Campaign discovery and investigation, Evidence persistence, qualification evidence extraction, deterministic qualification, run results.                                                                                                                                                                                                                       |
+| Exploration | Implemented               | Business Context and obligation generation, selected-company runs, company-by-obligation research, Evidence, Facts, Hypotheses, and results. A terminal completed status does not certify that every external fetch succeeded or that every generated claim was independently verified.                                                                        |
+| Engagement  | Approved; not implemented | Approved business behavior is in [Engagement Workflow Specification](workflows/engagement-specification.md), and the persisted data contract is in [Database schema](database-schema.md#engagement-entities-approved-not-yet-implemented). No Engagement workflow, API, persistence model, service, or frontend feature was found in the inspected repository. |
 
 Research feeds Exploration through persisted ResearchRun and qualification
 results. Exploration creates its own run-scoped company associations and
-derived records; it does not revise Research output. The intended product
-sequence beyond Exploration is conceptual only until an Engagement feature is
-specified and implemented.
+derived records; it does not revise Research output. The approved Engagement
+contract extends the conceptual sequence by consuming selected Exploration
+company observations and hypotheses without changing them; implementation
+remains future work.
 
 ## Main user journeys
 

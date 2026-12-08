@@ -169,11 +169,32 @@ or decision log was found to substantiate unrecorded history.
   `repositories/workflow_execution.py`, README worker notes, Exploration graph
   branch/finalization logic.
 
+## Approved Engagement workflow contract
+
+- **Decision:** Engagement belongs to one Exploration Campaign and consumes
+  selected Exploration company observations and hypotheses. Approved business
+  behavior is maintained in `docs/workflows/engagement-specification.md`; the
+  canonical database definitions are in `docs/database-schema.md`.
+- **Lifecycle:** strategy generation is an asynchronous Engagement Run;
+  approval is a separate atomic selection operation; Contact Discovery is
+  repeatable asynchronous work; Outreach Generation is synchronous and
+  persists successful drafts per contact.
+- **Constraints:** the data model contains nine Engagement tables; one target
+  per run and a maximum of five strategies are application-enforced. Outreach
+  has a configurable ten-contact maximum, no run/job record, and no sending or
+  delivery tracking. Engagement does not mutate Exploration source records.
+- **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
+  pre-production schema; do not add a new revision or compatibility migration.
+- **Status:** Approved; not implemented.
+- **Evidence:** `docs/workflows/engagement-specification.md` (approved task
+  contract).
+
 ## Deferred work and unverified rationale
 
-- Engagement has no implemented workflow. Its requirements and architecture
-  are not established; no permanent design constraint is inferred from
-  Exploration prompt boundary text.
+- Engagement approved requirements are
+  recorded in `docs/workflows/engagement-specification.md`; implementation
+  behavior must not be inferred from Exploration where the specification is
+  silent.
 - Durable graph checkpoint/resume, automatic stale-task requeue, and external
   OTel export are not present in the inspected runtime. They are limitations,
   not approved roadmap commitments.

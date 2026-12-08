@@ -24,6 +24,9 @@ implementation disagree.
   investigation, evidence, and qualification.
 - [Exploration Workflow](workflows/exploration.md) — business context,
   obligations, company investigation, Evidence, Facts, and Hypotheses.
+- [Engagement Workflow Specification](workflows/engagement-specification.md) —
+  approved Engagement business lifecycle, validation, generation behavior,
+  deletion, and MVP constraints.
 - [Frontend](frontend.md) — routes, feature modules, API transport, user
   journeys, and presentation behavior.
 - [AI and integrations](ai-and-integrations.md) — LLM providers, web search,
@@ -57,15 +60,16 @@ a prompt, a historical task report, or a proposed feature.
 For a normal coding task, read root `AGENTS.md`, this index, [Overview](overview.md),
 and [Architecture](architecture.md), then load the following relevant documents:
 
-| Task                                    | Additional reading                                                                                                                                                                                                      |
-|-----------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Research workflow                       | [Research](workflows/research.md), [Workflow execution](workflow-execution.md), [Database schema](database-schema.md); add [AI and integrations](ai-and-integrations.md) for prompts/providers/search/fetch.            |
-| Exploration workflow                    | [Exploration](workflows/exploration.md), [Workflow execution](workflow-execution.md), [Database schema](database-schema.md); add [AI and integrations](ai-and-integrations.md) and [Frontend](frontend.md) as relevant. |
-| Shared execution/worker                 | [Workflow execution](workflow-execution.md), [Database schema](database-schema.md), and the affected workflow guide.                                                                                                    |
-| Database/persistence                    | [Database schema](database-schema.md), relevant workflow guide, and [Development and operations](development-and-operations.md) for migration verification.                                                             |
-| Frontend                                | [Frontend](frontend.md), [`frontend/AGENTS.md`](../frontend/AGENTS.md), and the matching workflow guide/API implementation.                                                                                             |
-| LLM, search, or web fetching            | [AI and integrations](ai-and-integrations.md) and the workflow guide using that integration.                                                                                                                            |
-| Infrastructure/configuration/operations | [Development and operations](development-and-operations.md), then the relevant README and configuration files.                                                                                                          |
+| Task                                    | Additional reading                                                                                                                                                                                                                                                                   |
+|-----------------------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Research workflow                       | [Research](workflows/research.md), [Workflow execution](workflow-execution.md), [Database schema](database-schema.md); add [AI and integrations](ai-and-integrations.md) for prompts/providers/search/fetch.                                                                         |
+| Exploration workflow                    | [Exploration](workflows/exploration.md), [Workflow execution](workflow-execution.md), [Database schema](database-schema.md); add [AI and integrations](ai-and-integrations.md) and [Frontend](frontend.md) as relevant.                                                              |
+| Engagement workflow                     | [Engagement specification](workflows/engagement-specification.md) for business behavior, [Database schema](database-schema.md#engagement-entities-approved-not-yet-implemented) for persisted structure, and [Workflow execution](workflow-execution.md) for shared worker behavior. |
+| Shared execution/worker                 | [Workflow execution](workflow-execution.md), [Database schema](database-schema.md), and the affected workflow guide.                                                                                                                                                                 |
+| Database/persistence                    | [Database schema](database-schema.md), relevant workflow guide, and [Development and operations](development-and-operations.md) for migration verification.                                                                                                                          |
+| Frontend                                | [Frontend](frontend.md), [`frontend/AGENTS.md`](../frontend/AGENTS.md), and the matching workflow guide/API implementation.                                                                                                                                                          |
+| LLM, search, or web fetching            | [AI and integrations](ai-and-integrations.md) and the workflow guide using that integration.                                                                                                                                                                                         |
+| Infrastructure/configuration/operations | [Development and operations](development-and-operations.md), then the relevant README and configuration files.                                                                                                                                                                       |
 
 Inspect referenced source and tests before implementation. When a task changes
 contracts or behavior, update the affected canonical documentation alongside
@@ -90,6 +94,13 @@ Recovery.
 4. Canonical docs explain navigation, business meaning, and verified design
    context; update them when code changes.
 5. Historical reports and prior conversations are context only.
+
+For approved Engagement business behavior before implementation, use the
+[Engagement Workflow Specification](workflows/engagement-specification.md).
+Use [Database schema](database-schema.md#engagement-entities-approved-not-yet-implemented)
+for its canonical persisted data contract. Once implemented, code establishes
+runtime behavior while both documents remain the approved contracts for their
+respective concerns and should be updated alongside approved changes.
 
 ## Maintenance expectations
 

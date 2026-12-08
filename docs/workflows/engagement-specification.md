@@ -1,0 +1,237 @@
+# Engagement Workflow Specification
+
+**Status:** Approved product and data contract; Engagement is not implemented.
+This document is authoritative for Engagement business behavior. The canonical
+source for database table definitions is
+[`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-not-yet-implemented).
+
+## Purpose and relationship to Exploration
+
+Engagement turns a selected company observation and its supporting Exploration
+Hypotheses into proposed outreach strategies, then finds relevant people and
+creates editable outreach drafts. It belongs to one Exploration Campaign and
+consumes its persisted `exploration_company` observations and
+`exploration_hypothesis` records. Engagement is downstream and read-only with
+respect to Exploration: it must not alter the source Evidence, Facts, or
+Hypotheses. A selected hypothesis must belong to the selected company
+observation; enforce this provenance in the service layer.
+
+Engagement Campaigns are reusable definitions. Engagement Runs are background
+executions that end when strategy generation ends. Strategy approval,
+Contact Discovery, and Outreach Generation are separate later operations and
+must not change or reopen the Engagement Run.
+
+## Engagement entities and relationship overview
+
+The nine persisted entities are `engagement`, `engagement_run`,
+`engagement_target`, `engagement_target_hypothesis`, `engagement_strategy`,
+`engagement_strategy_hypothesis`, `engagement_contact_discovery_run`,
+`engagement_contact`, and `engagement_outreach_draft`. Their column definitions,
+types, defaults, keys, JSONB structures, database relationships, and index
+status are documented in the [Engagement schema section](../database-schema.md#engagement-entities-approved-not-yet-implemented).
+That section is the canonical source for database table definitions; this
+workflow specification does not duplicate them.
+
+```text
+exploration
+    |
+    | 1:N
+    v
+engagement 1:N engagement_run 1:N engagement_target ──> exploration_company
+                                  | 1:N
+                                  v
+                           engagement_strategy
+                             | 1:N      | N:M exploration_hypothesis
+                             v
+                  engagement_contact_discovery_run
+                             | 1:N
+                             v
+                    engagement_contact 1:N engagement_outreach_draft
+
+engagement_target N:M exploration_hypothesis
+```
+
+Database foreign keys establish persisted links to `exploration`,
+`exploration_company`, and `exploration_hypothesis`. Application services
+validate that selected hypotheses belong to the selected company observation
+and that the observation belongs to the Engagement's parent Exploration. See
+the schema section for composite association keys and database-level
+relationship details. The application also validates `target_roles` against
+the approved JSON structure and rules documented there.
+
+## Lifecycle and behavior
+
+### Engagement Campaign and Run
+
+An Engagement Campaign belongs to exactly one Exploration Campaign and can
+have multiple Engagement Runs. Its `name` and `description` remain editable.
+Its `exploration_id` may change only before its first Engagement Run is
+created.
+
+Each run uses one target company in MVP and has a default `max_strategies` of
+1. The application enforces a maximum of 5; the approved contract does not
+specify a minimum. Strategy generation produces up to that number for the
+selected target. The run and target have independent execution statuses and
+timestamps. Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`,
+`FAILED`, and `CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
+
+For run, target, and discovery execution, work moves from `QUEUED` to
+`RUNNING`, then to one terminal status from the allowed vocabulary. Cancellation
+may terminate queued or running work. Terminal execution records do not reopen;
+a new Engagement Run or Contact Discovery invocation creates a new record.
+The precise conditions for choosing `PARTIALLY_COMPLETED` or `FAILED` during
+strategy generation remain an implementation question.
+
+Strategy generation is background work using the existing TaskIQ infrastructure
+and established LangGraph patterns where appropriate. The Engagement Run
+terminates when strategy generation finishes. Approval, discovery, and outreach
+are outside that run lifecycle. Run-level errors describe run failures; target
+errors describe target failures. Error text is concise and sanitized.
+
+### Strategy review and approval
+
+Generated strategies start as `PROPOSED`. The user finalizes the complete
+selection in one operation: selected strategies become `APPROVED`, and every
+unselected strategy in that selection becomes `DISCARDED`. No strategy remains
+`PROPOSED` after finalization. If the user leaves without confirming, strategies
+remain `PROPOSED`. Approval is atomic at the selection level. Only `APPROVED`
+strategies can start Contact Discovery. Approval does not alter Engagement Run
+status. No additional approval states are permitted.
+
+### Contact Discovery
+
+Contact Discovery is a repeatable asynchronous operation for an approved
+strategy. Use TaskIQ and established LangGraph patterns where appropriate.
+Every invocation creates a new `engagement_contact_discovery_run` and its own
+contacts; never overwrite earlier runs. A successful run may contain zero
+contacts. The same person may appear in multiple runs, and contacts remain
+owned by their individual discovery run. Each contact may carry multiple
+evidence sources. `discovery_reason` explains relevance to the selected
+strategy. Discovery does not modify Exploration facts or hypotheses.
+
+### Outreach Generation
+
+Outreach Generation is a synchronous FastAPI request. It does not use TaskIQ,
+LangGraph, a separate run table, or a `workflow_execution` record. A request
+selects one or more contacts from a specific Contact Discovery Run, one message
+type (`INITIAL` or `FOLLOW_UP`), and one channel (`EMAIL` or `LINKEDIN`). The
+maximum batch size is 10 contacts and must be configurable through the existing
+Python application configuration system.
+
+Generate a separate personalized message for each contact. Independent LLM
+calls may run concurrently under a bounded concurrency limit and reasonable
+provider timeouts. Persist each successful draft automatically. One contact's
+failure must not discard successful drafts for other contacts. The response
+reports successful draft and contact identifiers, failed contact identifiers
+with safe error information, and aggregate success/failure counts. Do not
+create failed draft records.
+
+On the Contact Discovery Details page, show drafts in a table and allow users
+to open and edit subject/body in a simple text field or textarea, save, copy,
+delete, and generate additional versions. No rich-text editor, approval step,
+automatic sending, or delivery tracking is included.
+
+## Ownership, validation, and deletion
+
+Foreign keys protect persisted references. Service-level validation must also
+check that the target observation belongs to the Engagement's parent
+Exploration, selected hypotheses belong to that observation, strategy
+hypotheses have provenance through that target, and selected outreach contacts
+belong to the requested discovery run. Normal ownership and authorization
+checks apply to reads, edits, generation, and deletion.
+
+Deletion uses physical deletes and explicit service-level checks:
+
+- An Engagement Campaign can be deleted only if it has no Engagement Runs.
+- An Engagement Run can be deleted only if it has no active background
+  execution and none of its strategies has Contact Discovery Runs. When
+  allowed, delete its targets, hypothesis associations, and generated
+  strategies in the same controlled operation.
+- Do not expose independent strategy deletion. Reject strategies through the
+  `DISCARDED` status.
+- A Contact Discovery Run can be deleted only if it has no active background
+  execution and none of its contacts has saved Outreach Drafts. When allowed,
+  delete its contacts and associated records in the same controlled operation.
+- A contact can be deleted only if it has no Outreach Drafts.
+- An Outreach Draft may be deleted at any time, subject to ownership checks.
+
+Reject protected deletion attempts with HTTP `409 Conflict`. Never silently
+delete protected downstream results. Use database FKs and transactions to
+protect integrity. Deleting a discovery run may make its parent Engagement Run
+eligible for deletion; eligibility depends on records that currently exist,
+not historical operations that have been deleted.
+
+## Errors, partial success, and observability
+
+Engagement Runs, targets, and Contact Discovery Runs retain execution status,
+timestamps, and concise sanitized error information. A Contact Discovery Run
+can complete successfully with no contacts. Outreach uses per-contact results:
+successful drafts remain persisted when another contact fails, and failed
+contacts receive safe response errors without draft rows. Do not log personal
+contact details, generated message bodies, secrets, or complete prompts.
+
+Every implementation phase must add relevant unit and integration tests,
+deterministic LLM/search provider mocks, and structured lifecycle events with
+workflow/run/contact identifiers where relevant. Reuse existing observability
+infrastructure. Validate successful, empty, invalid, and failure scenarios;
+do not claim exported telemetry unless the runtime configures it.
+
+## MVP limits and exclusions
+
+- One target company per Engagement Run, enforced by the application only.
+- At most five requested strategies; default one; no DB CHECK for the limit.
+- JSONB target roles; no separate target-role entity.
+- Repeatable, run-scoped discovery; no global contact registry or cross-run
+  deduplication.
+- Outreach is synchronous, limited to 10 contacts per configurable request,
+  and creates editable drafts only.
+- No message sending, delivery tracking, draft status, sequence ordering,
+  outreach job/run table, or outreach workflow-execution record.
+- No soft deletes or archive states; no independent strategy deletion.
+- No modifications to Exploration facts/hypotheses and no fabricated or
+  unsupported contacts/employment claims.
+
+## Migration decision
+
+The project has not had its first production release; existing databases and
+backups contain development/test data only. Phase 1 must add the nine
+Engagement tables and required shared execution constraint updates by modifying
+`alembic/versions/0001_initial_schema.py`. Do not create a new revision, add
+compatibility migrations, or rebuild databases as part of this documentation
+specification task. Development/test databases may be recreated. Leave legacy
+backup/restore compatibility shims unchanged until a separate cleanup after a
+clean test dataset is generated and backup/restore behavior is verified.
+
+## Implementation invariants and acceptance criteria
+
+Future implementation is acceptable only when all of the following hold:
+
+1. Exactly these nine Engagement tables implement the approved field contract;
+   no unapproved entity, status, field, or workflow is added.
+2. The DB does not enforce one target per run or `max_strategies <= 5`; the
+   application enforces both MVP limits.
+3. Exploration provenance is validated in services, and Engagement never
+   mutates the source Exploration facts or hypotheses.
+4. Run completion ends at strategy generation. Strategy finalization is one
+   atomic selection operation, and only approved strategies can start
+   repeatable background discovery.
+5. Outreach is synchronous and per-contact, automatically persists successes,
+   reports partial failures, and creates no failed draft record or job/run
+   state.
+6. Drafts have no status/order/send fields, can be edited/deleted, and cannot
+   be sent or tracked for delivery.
+7. Protected deletion is rejected with HTTP 409 and downstream records are
+   retained; allowed physical deletion is controlled transactionally.
+8. Tests and structured observability are added in every implementation phase,
+   with sensitive contact/message/prompt data excluded from logs.
+9. Documentation stays aligned with this specification and distinguishes
+   database constraints from application-level checks.
+
+## Open implementation questions
+
+The approved contract does not define API route and payload shapes, exact
+criteria for assigning `PARTIALLY_COMPLETED` versus `FAILED` to strategy
+generation, a minimum value for `max_strategies`, intra-discovery-run duplicate
+handling, or whether strategy content can be edited after generation. Resolve
+these before the corresponding implementation decisions are made; do not infer
+them from Exploration.
