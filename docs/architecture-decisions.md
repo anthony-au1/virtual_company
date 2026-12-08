@@ -186,6 +186,13 @@ or decision log was found to substantiate unrecorded history.
   mutate Exploration source records.
 - **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
   pre-production schema; do not add a new revision or compatibility migration.
+- **Execution lifecycle:** the shared `workflow_execution` record is the
+  technical authority; Contact Discovery business status and timestamps are
+  transactionally synchronized snapshots. The existing repository cannot map
+  both Engagement strategy runs and Contact Discovery runs under one generic
+  workflow type. The recommended Phase 6 integration uses a distinct
+  `engagement_contact_discovery` type with its own business-run model mapping;
+  this is not implemented in the current runtime.
 - **Status:** Business contract approved; Phase 1 persistence and shared type
   constraint implemented. Workflow behavior remains unimplemented.
 - **Evidence:** `docs/workflows/engagement-specification.md` (approved task

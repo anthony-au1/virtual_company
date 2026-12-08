@@ -798,6 +798,10 @@ Indexes: primary-key index on (`id`) and
 `ix_engagement_contact_discovery_run_engagement_strategy_id`
 (`engagement_strategy_id`).
 
+`started_at` and `completed_at` are nullable business-level snapshots with no
+database defaults. Their lifecycle and synchronization with shared execution
+are defined in the [Engagement workflow specification](workflows/engagement-specification.md#contact-discovery).
+
 ### `engagement_contact`
 
 A person discovered for one Contact Discovery Run, with evidence URLs and

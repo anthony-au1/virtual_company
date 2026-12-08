@@ -112,6 +112,37 @@ owned by their individual discovery run. Each contact may carry multiple
 evidence sources. `discovery_reason` explains relevance to the selected
 strategy. Discovery does not modify Exploration facts or hypotheses.
 
+#### Contact Discovery Run lifecycle timestamps
+
+At creation and while queued, `started_at` and `completed_at` are NULL. Set
+`started_at` only when the shared worker actually claims the execution; set
+`completed_at` when that execution reaches a terminal state. A failure after
+claim preserves `started_at` and records the terminal completion time. A
+definitive failure before claim records `completed_at` while leaving
+`started_at` NULL. A successful run with zero contacts is `COMPLETED`.
+
+`workflow_execution` is authoritative for technical execution status and
+timestamps. `engagement_contact_discovery_run.status`, `started_at`, and
+`completed_at` are the business-facing snapshot of that lifecycle. The future
+claim/finalization repository operations must update both records in the same
+transaction and use the shared execution timestamps as their source. They must
+not substitute `created_at` or ordinary `updated_at`, independently create
+execution times, or accept lifecycle updates through generic record editing.
+The shared repository currently uses PostgreSQL transaction-time `now()` for
+both rows in one transaction; Contact Discovery should preserve that atomic,
+matching-timestamp behavior. Conditional ownership/status updates make a
+repeated terminal notification a no-op rather than overwriting timestamps.
+
+The current worker path does not automatically retry executions or retain
+attempt history. Redelivery can claim only a queued execution; a duplicate
+delivery after claim or terminal completion is skipped. A deliberate later
+Contact Discovery invocation creates a new business run and a new shared
+execution. Queued cancellation is not supported by the existing shared
+transition API; cancellation after worker claim may use the existing terminal
+`CANCELLED` status. The Contact Discovery business vocabulary has no `PARTIAL`
+state, so do not map shared `PARTIAL` to it or add a status. Any future need to
+represent partial discovery outcomes must be resolved before implementation.
+
 ### Outreach Generation
 
 Outreach Generation is a synchronous FastAPI request. It does not use TaskIQ,
