@@ -20,6 +20,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PostgreSQLUUID
@@ -386,6 +387,9 @@ class Exploration(Base):
         back_populates="exploration"
     )
     runs: Mapped[list[ExplorationRun]] = relationship(back_populates="exploration")
+    engagements: Mapped[list[Engagement]] = relationship(
+        back_populates="exploration", passive_deletes="all"
+    )
 
 
 class ExplorationObligation(Base):
@@ -474,7 +478,7 @@ class WorkflowExecution(Base):
         Index("ix_workflow_execution_status_queued_at", "status", "queued_at"),
         Index("ix_workflow_execution_status_heartbeat_at", "status", "heartbeat_at"),
         CheckConstraint(
-            "workflow_type IN ('research', 'exploration')",
+            "workflow_type IN ('research', 'exploration', 'engagement')",
             name="ck_workflow_execution_workflow_type",
         ),
         CheckConstraint(
@@ -552,6 +556,9 @@ class ExplorationCompany(Base):
     )
     hypotheses: Mapped[list[ExplorationHypothesis]] = relationship(
         back_populates="exploration_company"
+    )
+    engagement_targets: Mapped[list[EngagementTarget]] = relationship(
+        back_populates="exploration_company", passive_deletes="all"
     )
 
 
@@ -693,3 +700,423 @@ class ExplorationHypothesis(Base):
     facts: Mapped[list[ExplorationFact]] = relationship(
         secondary=exploration_hypothesis_fact, back_populates="hypotheses"
     )
+    engagement_target_associations: Mapped[list[EngagementTargetHypothesis]] = (
+        relationship(back_populates="exploration_hypothesis", passive_deletes="all")
+    )
+    engagement_strategy_associations: Mapped[list[EngagementStrategyHypothesis]] = (
+        relationship(back_populates="exploration_hypothesis", passive_deletes="all")
+    )
+
+
+class Engagement(Base):
+    """An Engagement Campaign attached to an Exploration."""
+
+    __tablename__ = "engagement"
+    __table_args__ = (Index("ix_engagement_exploration_id", "exploration_id"),)
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[str | None] = mapped_column(Text)
+    exploration_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "exploration.id",
+            name="engagement_exploration_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    exploration: Mapped[Exploration] = relationship(back_populates="engagements")
+    runs: Mapped[list[EngagementRun]] = relationship(
+        back_populates="engagement", passive_deletes="all"
+    )
+
+
+class EngagementRun(Base):
+    """One background strategy-generation run for an Engagement Campaign."""
+
+    __tablename__ = "engagement_run"
+    __table_args__ = (
+        Index("ix_engagement_run_engagement_id", "engagement_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    engagement_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement.id",
+            name="engagement_run_engagement_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    max_strategies: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=1, server_default="1"
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    engagement: Mapped[Engagement] = relationship(back_populates="runs")
+    targets: Mapped[list[EngagementTarget]] = relationship(
+        back_populates="engagement_run", passive_deletes="all"
+    )
+
+
+class EngagementTarget(Base):
+    """An Exploration company observation selected for an Engagement Run."""
+
+    __tablename__ = "engagement_target"
+    __table_args__ = (
+        Index("ix_engagement_target_engagement_run_id", "engagement_run_id"),
+        Index(
+            "ix_engagement_target_exploration_company_id",
+            "exploration_company_id",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    engagement_run_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_run.id",
+            name="engagement_target_engagement_run_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    exploration_company_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "exploration_company.id",
+            name="engagement_target_exploration_company_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    engagement_run: Mapped[EngagementRun] = relationship(back_populates="targets")
+    exploration_company: Mapped[ExplorationCompany] = relationship(
+        back_populates="engagement_targets"
+    )
+    hypothesis_associations: Mapped[list[EngagementTargetHypothesis]] = relationship(
+        back_populates="engagement_target", passive_deletes="all"
+    )
+    strategies: Mapped[list[EngagementStrategy]] = relationship(
+        back_populates="engagement_target", passive_deletes="all"
+    )
+
+
+class EngagementTargetHypothesis(Base):
+    """Associates an Engagement target with a selected Exploration Hypothesis."""
+
+    __tablename__ = "engagement_target_hypothesis"
+    __table_args__ = (
+        Index(
+            "ix_engagement_target_hypothesis_exploration_hypothesis_id",
+            "exploration_hypothesis_id",
+        ),
+    )
+
+    engagement_target_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_target.id",
+            name="engagement_target_hypothesis_engagement_target_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        primary_key=True,
+    )
+    exploration_hypothesis_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "exploration_hypothesis.id",
+            name="engagement_target_hypothesis_exploration_hypothesis_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        primary_key=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    engagement_target: Mapped[EngagementTarget] = relationship(
+        back_populates="hypothesis_associations"
+    )
+    exploration_hypothesis: Mapped[ExplorationHypothesis] = relationship(
+        back_populates="engagement_target_associations"
+    )
+
+
+class EngagementStrategy(Base):
+    """A proposed, approved, or discarded strategy for an Engagement target."""
+
+    __tablename__ = "engagement_strategy"
+    __table_args__ = (
+        Index("ix_engagement_strategy_engagement_target_id", "engagement_target_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    engagement_target_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_target.id",
+            name="engagement_strategy_engagement_target_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    value_proposition: Mapped[str] = mapped_column(Text, nullable=False)
+    outreach_angle: Mapped[str] = mapped_column(Text, nullable=False)
+    target_roles: Mapped[list[dict[str, object]]] = mapped_column(
+        JSONB, nullable=False
+    )
+    reasoning: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    engagement_target: Mapped[EngagementTarget] = relationship(
+        back_populates="strategies"
+    )
+    hypothesis_associations: Mapped[list[EngagementStrategyHypothesis]] = relationship(
+        back_populates="engagement_strategy", passive_deletes="all"
+    )
+    contact_discovery_runs: Mapped[list[EngagementContactDiscoveryRun]] = relationship(
+        back_populates="engagement_strategy", passive_deletes="all"
+    )
+
+
+class EngagementStrategyHypothesis(Base):
+    """Associates a strategy with an Exploration Hypothesis supporting it."""
+
+    __tablename__ = "engagement_strategy_hypothesis"
+    __table_args__ = (
+        Index(
+            "ix_engagement_strategy_hypothesis_exploration_hypothesis_id",
+            "exploration_hypothesis_id",
+        ),
+    )
+
+    engagement_strategy_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_strategy.id",
+            name="engagement_strategy_hypothesis_engagement_strategy_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        primary_key=True,
+    )
+    exploration_hypothesis_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "exploration_hypothesis.id",
+            name="engagement_strategy_hypothesis_exploration_hypothesis_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        primary_key=True,
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    engagement_strategy: Mapped[EngagementStrategy] = relationship(
+        back_populates="hypothesis_associations"
+    )
+    exploration_hypothesis: Mapped[ExplorationHypothesis] = relationship(
+        back_populates="engagement_strategy_associations"
+    )
+
+
+class EngagementContactDiscoveryRun(Base):
+    """One repeatable asynchronous Contact Discovery invocation."""
+
+    __tablename__ = "engagement_contact_discovery_run"
+    __table_args__ = (
+        Index(
+            "ix_engagement_contact_discovery_run_engagement_strategy_id",
+            "engagement_strategy_id",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    engagement_strategy_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_strategy.id",
+            name="engagement_contact_discovery_run_engagement_strategy_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    engagement_strategy: Mapped[EngagementStrategy] = relationship(
+        back_populates="contact_discovery_runs"
+    )
+    contacts: Mapped[list[EngagementContact]] = relationship(
+        back_populates="discovery_run", passive_deletes="all"
+    )
+
+
+class EngagementContact(Base):
+    """A person discovered during one Contact Discovery Run."""
+
+    __tablename__ = "engagement_contact"
+    __table_args__ = (
+        Index("ix_engagement_contact_discovery_run_id", "discovery_run_id"),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    discovery_run_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_contact_discovery_run.id",
+            name="engagement_contact_discovery_run_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    full_name: Mapped[str] = mapped_column(String(255), nullable=False)
+    job_title: Mapped[str | None] = mapped_column(String(255))
+    company_name: Mapped[str | None] = mapped_column(String(255))
+    email: Mapped[str | None] = mapped_column(String(320))
+    linkedin_url: Mapped[str | None] = mapped_column(Text)
+    source_urls: Mapped[list[dict[str, str]]] = mapped_column(
+        JSONB, nullable=False, server_default=text("'[]'::jsonb")
+    )
+    discovery_reason: Mapped[str | None] = mapped_column(Text)
+    verification_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    discovery_run: Mapped[EngagementContactDiscoveryRun] = relationship(
+        back_populates="contacts"
+    )
+    outreach_drafts: Mapped[list[EngagementOutreachDraft]] = relationship(
+        back_populates="contact", passive_deletes="all"
+    )
+
+
+class EngagementOutreachDraft(Base):
+    """An editable outreach message generated for one Engagement Contact."""
+
+    __tablename__ = "engagement_outreach_draft"
+    __table_args__ = (
+        Index(
+            "ix_engagement_outreach_draft_engagement_contact_id",
+            "engagement_contact_id",
+        ),
+    )
+
+    id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
+    )
+    engagement_contact_id: Mapped[UUID] = mapped_column(
+        PostgreSQLUUID(as_uuid=True),
+        ForeignKey(
+            "engagement_contact.id",
+            name="engagement_outreach_draft_engagement_contact_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        nullable=False,
+    )
+    message_type: Mapped[str] = mapped_column(String(32), nullable=False)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    subject: Mapped[str | None] = mapped_column(Text)
+    body: Mapped[str] = mapped_column(Text, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        server_default=func.now(),
+        onupdate=func.now(),
+    )
+
+    contact: Mapped[EngagementContact] = relationship(back_populates="outreach_drafts")

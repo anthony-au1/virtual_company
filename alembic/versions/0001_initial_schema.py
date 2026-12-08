@@ -570,6 +570,343 @@ def upgrade() -> None:
         ["exploration_fact_id"],
     )
     op.create_table(
+        "engagement",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("name", sa.String(255), nullable=False),
+        sa.Column("description", sa.Text()),
+        sa.Column("exploration_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["exploration_id"],
+            ["exploration.id"],
+            name="engagement_exploration_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_exploration_id", "engagement", ["exploration_id"]
+    )
+    op.create_table(
+        "engagement_run",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("engagement_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("max_strategies", sa.Integer(), server_default="1", nullable=False),
+        sa.Column("status", sa.String(32), nullable=False),
+        sa.Column("error_message", sa.Text()),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column("started_at", sa.DateTime(timezone=True)),
+        sa.Column("completed_at", sa.DateTime(timezone=True)),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_id"],
+            ["engagement.id"],
+            name="engagement_run_engagement_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_run_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_run_engagement_id", "engagement_run", ["engagement_id"]
+    )
+    op.create_table(
+        "engagement_target",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("engagement_run_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "exploration_company_id", postgresql.UUID(as_uuid=True), nullable=False
+        ),
+        sa.Column("status", sa.String(32), nullable=False),
+        sa.Column("error_message", sa.Text()),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column("started_at", sa.DateTime(timezone=True)),
+        sa.Column("completed_at", sa.DateTime(timezone=True)),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_run_id"],
+            ["engagement_run.id"],
+            name="engagement_target_engagement_run_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["exploration_company_id"],
+            ["exploration_company.id"],
+            name="engagement_target_exploration_company_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_target_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_target_engagement_run_id",
+        "engagement_target",
+        ["engagement_run_id"],
+    )
+    op.create_index(
+        "ix_engagement_target_exploration_company_id",
+        "engagement_target",
+        ["exploration_company_id"],
+    )
+    op.create_table(
+        "engagement_target_hypothesis",
+        sa.Column("engagement_target_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "exploration_hypothesis_id", postgresql.UUID(as_uuid=True), nullable=False
+        ),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_target_id"],
+            ["engagement_target.id"],
+            name="engagement_target_hypothesis_engagement_target_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["exploration_hypothesis_id"],
+            ["exploration_hypothesis.id"],
+            name="engagement_target_hypothesis_exploration_hypothesis_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint(
+            "engagement_target_id",
+            "exploration_hypothesis_id",
+            name="engagement_target_hypothesis_pkey",
+        ),
+    )
+    op.create_index(
+        "ix_engagement_target_hypothesis_exploration_hypothesis_id",
+        "engagement_target_hypothesis",
+        ["exploration_hypothesis_id"],
+    )
+    op.create_table(
+        "engagement_strategy",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("engagement_target_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("name", sa.String(255), nullable=False),
+        sa.Column("value_proposition", sa.Text(), nullable=False),
+        sa.Column("outreach_angle", sa.Text(), nullable=False),
+        sa.Column("target_roles", postgresql.JSONB(), nullable=False),
+        sa.Column("reasoning", sa.Text()),
+        sa.Column("status", sa.String(32), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_target_id"],
+            ["engagement_target.id"],
+            name="engagement_strategy_engagement_target_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_strategy_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_strategy_engagement_target_id",
+        "engagement_strategy",
+        ["engagement_target_id"],
+    )
+    op.create_table(
+        "engagement_strategy_hypothesis",
+        sa.Column(
+            "engagement_strategy_id", postgresql.UUID(as_uuid=True), nullable=False
+        ),
+        sa.Column(
+            "exploration_hypothesis_id", postgresql.UUID(as_uuid=True), nullable=False
+        ),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_strategy_id"],
+            ["engagement_strategy.id"],
+            name="engagement_strategy_hypothesis_engagement_strategy_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.ForeignKeyConstraint(
+            ["exploration_hypothesis_id"],
+            ["exploration_hypothesis.id"],
+            name="engagement_strategy_hypothesis_exploration_hypothesis_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint(
+            "engagement_strategy_id",
+            "exploration_hypothesis_id",
+            name="engagement_strategy_hypothesis_pkey",
+        ),
+    )
+    op.create_index(
+        "ix_engagement_strategy_hypothesis_exploration_hypothesis_id",
+        "engagement_strategy_hypothesis",
+        ["exploration_hypothesis_id"],
+    )
+    op.create_table(
+        "engagement_contact_discovery_run",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column(
+            "engagement_strategy_id", postgresql.UUID(as_uuid=True), nullable=False
+        ),
+        sa.Column("status", sa.String(32), nullable=False),
+        sa.Column("error_message", sa.Text()),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column("started_at", sa.DateTime(timezone=True)),
+        sa.Column("completed_at", sa.DateTime(timezone=True)),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_strategy_id"],
+            ["engagement_strategy.id"],
+            name="engagement_contact_discovery_run_engagement_strategy_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_contact_discovery_run_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_contact_discovery_run_engagement_strategy_id",
+        "engagement_contact_discovery_run",
+        ["engagement_strategy_id"],
+    )
+    op.create_table(
+        "engagement_contact",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("discovery_run_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("full_name", sa.String(255), nullable=False),
+        sa.Column("job_title", sa.String(255)),
+        sa.Column("company_name", sa.String(255)),
+        sa.Column("email", sa.String(320)),
+        sa.Column("linkedin_url", sa.Text()),
+        sa.Column(
+            "source_urls",
+            postgresql.JSONB(),
+            server_default=sa.text("'[]'::jsonb"),
+            nullable=False,
+        ),
+        sa.Column("discovery_reason", sa.Text()),
+        sa.Column("verification_status", sa.String(32), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["discovery_run_id"],
+            ["engagement_contact_discovery_run.id"],
+            name="engagement_contact_discovery_run_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_contact_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_contact_discovery_run_id",
+        "engagement_contact",
+        ["discovery_run_id"],
+    )
+    op.create_table(
+        "engagement_outreach_draft",
+        sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("engagement_contact_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("message_type", sa.String(32), nullable=False),
+        sa.Column("channel", sa.String(32), nullable=False),
+        sa.Column("subject", sa.Text()),
+        sa.Column("body", sa.Text(), nullable=False),
+        sa.Column(
+            "created_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.Column(
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.func.now(),
+            nullable=False,
+        ),
+        sa.ForeignKeyConstraint(
+            ["engagement_contact_id"],
+            ["engagement_contact.id"],
+            name="engagement_outreach_draft_engagement_contact_id_fkey",
+            ondelete="RESTRICT",
+        ),
+        sa.PrimaryKeyConstraint("id", name="engagement_outreach_draft_pkey"),
+    )
+    op.create_index(
+        "ix_engagement_outreach_draft_engagement_contact_id",
+        "engagement_outreach_draft",
+        ["engagement_contact_id"],
+    )
+    op.create_table(
         "workflow_execution",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("workflow_type", sa.String(50), nullable=False),
@@ -596,7 +933,7 @@ def upgrade() -> None:
             "workflow_type", "run_id", name="uq_workflow_execution_type_run"
         ),
         sa.CheckConstraint(
-            "workflow_type IN ('research', 'exploration')",
+            "workflow_type IN ('research', 'exploration', 'engagement')",
             name="ck_workflow_execution_workflow_type",
         ),
         sa.CheckConstraint(
@@ -617,6 +954,49 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index(
+        "ix_engagement_outreach_draft_engagement_contact_id",
+        table_name="engagement_outreach_draft",
+    )
+    op.drop_table("engagement_outreach_draft")
+    op.drop_index(
+        "ix_engagement_contact_discovery_run_id", table_name="engagement_contact"
+    )
+    op.drop_table("engagement_contact")
+    op.drop_index(
+        "ix_engagement_contact_discovery_run_engagement_strategy_id",
+        table_name="engagement_contact_discovery_run",
+    )
+    op.drop_table("engagement_contact_discovery_run")
+    op.drop_index(
+        "ix_engagement_strategy_hypothesis_exploration_hypothesis_id",
+        table_name="engagement_strategy_hypothesis",
+    )
+    op.drop_table("engagement_strategy_hypothesis")
+    op.drop_index(
+        "ix_engagement_strategy_engagement_target_id",
+        table_name="engagement_strategy",
+    )
+    op.drop_table("engagement_strategy")
+    op.drop_index(
+        "ix_engagement_target_hypothesis_exploration_hypothesis_id",
+        table_name="engagement_target_hypothesis",
+    )
+    op.drop_table("engagement_target_hypothesis")
+    op.drop_index(
+        "ix_engagement_target_exploration_company_id",
+        table_name="engagement_target",
+    )
+    op.drop_index(
+        "ix_engagement_target_engagement_run_id", table_name="engagement_target"
+    )
+    op.drop_table("engagement_target")
+    op.drop_index(
+        "ix_engagement_run_engagement_id", table_name="engagement_run"
+    )
+    op.drop_table("engagement_run")
+    op.drop_index("ix_engagement_exploration_id", table_name="engagement")
+    op.drop_table("engagement")
     op.drop_index(
         "ix_workflow_execution_status_heartbeat_at", table_name="workflow_execution"
     )

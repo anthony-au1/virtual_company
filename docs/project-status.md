@@ -1,10 +1,11 @@
 # Project Status
 
-**Last verified:** 2026-11-23 (repository inspection; no live deployment or
-production database was queried). **MVP phase:** Core Research and Exploration workflows are implemented in the
-repository. The next workflow, Engagement, is not implemented. This is a code
-status statement, not evidence of customer adoption, product-market validation,
-or commercial readiness.
+**Last verified:** 2026-12-08 (repository inspection; no live deployment or
+production database was queried). **MVP phase:** Core Research and Exploration
+workflows are implemented in the repository. Engagement Phase 1 persistence is
+implemented; Engagement business services and workflows remain unimplemented.
+This is a code status statement, not evidence of customer adoption,
+product-market validation, or commercial readiness.
 
 ## Verified implementation facts
 
@@ -15,8 +16,11 @@ or commercial readiness.
 - Exploration supports definitions and generated obligations, completed
   ResearchRun selection, queued company-by-obligation research, Evidence, Facts,
   Hypotheses, and result presentation.
-- Engagement has no workflow/API/model/service/repository/frontend feature in
-  the inspected source tree.
+- Engagement has nine SQLAlchemy models and initial Alembic schema tables, with
+  PostgreSQL integration coverage. Strategy generation, approval, Contact
+  Discovery execution, Outreach Generation, repositories, services, APIs, and
+  frontend are not implemented. The shared type/constraint recognizes
+  `engagement`, but no adapter or worker is registered.
 - Source migration inventory contains `alembic/versions/0001_initial_schema.py`.
   This does not establish the revision installed in any deployment.
 
@@ -38,9 +42,9 @@ optional.
 
 - Root-level Exploration implementation/audit reports remain historical
   artifacts. They are not canonical current specifications.
-- Engagement's approved business behavior is in
+- Engagement business behavior is approved in
   `docs/workflows/engagement-specification.md`; its database contract is in
-  `docs/database-schema.md`. Implementation has not begun.
+  `docs/database-schema.md`. Phase 1 persistence is complete; Phase 2 is next.
 - Improvements such as durable workflow resume and richer OpenTelemetry export
   are not recorded as approved or scheduled features here.
 

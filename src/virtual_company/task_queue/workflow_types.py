@@ -6,3 +6,4 @@ from enum import StrEnum
 class WorkflowType(StrEnum):
     RESEARCH = "research"
     EXPLORATION = "exploration"
+    ENGAGEMENT = "engagement"

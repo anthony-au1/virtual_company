@@ -2,7 +2,11 @@
 
 ## Components and dispatch
 
-Research and Exploration are the registered workflow types (`src/virtual_company/task_queue/workflow_types.py`).
+Research and Exploration are the registered workflow adapters
+(`src/virtual_company/task_queue/dispatcher.py`). The shared workflow type
+declaration and database constraint also recognize `engagement` in preparation
+for the approved Engagement background work, but no Engagement adapter, worker
+dispatch path, or workflow execution is implemented yet.
 API/service code prepares
 the business run and a shared `workflow_execution` record, then
 `task_queue/dispatcher.py` publishes a TaskIQ task. `task_queue/broker.py`

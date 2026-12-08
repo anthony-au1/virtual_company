@@ -595,18 +595,18 @@ constraint allows at most one execution record per business run in this MVP. The
 conventional foreign key because it may refer to either `research_run` or `exploration_run`; creation validates the
 referenced business run through the repository.
 
-| Column          | PostgreSQL type | Nullable | Description                                            |
-|-----------------|-----------------|---------:|--------------------------------------------------------|
-| `id`            | UUID            |       NO | Execution ownership token                              |
-| `workflow_type` | VARCHAR(50)     |       NO | `research` or `exploration`                            |
-| `run_id`        | UUID            |       NO | Corresponding business run ID                          |
-| `status`        | VARCHAR(30)     |       NO | QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED |
-| `queued_at`     | TIMESTAMPTZ     |      YES | Queue time used for stale queued reconciliation        |
-| `started_at`    | TIMESTAMPTZ     |      YES | Worker claim time                                      |
-| `heartbeat_at`  | TIMESTAMPTZ     |      YES | Last worker liveness update                            |
-| `completed_at`  | TIMESTAMPTZ     |      YES | Terminal transition time                               |
-| `created_at`    | TIMESTAMPTZ     |       NO | Execution row creation time                            |
-| `updated_at`    | TIMESTAMPTZ     |       NO | Last execution row update time                         |
+| Column          | PostgreSQL type | Nullable | Description                                                                       |
+|-----------------|-----------------|---------:|-----------------------------------------------------------------------------------|
+| `id`            | UUID            |       NO | Execution ownership token                                                         |
+| `workflow_type` | VARCHAR(50)     |       NO | `research`, `exploration`, or `engagement` (only first two have runtime adapters) |
+| `run_id`        | UUID            |       NO | Corresponding business run ID                                                     |
+| `status`        | VARCHAR(30)     |       NO | QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED                            |
+| `queued_at`     | TIMESTAMPTZ     |      YES | Queue time used for stale queued reconciliation                                   |
+| `started_at`    | TIMESTAMPTZ     |      YES | Worker claim time                                                                 |
+| `heartbeat_at`  | TIMESTAMPTZ     |      YES | Last worker liveness update                                                       |
+| `completed_at`  | TIMESTAMPTZ     |      YES | Terminal transition time                                                          |
+| `created_at`    | TIMESTAMPTZ     |       NO | Execution row creation time                                                       |
+| `updated_at`    | TIMESTAMPTZ     |       NO | Last execution row update time                                                    |
 
 Indexes are the unique `(workflow_type, run_id)` constraint plus `(status, queued_at)` and `(status, heartbeat_at)` for
 stale scans. Claim changes QUEUED to RUNNING atomically and uses the execution UUID for heartbeat and terminal fencing.
@@ -615,17 +615,15 @@ invalidate ownership during a result transaction. There are no automatic retries
 attempts. Stale reconciliation fails the execution and, in the same transaction, marks its corresponding business run
 FAILED only when that run is nonterminal. Business runs without an execution record are outside reconciliation.
 
-The values `research` and `exploration` above describe the currently implemented
-workflow types. The approved Engagement design adds background Engagement
-execution using this shared infrastructure. Phase 1 must update the
-`workflow_type` database constraint in `alembic/versions/0001_initial_schema.py`
-and its corresponding ORM constraint to admit the Engagement background
-workflow type or types selected during implementation. This is a future
-integration; it does not mean Engagement is currently registered or running.
-Outreach Generation is synchronous and must not create a
-`workflow_execution` record.
+The `workflow_type` ORM and initial-schema constraint accept `research`,
+`exploration`, and `engagement`. Only Research and Exploration currently have
+registered adapters and runtime workflows; Engagement worker dispatch and
+execution are not implemented. The generic Engagement type prepares the
+shared constraint for later strategy-generation execution. Contact Discovery
+execution integration remains for its later phase. Outreach Generation is
+synchronous and must not create a `workflow_execution` record.
 
-## Engagement entities (approved, not yet implemented)
+## Engagement entities (approved; schema implemented)
 
 Engagement persists nine tables. Engagement Campaigns belong to Explorations;
 Engagement Runs and targets select Exploration company observations and
@@ -649,7 +647,9 @@ An Engagement Campaign definition associated with one Exploration Campaign.
 | `updated_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`       | Last update time            |
 
 Database relationship: one `exploration` may have many `engagement` rows.
-Indexes: primary-key index on (`id`). No secondary index is approved yet.
+Indexes: primary-key index on (`id`) and `ix_engagement_exploration_id`
+(`exploration_id`). The secondary index supports listing Engagement Campaigns
+for an Exploration.
 
 ### `engagement_run`
 
@@ -670,8 +670,8 @@ One background strategy-generation execution for an Engagement Campaign.
 Database relationship: one `engagement` may have many `engagement_run` rows.
 The application caps `max_strategies` at 5; no database CHECK constraint for
 that maximum is approved. Run error text must not contain stack traces, secrets,
-full prompts, or raw provider responses. Indexes: primary-key index on (`id`).
-No secondary index is approved yet.
+full prompts, or raw provider responses. Indexes: primary-key index on (`id`)
+and `ix_engagement_run_engagement_id` (`engagement_id`).
 
 ### `engagement_target`
 
@@ -692,7 +692,9 @@ The selected Exploration company observation processed by an Engagement Run.
 Database relationships: one `engagement_run` may have multiple target rows;
 each target references one `exploration_company`. MVP permits one selected
 target per run through application validation only; no unique or CHECK
-constraint enforcing that limit is approved. Indexes: primary-key index on (`id`). No secondary index is approved yet.
+constraint enforcing that limit is approved. Indexes: primary-key index on (`id`),
+`ix_engagement_target_engagement_run_id` (`engagement_run_id`), and
+`ix_engagement_target_exploration_company_id` (`exploration_company_id`).
 
 ### `engagement_target_hypothesis`
 
@@ -708,9 +710,10 @@ Associates a selected target with a selected Exploration Hypothesis.
 The two foreign-key columns form the composite primary key. This creates a
 many-to-many association at the database level. The database FKs do not assert
 that the Hypothesis belongs to the target observation; the application must
-validate that provenance. Indexes: composite primary-key index on (`engagement_target_id`, `exploration_hypothesis_id`);
-no other index is
-approved yet.
+validate that provenance. Indexes: composite primary-key index on (`engagement_target_id`, `exploration_hypothesis_id`),
+supporting target-to-
+hypothesis lookup, and `ix_engagement_target_hypothesis_exploration_hypothesis_id`
+(`exploration_hypothesis_id`), supporting reverse lookup.
 
 ### `engagement_strategy`
 
@@ -751,8 +754,8 @@ Approved structure rules: `role` and `reason` are nonempty; `priority` is a
 positive integer unique within the strategy; an empty array is allowed when no
 defensible roles can be identified. These JSON shape rules are application
 validation, not additional database constraints. MVP does not use a separate
-target-role table. Indexes: primary-key index on (`id`). No secondary index is
-approved yet.
+target-role table. Indexes: primary-key index on (`id`) and
+`ix_engagement_strategy_engagement_target_id` (`engagement_target_id`).
 
 ### `engagement_strategy_hypothesis`
 
@@ -768,8 +771,10 @@ Associates a generated strategy with its supporting Exploration Hypotheses.
 The two foreign-key columns form the composite primary key. This is a
 many-to-many association. Application validation must confirm each linked
 Hypothesis belongs to the strategy's target observation. Indexes: composite
-primary-key index on (`engagement_strategy_id`, `exploration_hypothesis_id`);
-no other index is approved yet.
+primary-key index on (`engagement_strategy_id`, `exploration_hypothesis_id`),
+supporting strategy-to-hypothesis lookup, and
+`ix_engagement_strategy_hypothesis_exploration_hypothesis_id`
+(`exploration_hypothesis_id`), supporting reverse lookup.
 
 ### `engagement_contact_discovery_run`
 
@@ -788,7 +793,9 @@ strategy.
 | `updated_at`             | TIMESTAMPTZ     | NO; DEFAULT `now()`               | Last update time                                        |
 
 Database relationship: one `engagement_strategy` may have many discovery runs.
-Indexes: primary-key index on (`id`). No secondary index is approved yet.
+Indexes: primary-key index on (`id`) and
+`ix_engagement_contact_discovery_run_engagement_strategy_id`
+(`engagement_strategy_id`).
 
 ### `engagement_contact`
 
@@ -832,7 +839,8 @@ value:
 
 Database relationship: one discovery run may have many contacts. No global
 contact registry or cross-run uniqueness constraint is approved; the same
-person may appear in different discovery runs. Indexes: primary-key index on (`id`). No secondary index is approved yet.
+person may appear in different discovery runs. Indexes: primary-key index on (`id`) and
+`ix_engagement_contact_discovery_run_id` (`discovery_run_id`).
 
 ### `engagement_outreach_draft`
 
@@ -851,8 +859,9 @@ An editable generated outreach message owned by one discovered contact.
 
 Database relationship: one contact may have multiple drafts. No draft status,
 sequence order, sending/delivery fields, or outreach job/run table is part of
-the approved schema. Indexes: primary-key index on (`id`). No secondary index
-is approved yet.
+the approved schema. Indexes: primary-key index on (`id`) and
+`ix_engagement_outreach_draft_engagement_contact_id`
+(`engagement_contact_id`).
 
 ### Engagement relationship diagram
 
@@ -879,16 +888,37 @@ belonging to the Engagement's parent Exploration.
 
 ### Engagement constraints and indexes
 
-Approved database constraints are the primary keys, including the two composite
-primary keys, and the foreign keys listed in the table definitions. No other
-unique, CHECK, or one-target-per-run constraint is approved. The one-target
-limit and `max_strategies` maximum of 5 are application rules. No secondary
-index set has been approved yet. Primary keys provide their normal PostgreSQL
-indexes; whether additional indexes are needed for foreign-key lookups or
-workflow queries will be finalized during Phase 1 from actual access paths.
-Do not treat unfinalized secondary indexes as part of this approved contract.
+Database constraints are the primary keys, including the two composite primary
+keys, and the declared foreign keys. All Engagement foreign keys use
+`ON DELETE RESTRICT` so database deletion cannot bypass protected-history
+checks. No additional unique or CHECK constraints are added to Engagement
+tables. The one-target limit and `max_strategies` maximum of 5 remain
+application rules. The association primary keys support lookups by their first
+column; reverse indexes support lookup by the referenced Exploration
+Hypothesis. No redundant index is added for either leading primary-key column.
 
-The schema changes are approved for the pre-production project by modifying
-`alembic/versions/0001_initial_schema.py`; no new revision or compatibility
-migration is planned. Do not alter backup/restore compatibility shims in this
-work.
+Implemented secondary indexes are:
+
+- `ix_engagement_exploration_id` (`engagement.exploration_id`)
+- `ix_engagement_run_engagement_id` (`engagement_run.engagement_id`)
+- `ix_engagement_target_engagement_run_id`
+  (`engagement_target.engagement_run_id`)
+- `ix_engagement_target_exploration_company_id`
+  (`engagement_target.exploration_company_id`)
+- `ix_engagement_target_hypothesis_exploration_hypothesis_id`
+  (`engagement_target_hypothesis.exploration_hypothesis_id`)
+- `ix_engagement_strategy_engagement_target_id`
+  (`engagement_strategy.engagement_target_id`)
+- `ix_engagement_strategy_hypothesis_exploration_hypothesis_id`
+  (`engagement_strategy_hypothesis.exploration_hypothesis_id`)
+- `ix_engagement_contact_discovery_run_engagement_strategy_id`
+  (`engagement_contact_discovery_run.engagement_strategy_id`)
+- `ix_engagement_contact_discovery_run_id`
+  (`engagement_contact.discovery_run_id`)
+- `ix_engagement_outreach_draft_engagement_contact_id`
+  (`engagement_outreach_draft.engagement_contact_id`)
+
+The schema is implemented in ORM metadata and the pre-production initial
+revision `alembic/versions/0001_initial_schema.py`; no new revision or
+compatibility migration was added. Legacy backup/restore compatibility shims
+remain unchanged.

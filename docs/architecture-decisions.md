@@ -185,7 +185,8 @@ or decision log was found to substantiate unrecorded history.
   delivery tracking. Engagement does not mutate Exploration source records.
 - **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
   pre-production schema; do not add a new revision or compatibility migration.
-- **Status:** Approved; not implemented.
+- **Status:** Business contract approved; Phase 1 persistence and shared type
+  constraint implemented. Workflow behavior remains unimplemented.
 - **Evidence:** `docs/workflows/engagement-specification.md` (approved task
   contract).
 

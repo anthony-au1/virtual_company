@@ -1,9 +1,10 @@
 # Engagement Workflow Specification
 
-**Status:** Approved product and data contract; Engagement is not implemented.
-This document is authoritative for Engagement business behavior. The canonical
-source for database table definitions is
-[`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-not-yet-implemented).
+**Status:** Approved business contract; Phase 1 database schema and ORM models
+are implemented. Engagement business services and workflow behavior remain
+unimplemented. This document is authoritative for Engagement business behavior.
+The canonical source for database table definitions is
+[`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
 
 ## Purpose and relationship to Exploration
 
@@ -28,7 +29,8 @@ The nine persisted entities are `engagement`, `engagement_run`,
 `engagement_strategy_hypothesis`, `engagement_contact_discovery_run`,
 `engagement_contact`, and `engagement_outreach_draft`. Their column definitions,
 types, defaults, keys, JSONB structures, database relationships, and index
-status are documented in the [Engagement schema section](../database-schema.md#engagement-entities-approved-not-yet-implemented).
+status are documented in
+the [Engagement schema section](../database-schema.md#engagement-entities-approved-schema-implemented).
 That section is the canonical source for database table definitions; this
 workflow specification does not duplicate them.
 
@@ -69,11 +71,12 @@ Its `exploration_id` may change only before its first Engagement Run is
 created.
 
 Each run uses one target company in MVP and has a default `max_strategies` of
+
 1. The application enforces a maximum of 5; the approved contract does not
-specify a minimum. Strategy generation produces up to that number for the
-selected target. The run and target have independent execution statuses and
-timestamps. Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`,
-`FAILED`, and `CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
+   specify a minimum. Strategy generation produces up to that number for the
+   selected target. The run and target have independent execution statuses and
+   timestamps. Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`,
+   `FAILED`, and `CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
 
 For run, target, and discovery execution, work moves from `QUEUED` to
 `RUNNING`, then to one terminal status from the allowed vocabulary. Cancellation
@@ -194,13 +197,13 @@ do not claim exported telemetry unless the runtime configures it.
 ## Migration decision
 
 The project has not had its first production release; existing databases and
-backups contain development/test data only. Phase 1 must add the nine
-Engagement tables and required shared execution constraint updates by modifying
-`alembic/versions/0001_initial_schema.py`. Do not create a new revision, add
-compatibility migrations, or rebuild databases as part of this documentation
-specification task. Development/test databases may be recreated. Leave legacy
-backup/restore compatibility shims unchanged until a separate cleanup after a
-clean test dataset is generated and backup/restore behavior is verified.
+backups contain development/test data only. Phase 1 added the nine Engagement
+tables and required shared execution constraint updates by modifying
+`alembic/versions/0001_initial_schema.py`, without a new revision or
+compatibility migration. Development/test databases may be recreated. Legacy
+backup/restore compatibility shims remain unchanged until a separate cleanup
+after a clean test dataset is generated and backup/restore behavior is
+verified.
 
 ## Implementation invariants and acceptance criteria
 
