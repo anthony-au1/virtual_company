@@ -11,7 +11,9 @@ env/
 # Testing
 .pytest_cache/
 .coverage
+.coverage.*
 htmlcov/
+/coverage.xml
 
 # Ruff
 .ruff_cache/
