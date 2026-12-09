@@ -4,10 +4,15 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from virtual_company.db.models import Exploration, ExplorationObligation, ExplorationRun
+from virtual_company.db.models import (
+    Engagement,
+    Exploration,
+    ExplorationObligation,
+    ExplorationRun,
+)
 from virtual_company.repositories._helpers import apply_updates, create_values
 from virtual_company.repositories.dtos import ExplorationCreate, ExplorationUpdate
 
@@ -53,6 +58,10 @@ class ExplorationRepository:
     async def delete(self, exploration: Exploration) -> None:
         await self._session.delete(exploration)
         await self._session.flush()
+
+    async def has_engagements(self, exploration_id: UUID) -> bool:
+        statement = select(exists().where(Engagement.exploration_id == exploration_id))
+        return bool(await self._session.scalar(statement))
 
     async def list_obligations(
         self, exploration_id: UUID

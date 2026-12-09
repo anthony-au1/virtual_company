@@ -933,7 +933,7 @@ def upgrade() -> None:
             "workflow_type", "run_id", name="uq_workflow_execution_type_run"
         ),
         sa.CheckConstraint(
-            "workflow_type IN ('research', 'exploration', 'engagement')",
+            "workflow_type IN ('research', 'exploration', 'engagement_strategy', 'engagement_contact_discovery')",
             name="ck_workflow_execution_workflow_type",
         ),
         sa.CheckConstraint(

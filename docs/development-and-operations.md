@@ -23,6 +23,9 @@ changes; this guide does not authorize modifying a running environment.
 ## Configuration and migrations
 
 - Backend settings: `src/virtual_company/config.py`, `.env.example`.
+- The developer manages the actual `.env` file manually. Docker Compose
+  passes its values to the app and worker environment. For native runs, load
+  the same values with `uv run --env-file .env` before the application command.
 - Frontend environment validation: `frontend/src/lib/schemas/environment.ts`,
   `frontend/.env.example`.
 - Compose: `docker-compose.yml`.
@@ -43,6 +46,9 @@ constraints are defined in `config.py` and `.env.example`):
   settings, `WEB_SEARCH_*`, `WEB_FETCH_*`, and Exploration extraction limits.
 - Observability: `LOG_LEVEL`, `LOG_FORMAT`, `OTEL_ENABLED`, `OTEL_SERVICE_NAME`,
   and `LANGFUSE_*`.
+- Engagement: `ENGAGEMENT_MAX_STRATEGIES` accepts integers from 1 to 10 and
+  defaults to 5. It supplies omitted counts on new Runs. PostgreSQL uses a
+  fixed fallback of 5.
 - Frontend backend origin: `BACKEND_API_URL` (server-side only).
 
 Do not copy values from environment files into docs. The frontend package name

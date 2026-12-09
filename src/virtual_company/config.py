@@ -8,6 +8,12 @@ from typing import Literal
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from virtual_company.domain.engagement.contracts import (
+    DEFAULT_ENGAGEMENT_STRATEGIES,
+    MAX_ENGAGEMENT_STRATEGIES,
+    MIN_ENGAGEMENT_STRATEGIES,
+)
+
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://virtual_company:virtual_company@localhost:5432/virtual_company"
 OpenAIReasoningEffort = Literal[
     "none", "minimal", "low", "medium", "high", "xhigh", "max"
@@ -115,9 +121,20 @@ class Settings(BaseSettings):
     exploration_hypothesis_max_hypotheses: int = Field(
         default=10, ge=1, le=20
     )
+    engagement_max_strategies: int = Field(
+        default=DEFAULT_ENGAGEMENT_STRATEGIES,
+        strict=True,
+        ge=MIN_ENGAGEMENT_STRATEGIES,
+        le=MAX_ENGAGEMENT_STRATEGIES,
+    )
     tavily_api_key: SecretStr | None = None
     tavily_search_depth: Literal["basic", "advanced"] = "basic"
     exa_api_key: SecretStr | None = None
+
+    @field_validator("engagement_max_strategies", mode="before")
+    @classmethod
+    def parse_engagement_max_strategies(cls, value: object) -> object:
+        return int(value) if isinstance(value, str) else value
 
     @field_validator("exploration_hypothesis_max_hypotheses", mode="before")
     @classmethod

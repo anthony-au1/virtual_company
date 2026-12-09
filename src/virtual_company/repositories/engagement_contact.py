@@ -1,0 +1,226 @@
+"""Persistence operations for Contact Discovery, contacts, and outreach drafts."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from sqlalchemy import delete, exists, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from virtual_company.db.models import (
+    EngagementContact,
+    EngagementContactDiscoveryRun,
+    EngagementOutreachDraft,
+    WorkflowExecution,
+)
+from virtual_company.domain.engagement.contracts import ContactDiscoveryRunStatus
+from virtual_company.domain.engagement.dtos import (
+    ContactCreate,
+    ContactDiscoveryRunCreate,
+    OutreachDraftCreate,
+    OutreachDraftUpdate,
+)
+from virtual_company.repositories._helpers import apply_updates
+
+
+class EngagementContactRepository:
+    """Persist discovery results and drafts without owning transactions."""
+
+    def __init__(self, session: AsyncSession) -> None:
+        self._session = session
+
+    async def create_discovery_run(
+        self, data: ContactDiscoveryRunCreate
+    ) -> EngagementContactDiscoveryRun:
+        run = EngagementContactDiscoveryRun(
+            engagement_strategy_id=data.engagement_strategy_id,
+            status=ContactDiscoveryRunStatus.QUEUED.value,
+        )
+        self._session.add(run)
+        await self._session.flush()
+        return run
+
+    async def get_discovery_run(
+        self, run_id: UUID
+    ) -> EngagementContactDiscoveryRun | None:
+        return await self._session.get(EngagementContactDiscoveryRun, run_id)
+
+    async def get_discovery_run_for_update(
+        self, run_id: UUID
+    ) -> EngagementContactDiscoveryRun | None:
+        statement = (
+            select(EngagementContactDiscoveryRun)
+            .where(EngagementContactDiscoveryRun.id == run_id)
+            .with_for_update()
+        )
+        return await self._session.scalar(statement)
+
+    async def list_discovery_runs(
+        self, strategy_id: UUID
+    ) -> list[EngagementContactDiscoveryRun]:
+        statement = (
+            select(EngagementContactDiscoveryRun)
+            .where(EngagementContactDiscoveryRun.engagement_strategy_id == strategy_id)
+            .order_by(
+                EngagementContactDiscoveryRun.created_at.asc(),
+                EngagementContactDiscoveryRun.id.asc(),
+            )
+        )
+        return list(await self._session.scalars(statement))
+
+    async def has_active_execution(self, run_id: UUID) -> bool:
+        # Read-only compatibility lookup for the Phase 6 discovery workflow type.
+        statement = select(
+            exists().where(
+                WorkflowExecution.workflow_type == "engagement_contact_discovery",
+                WorkflowExecution.run_id == run_id,
+                WorkflowExecution.status.in_(("QUEUED", "RUNNING")),
+            )
+        )
+        return bool(await self._session.scalar(statement))
+
+    async def has_drafts_for_discovery_run(self, run_id: UUID) -> bool:
+        statement = select(
+            exists(
+                select(1)
+                .select_from(EngagementOutreachDraft)
+                .join(
+                    EngagementContact,
+                    EngagementContact.id
+                    == EngagementOutreachDraft.engagement_contact_id,
+                )
+                .where(EngagementContact.discovery_run_id == run_id)
+            )
+        )
+        return bool(await self._session.scalar(statement))
+
+    async def delete_discovery_run_tree(
+        self, run: EngagementContactDiscoveryRun
+    ) -> None:
+        await self._session.execute(
+            delete(EngagementContact).where(EngagementContact.discovery_run_id == run.id)
+        )
+        await self._session.delete(run)
+        await self._session.flush()
+
+    async def create_contact(
+        self, run_id: UUID, data: ContactCreate
+    ) -> EngagementContact:
+        (contact,) = await self.create_contacts(run_id, [data])
+        return contact
+
+    async def create_contacts(
+        self, run_id: UUID, data: list[ContactCreate]
+    ) -> list[EngagementContact]:
+        contacts = [
+            EngagementContact(
+                discovery_run_id=run_id,
+                full_name=item.full_name,
+                job_title=item.job_title,
+                company_name=item.company_name,
+                email=item.email,
+                linkedin_url=item.linkedin_url,
+                source_urls=[source.model_dump() for source in item.source_urls],
+                discovery_reason=item.discovery_reason,
+                verification_status=item.verification_status.value,
+            )
+            for item in data
+        ]
+        self._session.add_all(contacts)
+        await self._session.flush()
+        return contacts
+
+    async def get_contact(self, contact_id: UUID) -> EngagementContact | None:
+        return await self._session.get(EngagementContact, contact_id)
+
+    async def get_contact_for_run(
+        self, contact_id: UUID, run_id: UUID
+    ) -> EngagementContact | None:
+        statement = select(EngagementContact).where(
+            EngagementContact.id == contact_id,
+            EngagementContact.discovery_run_id == run_id,
+        )
+        return await self._session.scalar(statement)
+
+    async def get_contact_for_run_for_update(
+        self, contact_id: UUID, run_id: UUID
+    ) -> EngagementContact | None:
+        statement = (
+            select(EngagementContact)
+            .where(
+                EngagementContact.id == contact_id,
+                EngagementContact.discovery_run_id == run_id,
+            )
+            .with_for_update()
+        )
+        return await self._session.scalar(statement)
+
+    async def list_contacts(self, run_id: UUID) -> list[EngagementContact]:
+        statement = (
+            select(EngagementContact)
+            .where(EngagementContact.discovery_run_id == run_id)
+            .order_by(EngagementContact.created_at.asc(), EngagementContact.id.asc())
+        )
+        return list(await self._session.scalars(statement))
+
+    async def has_drafts_for_contact(self, contact_id: UUID) -> bool:
+        statement = select(
+            exists().where(
+                EngagementOutreachDraft.engagement_contact_id == contact_id
+            )
+        )
+        return bool(await self._session.scalar(statement))
+
+    async def delete_contact(self, contact: EngagementContact) -> None:
+        await self._session.delete(contact)
+        await self._session.flush()
+
+    async def create_draft(
+        self, contact_id: UUID, data: OutreachDraftCreate
+    ) -> EngagementOutreachDraft:
+        draft = EngagementOutreachDraft(
+            engagement_contact_id=contact_id,
+            message_type=data.message_type.value,
+            channel=data.channel.value,
+            subject=data.subject,
+            body=data.body,
+        )
+        self._session.add(draft)
+        await self._session.flush()
+        return draft
+
+    async def get_draft(
+        self, draft_id: UUID, contact_id: UUID | None = None, *, for_update: bool = False
+    ) -> EngagementOutreachDraft | None:
+        statement = select(EngagementOutreachDraft).where(
+            EngagementOutreachDraft.id == draft_id
+        )
+        if contact_id is not None:
+            statement = statement.where(
+                EngagementOutreachDraft.engagement_contact_id == contact_id
+            )
+        if for_update:
+            statement = statement.with_for_update().execution_options(
+                populate_existing=True
+            )
+        return await self._session.scalar(statement)
+
+    async def list_drafts(self, contact_id: UUID) -> list[EngagementOutreachDraft]:
+        statement = (
+            select(EngagementOutreachDraft)
+            .where(EngagementOutreachDraft.engagement_contact_id == contact_id)
+            .order_by(EngagementOutreachDraft.created_at.asc(), EngagementOutreachDraft.id.asc())
+        )
+        return list(await self._session.scalars(statement))
+
+    async def update_draft(
+        self, draft: EngagementOutreachDraft, data: OutreachDraftUpdate
+    ) -> EngagementOutreachDraft:
+        apply_updates(draft, data)
+        await self._session.flush()
+        await self._session.refresh(draft)
+        return draft
+
+    async def delete_draft(self, draft: EngagementOutreachDraft) -> None:
+        await self._session.delete(draft)
+        await self._session.flush()

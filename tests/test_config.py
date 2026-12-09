@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from pydantic import ValidationError
 
@@ -114,7 +116,6 @@ def test_empty_qualification_fact_model_environment_value_is_preserved_for_fallb
 
 def test_env_example_has_no_duplicate_configuration_keys() -> None:
     from collections import Counter
-    from pathlib import Path
 
     keys = [
         line.split("=", maxsplit=1)[0].strip()
@@ -271,3 +272,29 @@ def test_exploration_hypothesis_maximum_default_and_environment_setting(
 def test_invalid_exploration_hypothesis_maximum_fails_settings_validation(value) -> None:
     with pytest.raises(ValidationError):
         Settings(exploration_hypothesis_max_hypotheses=value)
+
+
+def test_engagement_strategy_default_and_env_example(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("ENGAGEMENT_MAX_STRATEGIES", raising=False)
+    assert Settings().engagement_max_strategies == 5
+    example = Path(__file__).resolve().parents[1] / ".env.example"
+    assert "ENGAGEMENT_MAX_STRATEGIES=5" in example.read_text().splitlines()
+
+
+@pytest.mark.parametrize("value", ["1", "7", "10"])
+def test_engagement_strategy_default_loads_from_environment(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("ENGAGEMENT_MAX_STRATEGIES", value)
+    assert Settings().engagement_max_strategies == int(value)
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "11", "true", "7.0", "bad"])
+def test_engagement_strategy_default_rejects_invalid_environment(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("ENGAGEMENT_MAX_STRATEGIES", value)
+    with pytest.raises(ValidationError, match="engagement_max_strategies"):
+        Settings()

@@ -1,0 +1,160 @@
+"""Typed business-operation inputs for Engagement services."""
+
+from __future__ import annotations
+
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from virtual_company.domain.engagement.contracts import (
+    DEFAULT_ENGAGEMENT_STRATEGIES,
+    MAX_ENGAGEMENT_STRATEGIES,
+    MIN_ENGAGEMENT_STRATEGIES,
+    OutreachChannel,
+    OutreachMessageType,
+    VerificationStatus,
+)
+
+
+class _EngagementInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class EngagementCreate(_EngagementInput):
+    name: str = Field(max_length=255)
+    description: str | None = None
+    exploration_id: UUID
+
+
+class EngagementUpdate(_EngagementInput):
+    name: str | None = Field(default=None, max_length=255)
+    description: str | None = None
+    exploration_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def reject_null_nonnullable_fields(self) -> EngagementUpdate:
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name cannot be null")
+        if "exploration_id" in self.model_fields_set and self.exploration_id is None:
+            raise ValueError("exploration_id cannot be null")
+        return self
+
+
+class EngagementRunCreate(_EngagementInput):
+    engagement_id: UUID
+    exploration_company_id: UUID
+    hypothesis_ids: list[UUID] = Field(default_factory=list)
+    max_strategies: int = Field(
+        default=DEFAULT_ENGAGEMENT_STRATEGIES,
+        strict=True,
+        ge=MIN_ENGAGEMENT_STRATEGIES,
+        le=MAX_ENGAGEMENT_STRATEGIES,
+    )
+
+    @field_validator("hypothesis_ids")
+    @classmethod
+    def reject_duplicate_hypotheses(cls, value: list[UUID]) -> list[UUID]:
+        if len(value) != len(set(value)):
+            raise ValueError("hypothesis_ids must not contain duplicates")
+        return value
+
+
+class TargetRoleInput(_EngagementInput):
+    role: str = Field(min_length=1)
+    priority: int = Field(gt=0, strict=True)
+    reason: str = Field(min_length=1)
+
+    @field_validator("role", "reason")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be empty")
+        return value
+
+
+class StrategyInput(_EngagementInput):
+    name: str = Field(max_length=255)
+    value_proposition: str
+    outreach_angle: str
+    target_roles: list[TargetRoleInput] = Field(default_factory=list)
+    reasoning: str | None = None
+    hypothesis_ids: list[UUID] = Field(default_factory=list)
+
+    @field_validator("name", "value_proposition", "outreach_angle")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be empty")
+        return value
+
+    @field_validator("reasoning")
+    @classmethod
+    def normalize_reasoning(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        return value or None
+
+    @field_validator("hypothesis_ids")
+    @classmethod
+    def reject_duplicate_hypotheses(cls, value: list[UUID]) -> list[UUID]:
+        if len(value) != len(set(value)):
+            raise ValueError("hypothesis_ids must not contain duplicates")
+        return value
+
+    @model_validator(mode="after")
+    def require_unique_role_priorities(self) -> StrategyInput:
+        priorities = [role.priority for role in self.target_roles]
+        if len(priorities) != len(set(priorities)):
+            raise ValueError("target role priorities must be unique")
+        return self
+
+
+class ContactDiscoveryRunCreate(_EngagementInput):
+    engagement_strategy_id: UUID
+
+
+class ContactSourceInput(_EngagementInput):
+    url: str = Field(min_length=1)
+    description: str = Field(min_length=1)
+
+    @field_validator("url", "description")
+    @classmethod
+    def strip_required_text(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be empty")
+        return value
+
+
+class ContactCreate(_EngagementInput):
+    full_name: str = Field(max_length=255)
+    job_title: str | None = Field(default=None, max_length=255)
+    company_name: str | None = Field(default=None, max_length=255)
+    email: str | None = Field(default=None, max_length=320)
+    linkedin_url: str | None = None
+    source_urls: list[ContactSourceInput] = Field(default_factory=list)
+    discovery_reason: str | None = None
+    verification_status: VerificationStatus
+
+
+class OutreachDraftCreate(_EngagementInput):
+    message_type: OutreachMessageType
+    channel: OutreachChannel
+    subject: str | None = None
+    body: str
+
+
+class OutreachDraftUpdate(_EngagementInput):
+    subject: str | None = None
+    body: str | None = None
+
+    @model_validator(mode="after")
+    def require_body_and_prevent_null_body(self) -> OutreachDraftUpdate:
+        if not self.model_fields_set:
+            raise ValueError("at least one draft field must be provided")
+        if "body" in self.model_fields_set and self.body is None:
+            raise ValueError("body cannot be null")
+        return self

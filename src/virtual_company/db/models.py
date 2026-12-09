@@ -478,7 +478,7 @@ class WorkflowExecution(Base):
         Index("ix_workflow_execution_status_queued_at", "status", "queued_at"),
         Index("ix_workflow_execution_status_heartbeat_at", "status", "heartbeat_at"),
         CheckConstraint(
-            "workflow_type IN ('research', 'exploration', 'engagement')",
+            "workflow_type IN ('research', 'exploration', 'engagement_strategy', 'engagement_contact_discovery')",
             name="ck_workflow_execution_workflow_type",
         ),
         CheckConstraint(

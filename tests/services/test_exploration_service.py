@@ -73,6 +73,9 @@ class ExplorationRepositoryStub:
         if self.store.get("fail_exploration_delete"):
             raise RuntimeError("delete persistence failed")
 
+    async def has_engagements(self, exploration_id):
+        return False
+
 
 class ObligationRepositoryStub:
     def __init__(self, session: SessionStub) -> None:

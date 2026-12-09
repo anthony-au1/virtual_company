@@ -180,8 +180,10 @@ or decision log was found to substantiate unrecorded history.
   repeatable asynchronous work; Outreach Generation is synchronous and
   persists successful drafts per contact.
 - **Constraints:** the data model contains nine Engagement tables; one target
-  per run and a strategy count from 1 through 10 (default 5) are
-  application-enforced. Outreach has a configurable ten-contact maximum, no
+  per run and a strategy count from 1 through 10 are application-enforced.
+  `ENGAGEMENT_MAX_STRATEGIES` defaults to 5 and controls omitted counts.
+  The ORM and PostgreSQL have a fixed default of 5. Reparenting is allowed
+  when no Runs currently exist. Outreach has a configurable ten-contact maximum, no
   run/job record, and no sending or delivery tracking. Engagement does not
   mutate Exploration source records.
 - **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
@@ -193,8 +195,9 @@ or decision log was found to substantiate unrecorded history.
   workflow type. The recommended Phase 6 integration uses a distinct
   `engagement_contact_discovery` type with its own business-run model mapping;
   this is not implemented in the current runtime.
-- **Status:** Business contract approved; Phase 1 persistence and shared type
-  constraint implemented. Workflow behavior remains unimplemented.
+- **Status:** The approved Phase 2 persistence and service foundation includes
+  current-Run reparenting and configurable strategy counts. APIs and workflow
+  execution remain future phases.
 - **Evidence:** `docs/workflows/engagement-specification.md` (approved task
   contract).
 

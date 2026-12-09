@@ -262,9 +262,10 @@ deletion cannot race. PATCH requests that repeat the current values are no-ops a
 obligations. The generated obligation order is not a guaranteed domain
 property.
 
-An Exploration may be permanently deleted before it has any ExplorationRun;
-that deletion also removes its generated obligations. Once any ExplorationRun
-exists, the Exploration is historical execution context and cannot be deleted.
+An Exploration may be permanently deleted when it has neither Exploration Runs
+nor Engagement Campaigns. The deletion also removes its generated obligations.
+The service checks both dependencies before deletion, and the Engagement
+Campaign foreign key restricts deletion of the source Exploration.
 
 Indexes:
 
@@ -595,18 +596,18 @@ constraint allows at most one execution record per business run in this MVP. The
 conventional foreign key because it may refer to either `research_run` or `exploration_run`; creation validates the
 referenced business run through the repository.
 
-| Column          | PostgreSQL type | Nullable | Description                                                                       |
-|-----------------|-----------------|---------:|-----------------------------------------------------------------------------------|
-| `id`            | UUID            |       NO | Execution ownership token                                                         |
-| `workflow_type` | VARCHAR(50)     |       NO | `research`, `exploration`, or `engagement` (only first two have runtime adapters) |
-| `run_id`        | UUID            |       NO | Corresponding business run ID                                                     |
-| `status`        | VARCHAR(30)     |       NO | QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED                            |
-| `queued_at`     | TIMESTAMPTZ     |      YES | Queue time used for stale queued reconciliation                                   |
-| `started_at`    | TIMESTAMPTZ     |      YES | Worker claim time                                                                 |
-| `heartbeat_at`  | TIMESTAMPTZ     |      YES | Last worker liveness update                                                       |
-| `completed_at`  | TIMESTAMPTZ     |      YES | Terminal transition time                                                          |
-| `created_at`    | TIMESTAMPTZ     |       NO | Execution row creation time                                                       |
-| `updated_at`    | TIMESTAMPTZ     |       NO | Last execution row update time                                                    |
+| Column          | PostgreSQL type | Nullable | Description                                                                                                                |
+|-----------------|-----------------|---------:|----------------------------------------------------------------------------------------------------------------------------|
+| `id`            | UUID            |       NO | Execution ownership token                                                                                                  |
+| `workflow_type` | VARCHAR(50)     |       NO | `research`, `exploration`, `engagement_strategy`, or `engagement_contact_discovery` (only first two have runtime adapters) |
+| `run_id`        | UUID            |       NO | Corresponding business run ID                                                                                              |
+| `status`        | VARCHAR(30)     |       NO | QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED                                                                     |
+| `queued_at`     | TIMESTAMPTZ     |      YES | Queue time used for stale queued reconciliation                                                                            |
+| `started_at`    | TIMESTAMPTZ     |      YES | Worker claim time                                                                                                          |
+| `heartbeat_at`  | TIMESTAMPTZ     |      YES | Last worker liveness update                                                                                                |
+| `completed_at`  | TIMESTAMPTZ     |      YES | Terminal transition time                                                                                                   |
+| `created_at`    | TIMESTAMPTZ     |       NO | Execution row creation time                                                                                                |
+| `updated_at`    | TIMESTAMPTZ     |       NO | Last execution row update time                                                                                             |
 
 Indexes are the unique `(workflow_type, run_id)` constraint plus `(status, queued_at)` and `(status, heartbeat_at)` for
 stale scans. Claim changes QUEUED to RUNNING atomically and uses the execution UUID for heartbeat and terminal fencing.
@@ -616,12 +617,12 @@ attempts. Stale reconciliation fails the execution and, in the same transaction,
 FAILED only when that run is nonterminal. Business runs without an execution record are outside reconciliation.
 
 The `workflow_type` ORM and initial-schema constraint accept `research`,
-`exploration`, and `engagement`. Only Research and Exploration currently have
-registered adapters and runtime workflows; Engagement worker dispatch and
-execution are not implemented. The generic Engagement type prepares the
-shared constraint for later strategy-generation execution. Contact Discovery
-execution integration remains for its later phase. Outreach Generation is
-synchronous and must not create a `workflow_execution` record.
+`exploration`, `engagement_strategy`, and `engagement_contact_discovery`.
+Only Research and Exploration currently have registered adapters and runtime
+workflows. Engagement Strategy Generation execution is not implemented.
+Contact Discovery's distinct identifier is reserved for its later execution phase.
+Outreach Generation is synchronous and must not create a
+`workflow_execution` record.
 
 ## Engagement entities (approved; schema implemented)
 
@@ -647,6 +648,8 @@ An Engagement Campaign definition associated with one Exploration Campaign.
 | `updated_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`       | Last update time            |
 
 Database relationship: one `exploration` may have many `engagement` rows.
+The service permits changing `exploration_id` exactly when the Campaign has
+no Engagement Runs. Deleting its final Run permits reparenting again.
 Indexes: primary-key index on (`id`) and `ix_engagement_exploration_id`
 (`exploration_id`). The secondary index supports listing Engagement Campaigns
 for an Exploration.
@@ -659,7 +662,7 @@ One background strategy-generation execution for an Engagement Campaign.
 |------------------|-----------------|--------------------------|--------------------------------------------------------------------------------|
 | `id`             | UUID            | NO; PK                   | Run identifier                                                                 |
 | `engagement_id`  | UUID            | NO; FK → `engagement.id` | Owning Engagement Campaign                                                     |
-| `max_strategies` | INTEGER         | NO; DEFAULT `5`          | Requested maximum number of strategies; valid application range is 1–10        |
+| `max_strategies` | INTEGER         | NO; DEFAULT `5`          | Requested maximum number of strategies (application range 1–10)                |
 | `status`         | VARCHAR(32)     | NO                       | `QUEUED`, `RUNNING`, `COMPLETED`, `PARTIALLY_COMPLETED`, `FAILED`, `CANCELLED` |
 | `error_message`  | TEXT            | YES                      | Concise sanitized run failure reason                                           |
 | `created_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`      | Creation time                                                                  |
@@ -668,10 +671,14 @@ One background strategy-generation execution for an Engagement Campaign.
 | `updated_at`     | TIMESTAMPTZ     | NO; DEFAULT `now()`      | Last update time                                                               |
 
 Database relationship: one `engagement` may have many `engagement_run` rows.
-The approved application contract requires `1 <= max_strategies <= 10`; Phase 2
-will implement this validation. No database CHECK constraint enforces the
-range. Run error text must not contain stack traces, secrets, full prompts, or
-raw provider responses. Indexes: primary-key index on (`id`) and
+PostgreSQL and the ORM use a fixed default of `5`. At the application
+boundary, an explicit count takes precedence over the
+`ENGAGEMENT_MAX_STRATEGIES` setting, which defaults to `5`. The application
+validates the range `1 <= max_strategies <= 10` and explicitly persists the
+effective count. Existing Run counts are stored independently of the setting.
+The range is application-enforced. Run error text must not contain stack traces,
+secrets, full prompts, or raw provider responses.
+Indexes: primary-key index on (`id`) and
 `ix_engagement_run_engagement_id` (`engagement_id`).
 
 ### `engagement_target`

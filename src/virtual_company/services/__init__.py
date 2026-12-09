@@ -12,6 +12,8 @@ from typing import Any
 _EXPORT_MODULES = {
     "ActiveResearchRunError": "virtual_company.services.research_results",
     "CampaignService": "virtual_company.services.campaign",
+    "EngagementContactService": "virtual_company.services.engagement_contact",
+    "EngagementService": "virtual_company.services.engagement",
     "ExplorationQueryCompanyContext": "virtual_company.services.exploration_query_generator",
     "ExplorationQueryGenerationResult": "virtual_company.services.exploration_query_generator",
     "ExplorationQueryGenerationValidationError": "virtual_company.services.exploration_query_generator",

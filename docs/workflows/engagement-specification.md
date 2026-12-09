@@ -1,7 +1,8 @@
 # Engagement Workflow Specification
 
-**Status:** Approved business contract; Phase 1 database schema and ORM models
-are implemented. Engagement business services and workflow behavior remain
+**Status:** Approved business contract; Phase 1 persistence and Phase 2
+repositories/domain services are implemented. APIs, strategy generation,
+Contact Discovery execution, Outreach Generation, and frontend behavior remain
 unimplemented. This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -67,12 +68,16 @@ the approved JSON structure and rules documented there.
 
 An Engagement Campaign belongs to exactly one Exploration Campaign and can
 have multiple Engagement Runs. Its `name` and `description` remain editable.
-Its `exploration_id` may change only before its first Engagement Run is
-created.
+Its `exploration_id` may change exactly when no Engagement Runs currently
+exist. The service checks this under the campaign row lock. Deleting the
+final Run permits reparenting again. An update to the current parent remains
+permitted while Runs exist.
 
-Each run uses one target company in MVP. `max_strategies` defaults to 5 and
-must be an integer from 1 through 10, inclusive. Phase 2 must enforce this
-range at the application boundary; it is not a database CHECK constraint.
+Each run uses one target company in MVP. `max_strategies` must be an integer
+from 1 through 10, inclusive. An explicit value takes precedence over the
+`ENGAGEMENT_MAX_STRATEGIES` setting, which defaults to 5. The service
+persists the effective value for each new Run. PostgreSQL's fallback stays
+fixed at 5 when the application setting changes.
 Strategy generation produces up to the requested number for the selected
 target. The run and target have independent execution statuses and timestamps.
 Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, and
@@ -97,7 +102,9 @@ Generated strategies start as `PROPOSED`. The user finalizes the complete
 selection in one operation: selected strategies become `APPROVED`, and every
 unselected strategy in that selection becomes `DISCARDED`. No strategy remains
 `PROPOSED` after finalization. If the user leaves without confirming, strategies
-remain `PROPOSED`. Approval is atomic at the selection level. Only `APPROVED`
+remain `PROPOSED`. Finalization requires at least one proposed strategy.
+Confirming an empty selection discards all proposals when proposals exist.
+Approval is atomic at the selection level. Only `APPROVED`
 strategies can start Contact Discovery. Approval does not alter Engagement Run
 status. No additional approval states are permitted.
 
@@ -132,6 +139,10 @@ The shared repository currently uses PostgreSQL transaction-time `now()` for
 both rows in one transaction; Contact Discovery should preserve that atomic,
 matching-timestamp behavior. Conditional ownership/status updates make a
 repeated terminal notification a no-op rather than overwriting timestamps.
+
+Strategy Generation execution uses workflow type `engagement_strategy`. The
+reserved Contact Discovery execution type is `engagement_contact_discovery`.
+Neither Engagement worker path is implemented in this phase.
 
 The current worker path does not automatically retry executions or retain
 attempt history. Redelivery can claim only a queued execution; a duplicate
@@ -213,8 +224,8 @@ do not claim exported telemetry unless the runtime configures it.
 ## MVP limits and exclusions
 
 - One target company per Engagement Run, enforced by the application only.
-- Strategy count defaults to 5 and is limited to 1–10 by application
-  validation; no database CHECK enforces the range.
+- Strategy count is limited to 1–10 by application validation. The
+  application default is configurable and starts at 5.
 - JSONB target roles; no separate target-role entity.
 - Repeatable, run-scoped discovery; no global contact registry or cross-run
   deduplication.
@@ -231,11 +242,11 @@ do not claim exported telemetry unless the runtime configures it.
 The project has not had its first production release; existing databases and
 backups contain development/test data only. Phase 1 added the nine Engagement
 tables and required shared execution constraint updates by modifying
-`alembic/versions/0001_initial_schema.py`, without a new revision or
-compatibility migration. Development/test databases may be recreated. Legacy
-backup/restore compatibility shims remain unchanged until a separate cleanup
-after a clean test dataset is generated and backup/restore behavior is
-verified.
+`alembic/versions/0001_initial_schema.py`. Phase 2 aligned the strategy defaults in the same baseline. These edits apply
+when the initial revision runs on an empty database. Development/test
+databases may be recreated. Legacy backup/restore compatibility shims remain
+unchanged until a separate cleanup after a clean test dataset is generated
+and backup/restore behavior is verified.
 
 ## Implementation invariants and acceptance criteria
 
@@ -269,3 +280,15 @@ criteria for assigning `PARTIALLY_COMPLETED` versus `FAILED` to strategy
 generation, intra-discovery-run duplicate handling, or whether strategy
 content can be edited after generation. Resolve these before the corresponding
 implementation decisions are made; do not infer them from Exploration.
+
+## Phase 2 implementation source map
+
+Phase 2 domain contracts and operation DTOs are in
+`src/virtual_company/domain/engagement/`. Persistence access is in
+`src/virtual_company/repositories/engagement.py`,
+`engagement_run.py`, `engagement_strategy.py`, and
+`engagement_contact.py`. `src/virtual_company/services/engagement.py` and
+`engagement_contact.py` coordinate transactions, ownership checks, approval,
+and controlled deletion. These services do not create workflow executions or
+set Contact Discovery lifecycle timestamps. HTTP error mapping and public API
+request/response shapes remain Phase 3 work.

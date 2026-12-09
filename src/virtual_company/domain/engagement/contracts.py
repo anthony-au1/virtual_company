@@ -1,0 +1,106 @@
+"""Engagement status vocabulary, limits, errors, and pure transition rules."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+
+MIN_ENGAGEMENT_STRATEGIES = 1
+DEFAULT_ENGAGEMENT_STRATEGIES = 5
+MAX_ENGAGEMENT_STRATEGIES = 10
+
+
+class EngagementNotFoundError(LookupError):
+    """A requested Engagement-owned resource does not exist."""
+
+
+class EngagementValidationError(ValueError):
+    """Engagement input violates an application-level business rule."""
+
+
+class EngagementOwnershipError(EngagementValidationError):
+    """A referenced resource is outside the requested Engagement context."""
+
+
+class EngagementConflictError(ValueError):
+    """A protected lifecycle or deletion rule prevents the requested operation."""
+
+
+class EngagementRunStatus(StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    PARTIALLY_COMPLETED = "PARTIALLY_COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class EngagementTargetStatus(StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class EngagementStrategyStatus(StrEnum):
+    PROPOSED = "PROPOSED"
+    APPROVED = "APPROVED"
+    DISCARDED = "DISCARDED"
+
+
+class ContactDiscoveryRunStatus(StrEnum):
+    QUEUED = "QUEUED"
+    RUNNING = "RUNNING"
+    COMPLETED = "COMPLETED"
+    FAILED = "FAILED"
+    CANCELLED = "CANCELLED"
+
+
+class VerificationStatus(StrEnum):
+    VERIFIED = "VERIFIED"
+    PARTIALLY_VERIFIED = "PARTIALLY_VERIFIED"
+    UNVERIFIED = "UNVERIFIED"
+
+
+class OutreachMessageType(StrEnum):
+    INITIAL = "INITIAL"
+    FOLLOW_UP = "FOLLOW_UP"
+
+
+class OutreachChannel(StrEnum):
+    EMAIL = "EMAIL"
+    LINKEDIN = "LINKEDIN"
+
+
+_CONTACT_DISCOVERY_TRANSITIONS: dict[
+    ContactDiscoveryRunStatus, frozenset[ContactDiscoveryRunStatus]
+] = {
+    ContactDiscoveryRunStatus.QUEUED: frozenset(
+        {ContactDiscoveryRunStatus.RUNNING, ContactDiscoveryRunStatus.FAILED}
+    ),
+    ContactDiscoveryRunStatus.RUNNING: frozenset(
+        {
+            ContactDiscoveryRunStatus.COMPLETED,
+            ContactDiscoveryRunStatus.FAILED,
+            ContactDiscoveryRunStatus.CANCELLED,
+        }
+    ),
+}
+
+
+def validate_contact_discovery_transition(
+    current: ContactDiscoveryRunStatus | str,
+    target: ContactDiscoveryRunStatus | str,
+) -> None:
+    """Validate a Contact Discovery transition without changing persistence."""
+    try:
+        current_status = ContactDiscoveryRunStatus(current)
+        target_status = ContactDiscoveryRunStatus(target)
+    except (TypeError, ValueError) as error:
+        raise EngagementValidationError("Unsupported Contact Discovery status") from error
+
+    if target_status not in _CONTACT_DISCOVERY_TRANSITIONS.get(current_status, ()):
+        raise EngagementConflictError(
+            f"Cannot transition Contact Discovery Run from {current_status.value} "
+            f"to {target_status.value}"
+        )

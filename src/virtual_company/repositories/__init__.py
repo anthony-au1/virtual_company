@@ -25,6 +25,14 @@ from virtual_company.repositories.dtos import (
     ResearchRunCreate,
     ResearchRunUpdate,
 )
+from virtual_company.repositories.engagement import EngagementRepository
+from virtual_company.repositories.engagement_contact import (
+    EngagementContactRepository,
+)
+from virtual_company.repositories.engagement_run import EngagementRunRepository
+from virtual_company.repositories.engagement_strategy import (
+    EngagementStrategyRepository,
+)
 from virtual_company.repositories.exploration import ExplorationRepository
 from virtual_company.repositories.exploration_company import (
     ExplorationCompanyRepository,
@@ -54,6 +62,10 @@ __all__ = [
     "CampaignTargetRepository",
     "CampaignTargetUpdate",
     "CampaignUpdate",
+    "EngagementContactRepository",
+    "EngagementRepository",
+    "EngagementRunRepository",
+    "EngagementStrategyRepository",
     "ExplorationCompanyCreate",
     "ExplorationCompanyRepository",
     "ExplorationCreate",

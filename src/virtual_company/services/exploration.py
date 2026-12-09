@@ -204,6 +204,10 @@ class ExplorationService:
                 raise ExplorationLifecycleConflictError(
                     "This Exploration cannot be deleted because it has already been run."
                 )
+            if await self._explorations.has_engagements(exploration_id):
+                raise ExplorationLifecycleConflictError(
+                    "This Exploration cannot be deleted while Engagement Campaigns exist."
+                )
             await self._obligations.delete_for_exploration_id(exploration_id)
             await self._explorations.delete(exploration)
             return True
