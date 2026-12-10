@@ -47,12 +47,14 @@ it falls back to `OPENAI_EXTRACTION_MODEL`. Exploration Evidence and Fact extrac
 use their separate `OPENAI_EXPLORATION_*_EXTRACTION_MODEL` settings.
 
 The frontend is available at `http://localhost:3000`, and the FastAPI service remains
-available directly at `http://localhost:8000`. `make start` migrates the database and
-builds and starts the complete Compose stack, including the Taskiq worker and Redis.
-Use `make backend-up` for the backend services, `make logs` to follow the app and
-frontend, and `make down` to stop the stack. `make down` preserves PostgreSQL and Redis
-volumes; `make down-reset` removes both local data volumes and should only be used
-when intentionally resetting development data.
+available directly at `http://localhost:8000`. `make start` and `make up` migrate the
+development database and build and start the complete Compose stack, including the
+Taskiq worker and Redis; they do not run tests. Use `make up-checked` to run the
+backend test and coverage checks first, then start the same stack through `make up`
+only if those checks pass. `make backend-up` starts the backend services, and `make
+logs` follows the app and frontend. `make down` stops the stack and preserves
+PostgreSQL and Redis volumes; `make down-reset` removes both local data volumes and
+should only be used when intentionally resetting development data.
 
 ## Taskiq infrastructure probe
 
@@ -146,6 +148,30 @@ make lint
 make check
 make build
 ```
+
+Backend coverage and checked startup are separate commands:
+
+| Command              | Purpose                                                                                                                  |
+|----------------------|--------------------------------------------------------------------------------------------------------------------------|
+| `make up`            | Start the application without running tests.                                                                             |
+| `make up-checked`    | Run backend tests and coverage checks, then start the application only if they pass.                                     |
+| `make test-coverage` | Run the complete backend suite with isolated PostgreSQL and require at least 85% combined statement and branch coverage. |
+| `make down`          | Stop the application using the existing Compose behavior.                                                                |
+
+Run the coverage check directly, or require it before starting the application:
+
+```bash
+make test-coverage
+make up-checked
+```
+
+`make test-coverage` creates a disposable PostgreSQL 16 container with no
+persistent volume, runs the PostgreSQL integration tests against its fresh
+database, prints a terminal coverage report, and removes the container afterward.
+It does not connect to or alter the development database. Test failures, database
+startup failures, and coverage below 85% return a nonzero status. `make up-checked`
+does not invoke `make up` unless the coverage command succeeds. The ordinary
+`make up` command remains available when a test gate is not needed.
 
 Targeted frontend commands are also available:
 

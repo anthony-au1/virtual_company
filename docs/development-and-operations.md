@@ -75,15 +75,29 @@ inspection and explicit reconciliation before the current application uses it.
 The temporary restore compatibility can be removed after historical backups
 are retired and replaced with current-format backups.
 
-## Tests, lint, and builds
+## Tests, coverage, lint, and builds
 
 Root Makefile commands include `make test`, `make lint`, `make check`, and
 `make build`; frontend targets include `make frontend-test`,
 `make frontend-lint`, `make frontend-build`, and Playwright E2E targets. The
-direct backend test command in root `AGENTS.md` is `uv run pytest`. Inspect
-`Makefile`, `pyproject.toml`, `frontend/package.json`, and fixtures to determine
-what a target invokes and whether it needs services. Test trees are `tests/`
-and `frontend/src/**/*.test.*`; E2E tests are in `frontend/tests/e2e/`.
+direct backend test command in root `AGENTS.md` is `uv run pytest`; `make
+backend-test` runs it. `make test-coverage` runs the complete backend suite with
+statement and branch coverage, requires at least 85% combined coverage, and uses
+a fresh PostgreSQL 16 container for database integration tests. The disposable
+container has no persistent volume and is removed after the command; the
+development Compose database is not used. A missing or unavailable test database
+fails the command rather than silently omitting the PostgreSQL tests.
+
+`make up` continues to start the application without running tests. Use
+`make up-checked` when startup must be gated on the backend test and coverage
+check; it invokes the existing `make up` target only after `make test-coverage`
+passes. `make down` keeps its existing behavior of stopping the Compose stack.
+See the root [README](../README.md#checks-and-builds) for command examples and
+the full command summary.
+
+Inspect `Makefile`, `pyproject.toml`, `frontend/package.json`, and fixtures to
+determine what a target invokes and whether it needs services. Test trees are
+`tests/` and `frontend/src/**/*.test.*`; E2E tests are in `frontend/tests/e2e/`.
 
 Do not run suites that can mutate a developer/production database or invoke
 live providers without inspecting fixtures/environment and obtaining the

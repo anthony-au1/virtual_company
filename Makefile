@@ -3,7 +3,7 @@ PNPM ?= corepack pnpm
 WAIT_ATTEMPTS ?= 30
 
 .PHONY: start up backend-up migrate wait-for-db down logs build check \
-	test lint backend-test backend-lint frontend-install frontend-dev \
+	up-checked test-coverage test lint backend-test backend-lint frontend-install frontend-dev \
 	frontend-build frontend-test frontend-lint frontend-format \
 	frontend-format-check frontend-e2e-install frontend-e2e \
 	research-observability research-cost research-log taskiq-probe \
@@ -18,6 +18,9 @@ start: up
 
 up: migrate
 	$(COMPOSE) up -d --build app frontend worker redis
+
+up-checked: test-coverage
+	$(MAKE) up
 
 backend-up: migrate
 	$(COMPOSE) up -d app worker redis
@@ -77,6 +80,44 @@ virtual-company-recover:
 
 backend-test:
 	uv run pytest
+
+test-coverage:
+	@set -eu; \
+	container_name="virtual-company-test-$$$$"; \
+	cleanup() { \
+		status=$$?; \
+		trap - EXIT; \
+		if docker container inspect "$$container_name" >/dev/null 2>&1; then \
+			if ! docker rm -f "$$container_name" >/dev/null 2>&1; then \
+				echo "Failed to remove disposable PostgreSQL container." >&2; \
+				if [ "$$status" -eq 0 ]; then status=1; fi; \
+			fi; \
+		fi; \
+		exit "$$status"; \
+	}; \
+	trap cleanup EXIT; \
+	trap 'exit 129' HUP; \
+	trap 'exit 130' INT; \
+	trap 'exit 143' TERM; \
+	docker run --rm -d --name "$$container_name" \
+		-e POSTGRES_DB=virtual_company_test \
+		-e POSTGRES_USER=virtual_company_test \
+		-e POSTGRES_PASSWORD=virtual_company_test \
+		-p 127.0.0.1::5432 postgres:16 >/dev/null; \
+	attempt=0; \
+	until docker exec "$$container_name" pg_isready -h 127.0.0.1 \
+		-U virtual_company_test -d virtual_company_test >/dev/null 2>&1; do \
+		attempt=$$((attempt + 1)); \
+		if [ "$$attempt" -ge "$(WAIT_ATTEMPTS)" ]; then \
+			echo "Disposable PostgreSQL did not become ready." >&2; \
+			exit 1; \
+		fi; \
+		sleep 1; \
+	done; \
+	port="$$(docker port "$$container_name" 5432/tcp | sed 's/.*://')"; \
+	ENGAGEMENT_TEST_DATABASE_URL="postgresql+asyncpg://virtual_company_test:virtual_company_test@127.0.0.1:$$port/virtual_company_test" \
+	PYTEST_ADDOPTS="--cov --cov-report=term-missing --cov-fail-under=85" \
+		$(MAKE) backend-test
 
 backend-lint:
 	uv run ruff check .
