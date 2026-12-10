@@ -10,6 +10,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from virtual_company.domain.engagement.dtos import EngagementCreate, EngagementUpdate
 from virtual_company.domain.research.criteria import (
     CompanySizeCriteria,
 )
@@ -99,6 +100,27 @@ class ExplorationUpdateRequest(BaseModel):
         if "max_obligations" in self.model_fields_set and self.max_obligations is None:
             raise ValueError("max_obligations cannot be null")
         return self
+
+
+class EngagementCreateRequest(EngagementCreate):
+    """Request body for creating an Engagement Campaign."""
+
+
+class EngagementUpdateRequest(EngagementUpdate):
+    """Editable Engagement Campaign fields accepted by PATCH."""
+
+
+class EngagementResponse(BaseModel):
+    """Engagement Campaign data returned by the API."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    name: str
+    description: str | None
+    exploration_id: UUID
+    created_at: datetime
+    updated_at: datetime
 
 
 class ExplorationRunStartRequest(BaseModel):

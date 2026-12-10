@@ -14,6 +14,7 @@ from virtual_company.llm import (
 )
 from virtual_company.services import (
     CampaignService,
+    EngagementService,
     ExplorationService,
     ResearchCompanyService,
     ResearchEvidenceService,
@@ -35,6 +36,11 @@ SessionDependency = Annotated[AsyncSession, Depends(get_session)]
 def get_campaign_service(session: SessionDependency) -> CampaignService:
     """Build a campaign service for the current request."""
     return CampaignService(session)
+
+
+def get_engagement_service(session: SessionDependency) -> EngagementService:
+    """Build the Engagement Campaign service for the current request."""
+    return EngagementService(session)
 
 
 def get_exploration_service(session: SessionDependency) -> ExplorationService:

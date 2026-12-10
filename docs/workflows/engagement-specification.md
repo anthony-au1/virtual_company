@@ -1,9 +1,10 @@
 # Engagement Workflow Specification
 
-**Status:** Approved business contract; Phase 1 persistence and Phase 2
-repositories/domain services are implemented. APIs, strategy generation,
-Contact Discovery execution, Outreach Generation, and frontend behavior remain
-unimplemented. This document is authoritative for Engagement business behavior.
+**Status:** Approved business contract; Phase 1 persistence, Phase 2
+repositories/domain services, and Phase 3A Engagement Campaign APIs are
+implemented. Engagement Run APIs, strategy generation, Contact Discovery
+execution, Outreach Generation, and frontend behavior remain unimplemented.
+This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
 
@@ -22,6 +23,38 @@ Engagement Campaigns are reusable definitions. Engagement Runs are background
 executions that end when strategy generation ends. Strategy approval,
 Contact Discovery, and Outreach Generation are separate later operations and
 must not change or reopen the Engagement Run.
+
+## Engagement Campaign API
+
+The Campaign API is registered at `/api/v1/engagements`. It follows the
+existing FastAPI request/response, dependency-injection, validation, and error
+handling conventions. Authentication is not currently provided by the
+application's comparable API routes, and this API adds no separate mechanism.
+
+| Method   | Path                                        | Success | Purpose                                |
+|----------|---------------------------------------------|--------:|----------------------------------------|
+| `POST`   | `/api/v1/engagements`                       |   `201` | Create a Campaign                      |
+| `GET`    | `/api/v1/engagements?exploration_id={uuid}` |   `200` | List Campaigns for one Exploration     |
+| `GET`    | `/api/v1/engagements/{engagement_id}`       |   `200` | Retrieve one Campaign                  |
+| `PATCH`  | `/api/v1/engagements/{engagement_id}`       |   `200` | Update permitted Campaign fields       |
+| `DELETE` | `/api/v1/engagements/{engagement_id}`       |   `204` | Delete a Campaign with no current Runs |
+
+Create requires `name` and `exploration_id`; `description` is optional and may
+be null. PATCH accepts any subset of `name`, `description`, and
+`exploration_id`; unsupported fields are rejected. The response contains
+`id`, `name`, `description`, `exploration_id`, `created_at`, and `updated_at`.
+The collection's `exploration_id` query parameter is required. No pagination
+parameters are currently used by the API.
+
+The referenced Exploration must exist. A Campaign's `exploration_id` can
+change only when it has no current Engagement Runs; deleting every Run makes
+the change eligible again. Updating the parent to its existing value remains
+permitted while Runs exist. Deletion is rejected while any current Run exists.
+Invalid request data returns `422`, a missing Campaign or referenced
+Exploration returns `404`, and run-protected update or deletion returns `409`.
+
+The API does not add cascading deletes or alter the Phase 2 service rules.
+Engagement Run API operations are Phase 3B and are not exposed here.
 
 ## Engagement entities and relationship overview
 
@@ -281,7 +314,7 @@ generation, intra-discovery-run duplicate handling, or whether strategy
 content can be edited after generation. Resolve these before the corresponding
 implementation decisions are made; do not infer them from Exploration.
 
-## Phase 2 implementation source map
+## Implementation source map
 
 Phase 2 domain contracts and operation DTOs are in
 `src/virtual_company/domain/engagement/`. Persistence access is in
@@ -290,5 +323,7 @@ Phase 2 domain contracts and operation DTOs are in
 `engagement_contact.py`. `src/virtual_company/services/engagement.py` and
 `engagement_contact.py` coordinate transactions, ownership checks, approval,
 and controlled deletion. These services do not create workflow executions or
-set Contact Discovery lifecycle timestamps. HTTP error mapping and public API
-request/response shapes remain Phase 3 work.
+set Contact Discovery lifecycle timestamps. Campaign HTTP handling and public
+request/response shapes are implemented in
+`src/virtual_company/api/engagements.py` and `src/virtual_company/api/models.py`.
+Engagement Run API shapes and operations remain Phase 3B work.

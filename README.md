@@ -1,9 +1,10 @@
 # Virtual Company
 
-Virtual Company combines a FastAPI research backend with a Next.js frontend for
-company discovery, evidence-backed qualification, and business-context-driven
-company exploration. The canonical agent-oriented architecture and workflow
-documentation is indexed in [docs/README.md](docs/README.md).
+Virtual Company combines a FastAPI backend with a Next.js frontend for company
+discovery, evidence-backed qualification, business-context-driven Exploration,
+and Exploration-linked Engagement Campaign configuration. The canonical
+agent-oriented architecture and workflow documentation is indexed in
+[docs/README.md](docs/README.md).
 
 ## Prerequisites
 

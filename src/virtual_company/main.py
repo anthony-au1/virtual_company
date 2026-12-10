@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
 
 from virtual_company.api.campaigns import router as campaigns_router
+from virtual_company.api.engagements import router as engagements_router
 from virtual_company.api.explorations import router as explorations_router
 from virtual_company.api.research_companies import router as companies_router
 from virtual_company.api.research_runs import router as research_runs_router
@@ -50,6 +51,7 @@ app = FastAPI(lifespan=lifespan)
 FastAPIInstrumentor.instrument_app(app)
 
 app.include_router(campaigns_router)
+app.include_router(engagements_router)
 app.include_router(explorations_router)
 app.include_router(companies_router)
 app.include_router(research_runs_router)

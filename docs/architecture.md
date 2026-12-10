@@ -54,7 +54,7 @@ and services → repositories/database.
 ## Application and API entry points
 
 `src/virtual_company/main.py` includes route modules from `src/virtual_company/api/`:
-`campaigns.py`, `explorations.py`, `research_companies.py`, and
+`campaigns.py`, `engagements.py`, `explorations.py`, `research_companies.py`, and
 `research_runs.py`, plus health handling. API paths are versioned under
 `/api/v1`; inspect route decorators and API schemas for exact request/response
 contracts. No authentication/authorization dependency was identified in these
