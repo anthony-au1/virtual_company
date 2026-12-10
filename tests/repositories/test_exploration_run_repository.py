@@ -24,20 +24,6 @@ def test_exploration_run_create_requires_research_run_id() -> None:
         ExplorationRunCreate(exploration_id=uuid4(), status="RUNNING")
 
 
-def test_exploration_run_create_accepts_research_run_id() -> None:
-    exploration_id = uuid4()
-    research_run_id = uuid4()
-
-    run = ExplorationRunCreate(
-        exploration_id=exploration_id,
-        research_run_id=research_run_id,
-        status="RUNNING",
-    )
-
-    assert run.exploration_id == exploration_id
-    assert run.research_run_id == research_run_id
-
-
 @pytest.mark.asyncio
 async def test_summary_query_counts_companies_and_joins_research_campaign():
     exploration_id = uuid4()

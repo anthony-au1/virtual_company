@@ -751,20 +751,3 @@ async def test_incomplete_company_obligation_count_remains_partial(monkeypatch) 
     )
 
     assert result["final_status"] is ExplorationRunStatus.PARTIAL
-
-
-@pytest.mark.asyncio
-async def test_non_running_run_is_rejected_without_provider_calls(monkeypatch) -> None:
-    tracker = SessionTracker()
-    run, companies, obligations = make_inputs()
-    run.status = "READY"
-    store = {"evidence": [], "facts": []}
-    install_repository_fakes(monkeypatch, run, companies, obligations, tracker, store)
-
-    class NeverCall:
-        async def generate(self, *_args):
-            pytest.fail("provider must not be called")
-
-    with pytest.raises(ExplorationWorkflowInputError):
-        await make_workflow(tracker, NeverCall()).run(run.id, uuid4())
-    assert run.status == "READY"

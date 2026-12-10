@@ -486,6 +486,8 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 )
             )
             discovery_id = discovery.id
+            assert discovery.status == "QUEUED"
+            assert discovery.engagement_strategy_id == strategy_ids[0]
             assert discovery.started_at is None
             assert discovery.completed_at is None
             repeat_discovery = await contact_service.create_discovery_run(

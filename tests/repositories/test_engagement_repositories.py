@@ -13,7 +13,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from virtual_company.db.models import Engagement, EngagementRun
 from virtual_company.domain.engagement.dtos import (
-    ContactDiscoveryRunCreate,
     EngagementCreate,
     StrategyInput,
 )
@@ -197,24 +196,6 @@ async def test_strategy_selection_repository_updates_only_proposed_rows() -> Non
     assert "RETURNING" in sql
     session.scalars.assert_awaited_once()
     session.flush.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_discovery_repository_creation_keeps_execution_timestamps_null() -> None:
-    session = MagicMock(spec=AsyncSession)
-    session.add = MagicMock()
-    session.flush = AsyncMock()
-    strategy_id = uuid4()
-
-    run = await EngagementContactRepository(session).create_discovery_run(
-        ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
-    )
-
-    assert run.status == "QUEUED"
-    assert run.engagement_strategy_id == strategy_id
-    assert run.started_at is None
-    assert run.completed_at is None
-    session.flush.assert_awaited_once()
 
 
 @pytest.mark.asyncio

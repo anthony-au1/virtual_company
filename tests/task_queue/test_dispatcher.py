@@ -100,16 +100,15 @@ async def test_dispatcher_context_reaches_adapter_and_is_cleared_afterward(
     assert caplog.records[-1].context == {}
 
 
+@pytest.mark.parametrize(
+    "workflow_type", [WorkflowType.RESEARCH, WorkflowType.EXPLORATION]
+)
 @pytest.mark.asyncio
-async def test_research_adapter_rejects_missing_worker_session_factory() -> None:
+async def test_adapter_rejects_missing_worker_session_factory(
+    workflow_type: WorkflowType,
+) -> None:
     with pytest.raises(RuntimeError, match="session factory"):
-        await dispatch_workflow(WorkflowType.RESEARCH.value, str(uuid4()))
-
-
-@pytest.mark.asyncio
-async def test_exploration_adapter_rejects_missing_worker_session_factory() -> None:
-    with pytest.raises(RuntimeError, match="session factory"):
-        await dispatch_workflow(WorkflowType.EXPLORATION.value, str(uuid4()))
+        await dispatch_workflow(workflow_type.value, str(uuid4()))
 
 
 def test_shared_task_is_registered_without_retry() -> None:
