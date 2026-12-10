@@ -240,7 +240,7 @@ def make_workflow(
     observability=None,
 ):
     class UnexpectedStage:
-        async def __getattr__(self, _name):
+        def __getattr__(self, _name):
             raise AssertionError("unexpected stage invocation")
 
     unexpected = UnexpectedStage()
