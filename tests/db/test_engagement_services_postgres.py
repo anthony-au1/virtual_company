@@ -694,12 +694,12 @@ async def test_campaign_reparenting_tracks_current_run_count(
             (source_a, _), (source_b, observation_id) = await create_observations(first)
             service = EngagementService(first, settings=configured)
             other = EngagementService(second, settings=defaults)
-            campaign = await service.create(EngagementCreate(name="Reparent", exploration_id=source_a[0]))
+            campaign = await service.create(EngagementCreate(name="Reparent", exploration_id=source_a))
             campaign_id = campaign.id
             assert not hasattr(campaign, "sealed_at")
             assert "sealed_at" not in Engagement.__table__.c
-            moved = await other.update(campaign_id, EngagementUpdate(exploration_id=source_b[0]))
-            assert moved and moved.exploration_id == source_b[0]
+            moved = await other.update(campaign_id, EngagementUpdate(exploration_id=source_b))
+            assert moved and moved.exploration_id == source_b
             run_data = EngagementRunCreate(engagement_id=campaign_id, exploration_company_id=observation_id)
 
             async def fail_after_insert(target_id: UUID, hypothesis_ids: list[UUID]) -> None:
@@ -728,7 +728,7 @@ async def test_campaign_reparenting_tracks_current_run_count(
 
             async def expect_conflict() -> None:
                 with pytest.raises(EngagementConflictError, match="Runs exist"):
-                    await other.update(campaign_id, EngagementUpdate(exploration_id=source_a[0]))
+                    await other.update(campaign_id, EngagementUpdate(exploration_id=source_a))
 
             with monkeypatch.context() as patches:
                 patches.setattr(service._runs, "create_target_hypotheses", pause_run)
@@ -747,8 +747,8 @@ async def test_campaign_reparenting_tracks_current_run_count(
 
             second_run = await service.create_run(run_data)
             with pytest.raises(EngagementConflictError, match="Runs exist"):
-                await other.update(campaign_id, EngagementUpdate(exploration_id=source_a[0]))
-            noop = await other.update(campaign_id, EngagementUpdate(exploration_id=source_b[0], name="Renamed"))
+                await other.update(campaign_id, EngagementUpdate(exploration_id=source_a))
+            noop = await other.update(campaign_id, EngagementUpdate(exploration_id=source_b, name="Renamed"))
             assert noop and noop.name == "Renamed"
             explicit = await service.create_run(EngagementRunCreate(engagement_id=campaign_id, exploration_company_id=observation_id, max_strategies=3))
             assert explicit.run.max_strategies == 3
@@ -758,9 +758,9 @@ async def test_campaign_reparenting_tracks_current_run_count(
                 assert await service.delete_run(campaign_id, run_id)
                 if run_id == first_run.id:
                     with pytest.raises(EngagementConflictError, match="Runs exist"):
-                        await other.update(campaign_id, EngagementUpdate(exploration_id=source_a[0]))
-            reparented = await other.update(campaign_id, EngagementUpdate(exploration_id=source_a[0], description="Updated"))
-            assert reparented and reparented.exploration_id == source_a[0]
+                        await other.update(campaign_id, EngagementUpdate(exploration_id=source_a))
+            reparented = await other.update(campaign_id, EngagementUpdate(exploration_id=source_a, description="Updated"))
+            assert reparented and reparented.exploration_id == source_a
             assert reparented.description == "Updated"
     finally:
         await engine.dispose()
