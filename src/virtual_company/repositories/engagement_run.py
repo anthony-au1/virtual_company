@@ -11,7 +11,6 @@ from virtual_company.db.models import (
     EngagementContactDiscoveryRun,
     EngagementRun,
     EngagementStrategy,
-    EngagementStrategyHypothesis,
     EngagementTarget,
     EngagementTargetHypothesis,
     ExplorationCompany,
@@ -193,17 +192,6 @@ class EngagementRunRepository:
     async def delete_tree(self, run: EngagementRun) -> None:
         target_ids = select(EngagementTarget.id).where(
             EngagementTarget.engagement_run_id == run.id
-        )
-        strategy_ids = select(EngagementStrategy.id).where(
-            EngagementStrategy.engagement_target_id.in_(target_ids)
-        )
-        await self._session.execute(
-            delete(EngagementStrategyHypothesis).where(
-                EngagementStrategyHypothesis.engagement_strategy_id.in_(strategy_ids)
-            )
-        )
-        await self._session.execute(
-            delete(EngagementStrategy).where(EngagementStrategy.id.in_(strategy_ids))
         )
         await self._session.execute(
             delete(EngagementTargetHypothesis).where(

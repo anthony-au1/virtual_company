@@ -8,9 +8,14 @@ from enum import StrEnum
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from virtual_company.domain.engagement.dtos import EngagementCreate, EngagementUpdate
+from virtual_company.domain.engagement.contracts import DEFAULT_ENGAGEMENT_STRATEGIES
+from virtual_company.domain.engagement.dtos import (
+    EngagementCreate,
+    EngagementRunTargetCreate,
+    EngagementUpdate,
+)
 from virtual_company.domain.research.criteria import (
     CompanySizeCriteria,
 )
@@ -121,6 +126,46 @@ class EngagementResponse(BaseModel):
     exploration_id: UUID
     created_at: datetime
     updated_at: datetime
+
+
+class EngagementRunCreateRequest(BaseModel):
+    """Request body for creating an Engagement Run under a Campaign."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    targets: list[EngagementRunTargetCreate] = Field(min_length=1, max_length=1)
+    max_strategies: StrictInt = DEFAULT_ENGAGEMENT_STRATEGIES
+
+
+class EngagementRunResponse(BaseModel):
+    """Engagement Run data returned by the API."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    engagement_id: UUID
+    max_strategies: int
+    status: str
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+
+
+class EngagementRunTargetResponse(BaseModel):
+    """Target created as part of an Engagement Run."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    exploration_company_id: UUID
+
+
+class EngagementRunCreatedResponse(EngagementRunResponse):
+    """New Run response including its created target collection."""
+
+    targets: list[EngagementRunTargetResponse]
 
 
 class ExplorationRunStartRequest(BaseModel):

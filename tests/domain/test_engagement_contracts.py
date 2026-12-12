@@ -22,7 +22,7 @@ from virtual_company.domain.engagement.dtos import (
 def test_engagement_run_strategy_limit_default_and_bounds() -> None:
     base = {
         "engagement_id": uuid4(),
-        "exploration_company_id": uuid4(),
+        "targets": [{"exploration_company_id": uuid4()}],
     }
     omitted = EngagementRunCreate(**base)
     assert omitted.max_strategies == DEFAULT_ENGAGEMENT_STRATEGIES
@@ -43,9 +43,17 @@ def test_run_hypothesis_identifiers_must_be_unique() -> None:
     with pytest.raises(ValidationError, match="must not contain duplicates"):
         EngagementRunCreate(
             engagement_id=uuid4(),
-            exploration_company_id=uuid4(),
-            hypothesis_ids=[hypothesis_id, hypothesis_id],
+            targets=[{
+                "exploration_company_id": uuid4(),
+                "hypothesis_ids": [hypothesis_id, hypothesis_id],
+            }],
         )
+
+
+@pytest.mark.parametrize("targets", [[], [{"exploration_company_id": uuid4()}] * 2])
+def test_run_requires_exactly_one_mvp_target(targets: list[dict[str, object]]) -> None:
+    with pytest.raises(ValidationError, match="targets"):
+        EngagementRunCreate(engagement_id=uuid4(), targets=targets)
 
 
 def test_strategy_target_roles_validate_unique_priorities_and_empty_is_allowed() -> None:

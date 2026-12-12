@@ -698,9 +698,10 @@ The selected Exploration company observation processed by an Engagement Run.
 | `updated_at`             | TIMESTAMPTZ     | NO; DEFAULT `now()`               | Last update time                                        |
 
 Database relationships: one `engagement_run` may have multiple target rows;
-each target references one `exploration_company`. MVP permits one selected
-target per run through application validation only; no unique or CHECK
-constraint enforcing that limit is approved. Indexes: primary-key index on (`id`),
+each target references one `exploration_company`. The Run creation API accepts
+a `targets` collection and the current MVP enforces exactly one target through
+application validation; multi-target execution is not implemented. No unique
+or CHECK constraint enforcing the MVP limit is approved. Indexes: primary-key index on (`id`),
 `ix_engagement_target_engagement_run_id` (`engagement_run_id`), and
 `ix_engagement_target_exploration_company_id` (`exploration_company_id`).
 

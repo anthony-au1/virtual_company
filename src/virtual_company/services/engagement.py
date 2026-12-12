@@ -38,10 +38,10 @@ from virtual_company.repositories.engagement_strategy import (
 
 @dataclass(frozen=True)
 class StartedEngagementRun:
-    """Business run and its single MVP target created atomically."""
+    """Business run and its MVP target collection created atomically."""
 
     run: EngagementRun
-    target_id: UUID
+    targets: list[EngagementTarget]
 
 
 class EngagementService:
@@ -103,6 +103,7 @@ class EngagementService:
         return True
 
     async def create_run(self, data: EngagementRunCreate) -> StartedEngagementRun:
+        target_data = data.targets[0]
         max_strategies = (
             data.max_strategies
             if "max_strategies" in data.model_fields_set
@@ -116,7 +117,7 @@ class EngagementService:
                 raise EngagementNotFoundError("Engagement not found")
 
             observation_exploration_id = await self._runs.exploration_id_for_observation(
-                data.exploration_company_id
+                target_data.exploration_company_id
             )
             if observation_exploration_id is None:
                 raise EngagementNotFoundError("Exploration company observation not found")
@@ -126,22 +127,22 @@ class EngagementService:
                 )
 
             valid_hypotheses = await self._runs.hypothesis_ids_for_observation(
-                data.exploration_company_id, data.hypothesis_ids
+                target_data.exploration_company_id, target_data.hypothesis_ids
             )
-            if valid_hypotheses != set(data.hypothesis_ids):
+            if valid_hypotheses != set(target_data.hypothesis_ids):
                 raise EngagementOwnershipError(
                     "Every selected hypothesis must belong to the target observation"
                 )
 
             run = await self._runs.create(engagement.id, max_strategies=max_strategies)
-            target = await self._runs.create_target(run, data.exploration_company_id)
-            await self._runs.create_target_hypotheses(target.id, data.hypothesis_ids)
-            result = StartedEngagementRun(run=run, target_id=target.id)
+            target = await self._runs.create_target(run, target_data.exploration_company_id)
+            await self._runs.create_target_hypotheses(target.id, target_data.hypothesis_ids)
+            result = StartedEngagementRun(run=run, targets=[target])
         get_observability().event(
             "engagement_run_created",
             engagement_id=str(data.engagement_id),
             engagement_run_id=str(result.run.id),
-            engagement_target_id=str(result.target_id),
+            engagement_target_id=str(result.targets[0].id),
             outcome="queued",
         )
         return result
@@ -263,10 +264,16 @@ class EngagementService:
                     "Engagement Run cannot be deleted while execution is active"
                 )
             targets = await self._runs.lock_targets(run_id)
-            await self._strategies.lock_for_targets([target.id for target in targets])
+            strategies = await self._strategies.lock_for_targets(
+                [target.id for target in targets]
+            )
             if await self._runs.has_contact_discovery_runs(run_id):
                 raise EngagementConflictError(
                     "Engagement Run cannot be deleted while Contact Discovery history exists"
+                )
+            if strategies:
+                raise EngagementConflictError(
+                    "Engagement Run cannot be deleted while Strategies exist"
                 )
             await self._runs.delete_tree(run)
         get_observability().event(

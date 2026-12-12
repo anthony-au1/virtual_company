@@ -1,9 +1,9 @@
 # Engagement Workflow Specification
 
 **Status:** Approved business contract; Phase 1 persistence, Phase 2
-repositories/domain services, and Phase 3A Engagement Campaign APIs are
-implemented. Engagement Run APIs, strategy generation, Contact Discovery
-execution, Outreach Generation, and frontend behavior remain unimplemented.
+repositories/domain services, and Phase 3 Campaign and Run APIs are
+implemented. Strategy generation, Contact Discovery execution, Outreach
+Generation, and frontend behavior remain unimplemented.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -26,7 +26,7 @@ must not change or reopen the Engagement Run.
 
 ## Engagement Campaign API
 
-The Campaign API is registered at `/api/v1/engagements`. It follows the
+Campaign and Run APIs are registered at `/api/v1/engagements`. They follow the
 existing FastAPI request/response, dependency-injection, validation, and error
 handling conventions. Authentication is not currently provided by the
 application's comparable API routes, and this API adds no separate mechanism.
@@ -53,8 +53,59 @@ permitted while Runs exist. Deletion is rejected while any current Run exists.
 Invalid request data returns `422`, a missing Campaign or referenced
 Exploration returns `404`, and run-protected update or deletion returns `409`.
 
-The API does not add cascading deletes or alter the Phase 2 service rules.
-Engagement Run API operations are Phase 3B and are not exposed here.
+The Campaign API does not add cascading deletes or alter the Phase 2 service
+rules.
+
+### Engagement Run API
+
+Run operations are nested under their Campaign:
+
+| Method   | Path                                                | Success | Purpose                                  |
+|----------|-----------------------------------------------------|--------:|------------------------------------------|
+| `POST`   | `/api/v1/engagements/{engagement_id}/runs`          |   `201` | Create a Run and its target collection   |
+| `GET`    | `/api/v1/engagements/{engagement_id}/runs`          |   `200` | List the Campaign's Runs                 |
+| `GET`    | `/api/v1/engagements/{engagement_id}/runs/{run_id}` |   `200` | Retrieve a Run owned by the Campaign     |
+| `DELETE` | `/api/v1/engagements/{engagement_id}/runs/{run_id}` |   `204` | Delete a Run when lifecycle checks allow |
+
+Create takes a required `targets` collection and optional `max_strategies`.
+Each target contains an `exploration_company_id` and optional
+`hypothesis_ids`; `exploration_id` is inherited through the Campaign and is
+not client-supplied. The current MVP requires exactly one target in the
+collection. The create response contains the persisted Run fields and a
+`targets` collection with each created target's `id` and
+`exploration_company_id`. Get and list return Run fields: `id`, `engagement_id`, `max_strategies`, `status`,
+`error_message`, `created_at`, `started_at`, `completed_at`, and `updated_at`.
+An existing Campaign with no Runs returns an empty list; a missing Campaign
+returns `404`.
+
+Conceptually, one Engagement Run owns one or more Targets. Multi-target
+execution is not implemented; the API and service currently accept exactly one
+Target per Run. Run creation validates the Campaign, observation, and
+hypothesis ownership in the existing service, then transactionally persists a
+`QUEUED` Run, its one Target, and its selected hypothesis associations. The initial
+`started_at` and `completed_at` values are null. Creation does not schedule
+strategy generation or create a `workflow_execution` record.
+
+If `max_strategies` is omitted, the service uses `ENGAGEMENT_MAX_STRATEGIES`
+from Settings, which defaults to `5`. An explicitly supplied value takes
+precedence. The resolved value is stored on the Run and must be an integer
+from 1 through 10. API request/DTO validation errors return `422`; missing
+Campaigns, Runs, or selected observations return `404`; hypotheses outside the
+selected observation or Campaign Exploration return `422`; protected deletion
+returns `409`.
+Run lookup and deletion are scoped to the Campaign in the path, so a Run owned
+by another Campaign is reported as not found.
+
+Deletion is rejected with `409` when a background execution is active,
+Contact Discovery history exists, or any Engagement Strategy exists under the
+Run's Targets. Strategy status does not affect this restriction: `PROPOSED`,
+`APPROVED`, and `DISCARDED` Strategies all prevent deletion. An empty Target
+created with a Run does not prevent deletion. When allowed, the service
+transactionally deletes the Run, its Targets, and Target-Hypothesis
+associations. Strategies must be removed through their own lifecycle before
+their parent Run is eligible for deletion. Run creation is not an
+execution/start operation; no execute, retry, or cancellation endpoint is
+exposed in Phase 3.
 
 ## Engagement entities and relationship overview
 
@@ -106,7 +157,10 @@ exist. The service checks this under the campaign row lock. Deleting the
 final Run permits reparenting again. An update to the current parent remains
 permitted while Runs exist.
 
-Each run uses one target company in MVP. `max_strategies` must be an integer
+One Run conceptually owns one or more Targets, each tied to an Exploration
+company observation. The current MVP accepts a `targets` collection but
+enforces exactly one Target; multi-target execution is not implemented.
+`max_strategies` must be an integer
 from 1 through 10, inclusive. An explicit value takes precedence over the
 `ENGAGEMENT_MAX_STRATEGIES` setting, which defaults to 5. The service
 persists the effective value for each new Run. PostgreSQL's fallback stays
@@ -222,9 +276,11 @@ Deletion uses physical deletes and explicit service-level checks:
 
 - An Engagement Campaign can be deleted only if it has no Engagement Runs.
 - An Engagement Run can be deleted only if it has no active background
-  execution and none of its strategies has Contact Discovery Runs. When
-  allowed, delete its targets, hypothesis associations, and generated
-  strategies in the same controlled operation.
+  execution, no Contact Discovery history, and no Strategies under any of its
+  Targets, regardless of Strategy status. Strategies must be removed through
+  their own lifecycle before the Run becomes eligible for deletion. Empty
+  Targets created with a Run do not prevent deletion; an allowed deletion
+  removes the Run, its Targets, and Target-Hypothesis associations.
 - Do not expose independent strategy deletion. Reject strategies through the
   `DISCARDED` status.
 - A Contact Discovery Run can be deleted only if it has no active background
@@ -308,11 +364,11 @@ Future implementation is acceptable only when all of the following hold:
 
 ## Open implementation questions
 
-The approved contract does not define API route and payload shapes, exact
-criteria for assigning `PARTIALLY_COMPLETED` versus `FAILED` to strategy
-generation, intra-discovery-run duplicate handling, or whether strategy
-content can be edited after generation. Resolve these before the corresponding
-implementation decisions are made; do not infer them from Exploration.
+The approved contract does not define exact criteria for assigning
+`PARTIALLY_COMPLETED` versus `FAILED` to strategy generation, intra-discovery-run
+duplicate handling, or whether strategy content can be edited after generation.
+Resolve these before the corresponding implementation decisions are made; do
+not infer them from Exploration.
 
 ## Implementation source map
 
@@ -326,4 +382,5 @@ and controlled deletion. These services do not create workflow executions or
 set Contact Discovery lifecycle timestamps. Campaign HTTP handling and public
 request/response shapes are implemented in
 `src/virtual_company/api/engagements.py` and `src/virtual_company/api/models.py`.
-Engagement Run API shapes and operations remain Phase 3B work.
+The Run API reuses `EngagementService.create_run`, `get_run`, `list_runs`, and
+`delete_run`; it does not implement execution behavior.

@@ -25,8 +25,8 @@ implementation disagree.
 - [Exploration Workflow](workflows/exploration.md) — business context,
   obligations, company investigation, Evidence, Facts, and Hypotheses.
 - [Engagement Workflow Specification](workflows/engagement-specification.md) —
-  approved Engagement lifecycle and validation, Campaign API contract,
-  generation behavior, deletion, and MVP constraints.
+  approved Engagement lifecycle and validation, Campaign and Run API
+  contracts, generation behavior, deletion, and MVP constraints.
 - [Frontend](frontend.md) — routes, feature modules, API transport, user
   journeys, and presentation behavior.
 - [AI and integrations](ai-and-integrations.md) — LLM providers, web search,

@@ -2,7 +2,7 @@
 
 Virtual Company combines a FastAPI backend with a Next.js frontend for company
 discovery, evidence-backed qualification, business-context-driven Exploration,
-and Exploration-linked Engagement Campaign configuration. The canonical
+and Exploration-linked Engagement Campaign and Run management. The canonical
 agent-oriented architecture and workflow documentation is indexed in
 [docs/README.md](docs/README.md).
 

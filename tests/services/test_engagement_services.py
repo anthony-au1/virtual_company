@@ -11,6 +11,7 @@ import pytest
 from virtual_company.config import Settings
 from virtual_company.domain.engagement.contracts import (
     EngagementConflictError,
+    EngagementNotFoundError,
     EngagementOwnershipError,
     EngagementValidationError,
 )
@@ -64,6 +65,25 @@ class EngagementRunRepositoryStub:
         self.created = False
         self.associations: list = []
         self.target = SimpleNamespace(id=uuid4(), engagement_run_id=uuid4())
+        self.run = None
+        self.active = False
+        self.has_discovery_history = False
+        self.deleted = False
+
+    async def get_by_id_for_update(self, run_id):
+        return self.run if self.run is not None and self.run.id == run_id else None
+
+    async def has_active_execution(self, run_id):
+        return self.active
+
+    async def lock_targets(self, run_id):
+        return [self.target] if self.target.engagement_run_id == run_id else []
+
+    async def has_contact_discovery_runs(self, run_id):
+        return self.has_discovery_history
+
+    async def delete_tree(self, run):
+        self.deleted = True
 
     async def exploration_id_for_observation(self, observation_id):
         return self.exploration_id
@@ -121,6 +141,9 @@ class EngagementStrategyRepositoryStub:
     async def get_by_id_for_update(self, strategy_id):
         return next((item for item in self.items if item.id == strategy_id), None)
 
+    async def lock_for_targets(self, target_ids):
+        return [item for item in self.items if item.engagement_target_id in target_ids]
+
 
 def strategy_input(*, hypothesis_ids=()) -> StrategyInput:
     return StrategyInput(
@@ -146,6 +169,64 @@ def make_engagement_service(*, source_exploration_id, valid_hypotheses, settings
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("statuses", [["PROPOSED"], ["APPROVED"], ["DISCARDED"], ["PROPOSED", "APPROVED"]])
+async def test_run_deletion_is_blocked_while_any_strategy_exists(statuses):
+    service, _ = make_engagement_service(
+        source_exploration_id=uuid4(), valid_hypotheses=set()
+    )
+    run_id = uuid4()
+    service._runs.run = SimpleNamespace(id=run_id, engagement_id=service._engagements.engagement.id)
+    service._runs.target.engagement_run_id = run_id
+    service._strategies.items.extend(
+        SimpleNamespace(
+            id=uuid4(),
+            engagement_target_id=service._runs.target.id,
+            status=status,
+        )
+        for status in statuses
+    )
+
+    with pytest.raises(EngagementConflictError, match="while Strategies exist"):
+        await service.delete_run(service._engagements.engagement.id, run_id)
+
+    assert not service._runs.deleted
+    assert len(service._strategies.items) == len(statuses)
+
+
+@pytest.mark.asyncio
+async def test_run_deletion_allows_empty_target_and_preserves_lifecycle_guards():
+    service, _ = make_engagement_service(
+        source_exploration_id=uuid4(), valid_hypotheses=set()
+    )
+    run_id = uuid4()
+    service._runs.run = SimpleNamespace(id=run_id, engagement_id=service._engagements.engagement.id)
+    service._runs.target.engagement_run_id = run_id
+
+    assert await service.delete_run(service._engagements.engagement.id, run_id)
+    assert service._runs.deleted
+
+    service._runs.deleted = False
+    service._runs.active = True
+    with pytest.raises(EngagementConflictError, match="execution is active"):
+        await service.delete_run(service._engagements.engagement.id, run_id)
+    service._runs.active = False
+    service._runs.has_discovery_history = True
+    with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+        await service.delete_run(service._engagements.engagement.id, run_id)
+
+
+@pytest.mark.asyncio
+async def test_run_deletion_preserves_missing_run_and_campaign_validation():
+    service, _ = make_engagement_service(
+        source_exploration_id=uuid4(), valid_hypotheses=set()
+    )
+
+    assert not await service.delete_run(service._engagements.engagement.id, uuid4())
+    with pytest.raises(EngagementNotFoundError, match="Engagement not found"):
+        await service.delete_run(uuid4(), uuid4())
+
+
+@pytest.mark.asyncio
 async def test_run_creation_validates_exploration_and_persists_selected_hypotheses(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -163,8 +244,10 @@ async def test_run_creation_validates_exploration_and_persists_selected_hypothes
     result = await service.create_run(
         EngagementRunCreate(
             engagement_id=engagement_id,
-            exploration_company_id=observation_id,
-            hypothesis_ids=[hypothesis_id],
+            targets=[{
+                "exploration_company_id": observation_id,
+                "hypothesis_ids": [hypothesis_id],
+            }],
         )
     )
 
@@ -185,7 +268,7 @@ async def test_run_creation_rejects_cross_exploration_observation_and_rolls_back
         await service.create_run(
             EngagementRunCreate(
                 engagement_id=service._engagements.engagement.id,
-                exploration_company_id=uuid4(),
+                targets=[{"exploration_company_id": uuid4()}],
             )
         )
 
@@ -205,8 +288,10 @@ async def test_run_creation_rejects_hypothesis_outside_target_observation():
         await service.create_run(
             EngagementRunCreate(
                 engagement_id=service._engagements.engagement.id,
-                exploration_company_id=uuid4(),
-                hypothesis_ids=[uuid4()],
+                targets=[{
+                    "exploration_company_id": uuid4(),
+                    "hypothesis_ids": [uuid4()],
+                }],
             )
         )
 

@@ -40,16 +40,9 @@ class EngagementUpdate(_EngagementInput):
         return self
 
 
-class EngagementRunCreate(_EngagementInput):
-    engagement_id: UUID
+class EngagementRunTargetCreate(_EngagementInput):
     exploration_company_id: UUID
     hypothesis_ids: list[UUID] = Field(default_factory=list)
-    max_strategies: int = Field(
-        default=DEFAULT_ENGAGEMENT_STRATEGIES,
-        strict=True,
-        ge=MIN_ENGAGEMENT_STRATEGIES,
-        le=MAX_ENGAGEMENT_STRATEGIES,
-    )
 
     @field_validator("hypothesis_ids")
     @classmethod
@@ -58,6 +51,16 @@ class EngagementRunCreate(_EngagementInput):
             raise ValueError("hypothesis_ids must not contain duplicates")
         return value
 
+
+class EngagementRunCreate(_EngagementInput):
+    engagement_id: UUID
+    targets: list[EngagementRunTargetCreate] = Field(min_length=1, max_length=1)
+    max_strategies: int = Field(
+        default=DEFAULT_ENGAGEMENT_STRATEGIES,
+        strict=True,
+        ge=MIN_ENGAGEMENT_STRATEGIES,
+        le=MAX_ENGAGEMENT_STRATEGIES,
+    )
 
 class TargetRoleInput(_EngagementInput):
     role: str = Field(min_length=1)
