@@ -116,6 +116,8 @@ class EngagementRunRepositoryStub:
 class EngagementStrategyRepositoryStub:
     def __init__(self) -> None:
         self.items: list[SimpleNamespace] = []
+        self.discovery_history: set = set()
+        self.deleted_associations: list = []
 
     async def create_proposed(self, target_id, strategies):
         for item in strategies:
@@ -125,6 +127,11 @@ class EngagementStrategyRepositoryStub:
                     engagement_target_id=target_id,
                     status="PROPOSED",
                     hypothesis_ids=item.hypothesis_ids,
+                    name=item.name,
+                    value_proposition=item.value_proposition,
+                    outreach_angle=item.outreach_angle,
+                    target_roles=[role.model_dump() for role in item.target_roles],
+                    reasoning=item.reasoning,
                 )
             )
         return self.items
@@ -140,6 +147,28 @@ class EngagementStrategyRepositoryStub:
 
     async def get_by_id_for_update(self, strategy_id):
         return next((item for item in self.items if item.id == strategy_id), None)
+
+    async def get_by_id_for_run(self, strategy_id, run_id, engagement_id):
+        return await self.get_by_id_for_update(strategy_id)
+
+    async def get_by_id_for_run_for_update(self, strategy_id, run_id, engagement_id):
+        return await self.get_by_id_for_update(strategy_id)
+
+    async def list_by_run(self, run_id):
+        return self.items.copy()
+
+    async def update_status(self, strategy, status):
+        strategy.status = status
+        return strategy
+
+    async def has_contact_discovery_runs(self, strategy_id):
+        return strategy_id in self.discovery_history
+
+    async def delete_hypothesis_associations(self, strategy_id):
+        self.deleted_associations.append(strategy_id)
+
+    async def delete(self, strategy):
+        self.items.remove(strategy)
 
     async def lock_for_targets(self, target_ids):
         return [item for item in self.items if item.engagement_target_id in target_ids]
@@ -381,6 +410,65 @@ async def test_strategy_selection_requires_proposals_and_allows_discarding_them_
     await service.save_proposed_strategies(target_id, [strategy_input()])
     (discarded,) = await service.finalize_strategy_selection(target_id, [])
     assert discarded.status == "DISCARDED"
+
+
+@pytest.mark.asyncio
+async def test_individual_strategy_approval_and_discard_are_terminal():
+    service, _ = make_engagement_service(
+        source_exploration_id=uuid4(), valid_hypotheses=set()
+    )
+    campaign_id = service._engagements.engagement.id
+    run = SimpleNamespace(id=uuid4(), engagement_id=campaign_id)
+    service._runs.run = run
+    service._runs.target.engagement_run_id = run.id
+    strategy, second = await service.save_proposed_strategies(
+        service._runs.target.id, [strategy_input(), strategy_input()]
+    )
+
+    approved = await service.approve_strategy(campaign_id, run.id, strategy.id)
+    assert approved is strategy
+    assert strategy.status == "APPROVED"
+    assert second.status == "PROPOSED"
+    with pytest.raises(EngagementConflictError, match="proposed"):
+        await service.approve_strategy(campaign_id, run.id, strategy.id)
+    with pytest.raises(EngagementConflictError, match="proposed"):
+        await service.discard_strategy(campaign_id, run.id, strategy.id)
+    assert strategy.status == "APPROVED"
+    discarded = await service.discard_strategy(campaign_id, run.id, second.id)
+    assert discarded is second
+    assert second.status == "DISCARDED"
+    with pytest.raises(EngagementConflictError, match="proposed"):
+        await service.approve_strategy(campaign_id, run.id, second.id)
+    with pytest.raises(EngagementConflictError, match="proposed"):
+        await service.discard_strategy(campaign_id, run.id, second.id)
+    assert strategy.status == "APPROVED"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", ["PROPOSED", "APPROVED", "DISCARDED"])
+async def test_strategy_deletion_is_explicit_and_blocks_all_discovery_history(status):
+    service, _ = make_engagement_service(
+        source_exploration_id=uuid4(), valid_hypotheses=set()
+    )
+    campaign_id = service._engagements.engagement.id
+    run = SimpleNamespace(id=uuid4(), engagement_id=campaign_id)
+    service._runs.run = run
+    service._runs.target.engagement_run_id = run.id
+    (strategy,) = await service.save_proposed_strategies(
+        service._runs.target.id, [strategy_input()]
+    )
+    strategy.status = status
+
+    service._strategies.discovery_history.add(strategy.id)
+    with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+        await service.delete_strategy(campaign_id, run.id, strategy.id)
+    assert strategy in service._strategies.items
+    assert service._strategies.deleted_associations == []
+
+    service._strategies.discovery_history.clear()
+    assert await service.delete_strategy(campaign_id, run.id, strategy.id)
+    assert strategy not in service._strategies.items
+    assert service._strategies.deleted_associations == [strategy.id]
 
 
 class ContactRepositoryStub:

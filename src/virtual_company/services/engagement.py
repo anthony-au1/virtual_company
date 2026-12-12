@@ -174,6 +174,92 @@ class EngagementService:
             return None
         return await self._strategies.list_by_target(target_id)
 
+    async def list_strategies_for_run(
+        self, engagement_id: UUID, run_id: UUID
+    ) -> list[EngagementStrategy] | None:
+        if await self._runs.get_by_id_for_engagement(run_id, engagement_id) is None:
+            return None
+        return await self._strategies.list_by_run(run_id)
+
+    async def get_strategy(
+        self, engagement_id: UUID, run_id: UUID, strategy_id: UUID
+    ) -> EngagementStrategy | None:
+        return await self._strategies.get_by_id_for_run(
+            strategy_id, run_id, engagement_id
+        )
+
+    async def approve_strategy(
+        self, engagement_id: UUID, run_id: UUID, strategy_id: UUID
+    ) -> EngagementStrategy | None:
+        return await self._transition_strategy(
+            engagement_id,
+            run_id,
+            strategy_id,
+            EngagementStrategyStatus.APPROVED,
+        )
+
+    async def discard_strategy(
+        self, engagement_id: UUID, run_id: UUID, strategy_id: UUID
+    ) -> EngagementStrategy | None:
+        return await self._transition_strategy(
+            engagement_id,
+            run_id,
+            strategy_id,
+            EngagementStrategyStatus.DISCARDED,
+        )
+
+    async def _transition_strategy(
+        self,
+        engagement_id: UUID,
+        run_id: UUID,
+        strategy_id: UUID,
+        target_status: EngagementStrategyStatus,
+    ) -> EngagementStrategy | None:
+        async with self._session.begin():
+            strategy = await self._strategies.get_by_id_for_run_for_update(
+                strategy_id, run_id, engagement_id
+            )
+            if strategy is None:
+                return None
+            if strategy.status != EngagementStrategyStatus.PROPOSED.value:
+                raise EngagementConflictError(
+                    f"Only proposed strategies can be {target_status.value.lower()}"
+                )
+            updated = await self._strategies.update_status(
+                strategy, target_status.value
+            )
+        get_observability().event(
+            "engagement_strategy_status_changed",
+            engagement_id=str(engagement_id),
+            engagement_run_id=str(run_id),
+            engagement_strategy_id=str(strategy_id),
+            status=target_status.value,
+        )
+        return updated
+
+    async def delete_strategy(
+        self, engagement_id: UUID, run_id: UUID, strategy_id: UUID
+    ) -> bool:
+        async with self._session.begin():
+            strategy = await self._strategies.get_by_id_for_run_for_update(
+                strategy_id, run_id, engagement_id
+            )
+            if strategy is None:
+                return False
+            if await self._strategies.has_contact_discovery_runs(strategy_id):
+                raise EngagementConflictError(
+                    "Engagement Strategy cannot be deleted while Contact Discovery history exists"
+                )
+            await self._strategies.delete_hypothesis_associations(strategy_id)
+            await self._strategies.delete(strategy)
+        get_observability().event(
+            "engagement_strategy_deleted",
+            engagement_id=str(engagement_id),
+            engagement_run_id=str(run_id),
+            engagement_strategy_id=str(strategy_id),
+        )
+        return True
+
     async def save_proposed_strategies(
         self, target_id: UUID, strategies: list[StrategyInput]
     ) -> list[EngagementStrategy]:

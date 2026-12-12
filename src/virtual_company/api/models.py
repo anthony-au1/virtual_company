@@ -168,6 +168,37 @@ class EngagementRunCreatedResponse(EngagementRunResponse):
     targets: list[EngagementRunTargetResponse]
 
 
+class EngagementStrategyTargetRoleResponse(BaseModel):
+    """One role proposed for an Engagement Strategy."""
+
+    role: str
+    priority: StrictInt
+    reason: str
+
+
+class EngagementStrategyHypothesisResponse(BaseModel):
+    """Selected Exploration Hypothesis associated with a Strategy."""
+
+    id: UUID
+    statement: str
+
+
+class EngagementStrategyResponse(BaseModel):
+    """Public Strategy representation for Run list, detail, and decisions."""
+
+    id: UUID
+    engagement_target_id: UUID
+    status: str
+    name: str
+    value_proposition: str
+    outreach_angle: str
+    target_roles: list[EngagementStrategyTargetRoleResponse]
+    reasoning: str | None
+    hypotheses: list[EngagementStrategyHypothesisResponse]
+    created_at: datetime
+    updated_at: datetime
+
+
 class ExplorationRunStartRequest(BaseModel):
     """Research result set and companies selected to start an ExplorationRun."""
 

@@ -1,10 +1,10 @@
 # Engagement Workflow Specification
 
 **Status:** Approved business contract; Phase 1 persistence, Phase 2
-repositories/domain services, Phase 3 Campaign and Run APIs, and Phase 4A
-Strategy generation and persistence are implemented. Asynchronous Strategy
-execution, Strategy approval APIs, Contact Discovery execution, Outreach
-Generation, and frontend behavior remain unimplemented.
+repositories/domain services, Phase 3 Campaign and Run APIs, Phase 4A Strategy
+generation and persistence, and Phase 4B Strategy management APIs are
+implemented. Asynchronous Strategy execution, Contact Discovery execution,
+Outreach Generation, and frontend behavior remain unimplemented.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -107,6 +107,40 @@ associations. Strategies must be removed through their own lifecycle before
 their parent Run is eligible for deletion. Run creation is not an
 execution/start operation; no execute, retry, or cancellation endpoint is
 exposed in Phase 3.
+
+### Engagement Strategy API
+
+Strategy operations are nested under the owning Campaign and Run:
+
+| Method   | Path                                                                                 | Success | Purpose                                                |
+|----------|--------------------------------------------------------------------------------------|--------:|--------------------------------------------------------|
+| `GET`    | `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies`                       |   `200` | List Strategies across the Run's Targets               |
+| `GET`    | `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`         |   `200` | Retrieve one Strategy                                  |
+| `POST`   | `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/approve` |   `200` | Approve a proposed Strategy                            |
+| `POST`   | `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/discard` |   `200` | Discard a proposed Strategy                            |
+| `DELETE` | `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`         |   `204` | Explicitly delete a Strategy with no dependent history |
+
+List returns an empty array when the Run has no Strategies. List and detail
+responses contain Strategy ID, Target ID, status, name, value proposition,
+outreach angle, target roles, optional reasoning, creation/update timestamps,
+and associated Exploration Hypothesis IDs and statements. Strategies are
+ordered by creation time and ID; associated Hypotheses are ordered by ID.
+All operations validate Campaign → Run → Target → Strategy ownership. A
+missing or incorrectly owned resource returns `404`.
+
+Only `PROPOSED → APPROVED` and `PROPOSED → DISCARDED` are allowed. Repeating a
+decision or attempting to change a finalized decision returns `409`. Each
+operation changes only the requested Strategy. Approval does not automatically
+start Contact Discovery or change Run status.
+
+Strategies in any status may be explicitly deleted if no Contact Discovery Run
+exists for the Strategy. Even a zero-contact Discovery Run is protected
+business history and makes deletion return `409`. Contacts and Outreach Drafts
+are descendants of a Discovery Run, so any such records are protected by the
+same run-existence check and database foreign keys. When deletion is allowed,
+the service transactionally removes Strategy-Hypothesis association rows and
+the Strategy itself; it preserves Exploration Hypotheses and the parent Target
+and Run. It never deletes dependent records or triggers Strategy generation.
 
 ## Engagement entities and relationship overview
 
@@ -228,15 +262,14 @@ also belongs to Phase 5; this service does not schedule retries.
 
 ### Strategy review and approval
 
-Generated strategies start as `PROPOSED`. The user finalizes the complete
-selection in one operation: selected strategies become `APPROVED`, and every
-unselected strategy in that selection becomes `DISCARDED`. No strategy remains
-`PROPOSED` after finalization. If the user leaves without confirming, strategies
-remain `PROPOSED`. Finalization requires at least one proposed strategy.
-Confirming an empty selection discards all proposals when proposals exist.
-Approval is atomic at the selection level. Only `APPROVED`
-strategies can start Contact Discovery. Approval does not alter Engagement Run
-status. No additional approval states are permitted.
+Generated Strategies start as `PROPOSED`. The Strategy API approves or
+discards one proposed Strategy at a time; all other Strategies retain their
+current status. `APPROVED` and `DISCARDED` are terminal decision states for the
+current MVP. Repeated or reverse transitions return `409`; there is no
+reopening operation. Only `APPROVED` Strategies can start Contact Discovery.
+Approval does not alter Engagement Run status and does not automatically start
+Contact Discovery. Explicit Strategy deletion is a separate operation subject
+to the downstream-history guard described above.
 
 ### Contact Discovery
 
@@ -321,11 +354,15 @@ Deletion uses physical deletes and explicit service-level checks:
 - An Engagement Run can be deleted only if it has no active background
   execution, no Contact Discovery history, and no Strategies under any of its
   Targets, regardless of Strategy status. Strategies must be removed through
-  their own lifecycle before the Run becomes eligible for deletion. Empty
-  Targets created with a Run do not prevent deletion; an allowed deletion
-  removes the Run, its Targets, and Target-Hypothesis associations.
-- Do not expose independent strategy deletion. Reject strategies through the
-  `DISCARDED` status.
+  the explicit Strategy deletion endpoint, and only when they have no
+  dependent Contact Discovery history, before the Run becomes eligible for
+  deletion. Empty Targets created with a Run do not prevent deletion; an
+  allowed deletion removes the Run, its Targets, and Target-Hypothesis
+  associations.
+- Strategy deletion is explicit and allowed in any status only when no Contact
+  Discovery Run exists. It removes Strategy-Hypothesis links and the Strategy,
+  preserving Exploration Hypotheses, the Target, the Run, and unrelated
+  Strategies.
 - A Contact Discovery Run can be deleted only if it has no active background
   execution and none of its contacts has saved Outreach Drafts. When allowed,
   delete its contacts and associated records in the same controlled operation.
@@ -365,7 +402,8 @@ do not claim exported telemetry unless the runtime configures it.
   and creates editable drafts only.
 - No message sending, delivery tracking, draft status, sequence ordering,
   outreach job/run table, or outreach workflow-execution record.
-- No soft deletes or archive states; no independent strategy deletion.
+- No soft deletes or archive states; Strategy deletion is explicit and blocked
+  by dependent Contact Discovery history.
 - No modifications to Exploration facts/hypotheses and no fabricated or
   unsupported contacts/employment claims.
 

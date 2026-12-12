@@ -16,8 +16,12 @@ from virtual_company.api.models import (
     EngagementRunCreateRequest,
     EngagementRunResponse,
     EngagementRunTargetResponse,
+    EngagementStrategyHypothesisResponse,
+    EngagementStrategyResponse,
+    EngagementStrategyTargetRoleResponse,
     EngagementUpdateRequest,
 )
+from virtual_company.db.models import EngagementStrategy
 from virtual_company.domain.engagement.contracts import (
     EngagementConflictError,
     EngagementNotFoundError,
@@ -34,6 +38,35 @@ router = APIRouter(prefix="/api/v1/engagements", tags=["engagements"])
 EngagementServiceDependency = Annotated[
     EngagementService, Depends(get_engagement_service)
 ]
+
+
+def _strategy_response(strategy: EngagementStrategy) -> EngagementStrategyResponse:
+    """Project the loaded Strategy and its public Hypothesis details."""
+    return EngagementStrategyResponse(
+        id=strategy.id,
+        engagement_target_id=strategy.engagement_target_id,
+        status=strategy.status,
+        name=strategy.name,
+        value_proposition=strategy.value_proposition,
+        outreach_angle=strategy.outreach_angle,
+        target_roles=[
+            EngagementStrategyTargetRoleResponse.model_validate(role)
+            for role in strategy.target_roles
+        ],
+        reasoning=strategy.reasoning,
+        hypotheses=[
+            EngagementStrategyHypothesisResponse(
+                id=association.exploration_hypothesis.id,
+                statement=association.exploration_hypothesis.statement,
+            )
+            for association in sorted(
+                strategy.hypothesis_associations,
+                key=lambda item: str(item.exploration_hypothesis.id),
+            )
+        ],
+        created_at=strategy.created_at,
+        updated_at=strategy.updated_at,
+    )
 
 
 @router.post(
@@ -267,4 +300,137 @@ async def delete_engagement_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Engagement Run not found",
+        )
+
+
+@router.get(
+    "/{engagement_id}/runs/{run_id}/strategies",
+    response_model=list[EngagementStrategyResponse],
+    responses={status.HTTP_404_NOT_FOUND: {"description": "Engagement Run not found"}},
+)
+async def list_engagement_strategies(
+    engagement_id: UUID,
+    run_id: UUID,
+    service: EngagementServiceDependency,
+) -> list[EngagementStrategyResponse]:
+    """List Strategies belonging to the requested Campaign Run."""
+    strategies = await service.list_strategies_for_run(engagement_id, run_id)
+    if strategies is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Engagement Run not found",
+        )
+    return [_strategy_response(item) for item in strategies]
+
+
+@router.get(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}",
+    response_model=EngagementStrategyResponse,
+    responses={status.HTTP_404_NOT_FOUND: {"description": "Engagement Strategy not found"}},
+)
+async def get_engagement_strategy(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    service: EngagementServiceDependency,
+) -> EngagementStrategyResponse:
+    """Retrieve one Strategy owned by the requested Campaign Run."""
+    strategy = await service.get_strategy(engagement_id, run_id, strategy_id)
+    if strategy is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Engagement Strategy not found",
+        )
+    return _strategy_response(strategy)
+
+
+@router.post(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/approve",
+    response_model=EngagementStrategyResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Engagement Strategy not found"},
+        status.HTTP_409_CONFLICT: {"description": "Strategy is already finalized"},
+    },
+)
+async def approve_engagement_strategy(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    service: EngagementServiceDependency,
+) -> EngagementStrategyResponse:
+    """Approve a proposed Strategy without starting Contact Discovery."""
+    try:
+        strategy = await service.approve_strategy(
+            engagement_id, run_id, strategy_id
+        )
+    except EngagementConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(error)
+        ) from error
+    if strategy is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Engagement Strategy not found",
+        )
+    return _strategy_response(strategy)
+
+
+@router.post(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/discard",
+    response_model=EngagementStrategyResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Engagement Strategy not found"},
+        status.HTTP_409_CONFLICT: {"description": "Strategy is already finalized"},
+    },
+)
+async def discard_engagement_strategy(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    service: EngagementServiceDependency,
+) -> EngagementStrategyResponse:
+    """Discard a proposed Strategy."""
+    try:
+        strategy = await service.discard_strategy(
+            engagement_id, run_id, strategy_id
+        )
+    except EngagementConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(error)
+        ) from error
+    if strategy is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Engagement Strategy not found",
+        )
+    return _strategy_response(strategy)
+
+
+@router.delete(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Engagement Strategy not found"},
+        status.HTTP_409_CONFLICT: {
+            "description": "Strategy has Contact Discovery history"
+        },
+    },
+)
+async def delete_engagement_strategy(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    service: EngagementServiceDependency,
+) -> None:
+    """Explicitly delete a Strategy with no downstream business history."""
+    try:
+        deleted = await service.delete_strategy(engagement_id, run_id, strategy_id)
+    except EngagementConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(error)
+        ) from error
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Engagement Strategy not found",
         )

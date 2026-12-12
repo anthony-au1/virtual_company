@@ -1,10 +1,10 @@
 # Project Status
 
-**Last verified:** 2026-12-08 (repository inspection; no live deployment or
+**Last verified:** 2026-12-12 (repository inspection; no live deployment or
 production database was queried). **MVP phase:** Core Research and Exploration
-workflows are implemented in the repository. Engagement Phase 1 persistence and
-Phase 2 repositories/domain services are implemented; APIs and workflow
-execution remain unimplemented.
+workflows are implemented in the repository. Engagement Phases 1–4B are
+implemented for persistence, services, Campaign/Run APIs, Strategy generation,
+and Strategy management; asynchronous execution remains unimplemented.
 This is a code status statement, not evidence of customer adoption,
 product-market validation, or commercial readiness.
 
@@ -19,8 +19,11 @@ product-market validation, or commercial readiness.
   Hypotheses, and result presentation.
 - Engagement has nine SQLAlchemy models and initial Alembic schema tables.
   Phase 2 adds typed domain commands, async repositories, ownership/provenance
-  validation, atomic strategy approval, and guarded physical deletion. Strategy
-  generation, Contact Discovery workers, Outreach Generation, APIs, and
+  validation, atomic Strategy persistence, and guarded physical deletion.
+  Phase 3 implements Campaign and Run APIs; Phase 4A implements callable
+  Strategy generation; Phase 4B implements Strategy list/detail, individual
+  approval/discard, and explicit deletion guarded by Contact Discovery history.
+  Asynchronous execution, Contact Discovery workers, Outreach Generation, and
   frontend remain unimplemented. The shared type/constraint recognizes
   `engagement`, but no adapter or worker is registered.
 - Source migration inventory contains `alembic/versions/0001_initial_schema.py`.

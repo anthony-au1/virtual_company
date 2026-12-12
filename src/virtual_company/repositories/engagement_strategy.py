@@ -4,12 +4,16 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import case, func, select, update
+from sqlalchemy import Select, case, delete, exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from virtual_company.db.models import (
+    EngagementContactDiscoveryRun,
+    EngagementRun,
     EngagementStrategy,
     EngagementStrategyHypothesis,
+    EngagementTarget,
 )
 from virtual_company.domain.engagement.contracts import EngagementStrategyStatus
 from virtual_company.domain.engagement.dtos import StrategyInput
@@ -66,6 +70,81 @@ class EngagementStrategyRepository:
             .execution_options(populate_existing=True)
         )
         return list(await self._session.scalars(statement))
+
+    async def list_by_run(self, run_id: UUID) -> list[EngagementStrategy]:
+        statement = (
+            select(EngagementStrategy)
+            .join(EngagementTarget)
+            .where(EngagementTarget.engagement_run_id == run_id)
+            .options(
+                selectinload(EngagementStrategy.hypothesis_associations).selectinload(
+                    EngagementStrategyHypothesis.exploration_hypothesis
+                )
+            )
+            .order_by(EngagementStrategy.created_at.asc(), EngagementStrategy.id.asc())
+        )
+        return list(await self._session.scalars(statement))
+
+    async def get_by_id_for_run(
+        self, strategy_id: UUID, run_id: UUID, engagement_id: UUID
+    ) -> EngagementStrategy | None:
+        statement = self._strategy_for_run_statement(strategy_id, run_id, engagement_id)
+        return await self._session.scalar(statement)
+
+    async def get_by_id_for_run_for_update(
+        self, strategy_id: UUID, run_id: UUID, engagement_id: UUID
+    ) -> EngagementStrategy | None:
+        statement = (
+            self._strategy_for_run_statement(strategy_id, run_id, engagement_id)
+            .with_for_update(of=EngagementStrategy)
+            .execution_options(populate_existing=True)
+        )
+        return await self._session.scalar(statement)
+
+    def _strategy_for_run_statement(
+        self, strategy_id: UUID, run_id: UUID, engagement_id: UUID
+    ) -> Select[tuple[EngagementStrategy]]:
+        return (
+            select(EngagementStrategy)
+            .join(EngagementTarget)
+            .join(EngagementRun)
+            .options(
+                selectinload(EngagementStrategy.hypothesis_associations).selectinload(
+                    EngagementStrategyHypothesis.exploration_hypothesis
+                )
+            )
+            .where(
+                EngagementStrategy.id == strategy_id,
+                EngagementTarget.engagement_run_id == run_id,
+                EngagementRun.engagement_id == engagement_id,
+            )
+        )
+
+    async def update_status(
+        self, strategy: EngagementStrategy, status: str
+    ) -> EngagementStrategy:
+        strategy.status = status
+        await self._session.flush()
+        return strategy
+
+    async def has_contact_discovery_runs(self, strategy_id: UUID) -> bool:
+        statement = select(
+            exists().where(
+                EngagementContactDiscoveryRun.engagement_strategy_id == strategy_id
+            )
+        )
+        return bool(await self._session.scalar(statement))
+
+    async def delete_hypothesis_associations(self, strategy_id: UUID) -> None:
+        await self._session.execute(
+            delete(EngagementStrategyHypothesis).where(
+                EngagementStrategyHypothesis.engagement_strategy_id == strategy_id
+            )
+        )
+
+    async def delete(self, strategy: EngagementStrategy) -> None:
+        await self._session.delete(strategy)
+        await self._session.flush()
 
     async def lock_for_targets(self, target_ids: list[UUID]) -> list[EngagementStrategy]:
         if not target_ids:

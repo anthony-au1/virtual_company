@@ -19,6 +19,7 @@ from virtual_company.config import Settings
 from virtual_company.db.models import (
     Campaign,
     Engagement,
+    EngagementContactDiscoveryRun,
     EngagementRun,
     EngagementStrategy,
     EngagementStrategyHypothesis,
@@ -700,6 +701,198 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
                     ) == 0
 
             await outer_transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_strategy_management_and_zero_contact_history_guard_postgres(
+    migrated_database_url: str,
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            async with session.begin():
+                hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id,
+                    statement="A supported partnership opportunity",
+                )
+                session.add(hypothesis)
+                await session.flush()
+            service = EngagementService(session)
+            campaign = await service.create(
+                EngagementCreate(
+                    name="Strategy management", exploration_id=exploration_id
+                )
+            )
+            campaign_id = campaign.id
+            hypothesis_id = hypothesis.id
+            started = await service.create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign_id,
+                    targets=[{
+                        "exploration_company_id": observation_id,
+                        "hypothesis_ids": [hypothesis_id],
+                    }],
+                )
+            )
+            target_id, run_id = started.targets[0].id, started.run.id
+            strategies = await service.save_proposed_strategies(
+                target_id,
+                [
+                    StrategyInput(
+                        name=f"Strategy {index}",
+                        value_proposition="A supported benefit",
+                        outreach_angle="A relevant approach",
+                            hypothesis_ids=[hypothesis_id],
+                    )
+                    for index in range(2)
+                ],
+            )
+            first, second = strategies
+            first_id, second_id = first.id, second.id
+
+            async with session.begin():
+                listed = await service.list_strategies_for_run(campaign_id, run_id)
+                assert listed is not None
+                assert {item.id for item in listed} == {item.id for item in strategies}
+                detail = await service.get_strategy(campaign_id, run_id, first_id)
+                assert detail is not None
+                assert detail.hypothesis_associations[0].exploration_hypothesis.id == hypothesis_id
+                assert await service.get_strategy(campaign_id, run_id, uuid4()) is None
+
+            approved = await service.approve_strategy(campaign_id, run_id, first_id)
+            discarded = await service.discard_strategy(campaign_id, run_id, second_id)
+            assert approved is not None and approved.status == "APPROVED"
+            assert discarded is not None and discarded.status == "DISCARDED"
+            with pytest.raises(EngagementConflictError):
+                await service.approve_strategy(campaign_id, run_id, first_id)
+
+            assert await service.delete_strategy(campaign_id, run_id, second_id)
+            async with session.begin():
+                assert await session.get(EngagementStrategy, second_id) is None
+                assert await session.scalar(
+                    select(func.count()).select_from(EngagementStrategyHypothesis).where(
+                        EngagementStrategyHypothesis.engagement_strategy_id == second_id
+                    )
+                ) == 0
+                assert await session.get(ExplorationHypothesis, hypothesis_id) is not None
+                assert await session.get(EngagementTarget, target_id) is not None
+                assert await session.get(EngagementRun, run_id) is not None
+
+            contact_service = EngagementContactService(session)
+            discovery = await contact_service.create_discovery_run(
+                ContactDiscoveryRunCreate(engagement_strategy_id=first_id)
+            )
+            discovery_id = discovery.id
+            assert discovery.status == "QUEUED"
+            async with session.begin():
+                assert await contact_service.list_contacts(discovery_id) == []
+            with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+                await service.delete_strategy(campaign_id, run_id, first_id)
+            with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+                await service.delete_run(campaign_id, run_id)
+            async with session.begin():
+                assert await session.get(EngagementStrategy, first_id) is not None
+                assert await session.get(EngagementTarget, target_id) is not None
+                assert await session.get(EngagementRun, run_id) is not None
+                assert await session.get(EngagementContactDiscoveryRun, discovery_id) is not None
+
+            empty_run = await service.create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign_id,
+                    targets=[{"exploration_company_id": observation_id}],
+                )
+            )
+            (unblocked_strategy,) = await service.save_proposed_strategies(
+                empty_run.targets[0].id,
+                [StrategyInput(
+                    name="Removable",
+                    value_proposition="Benefit",
+                    outreach_angle="Angle",
+                )],
+            )
+            assert await service.delete_strategy(
+                campaign_id, empty_run.run.id, unblocked_strategy.id
+            )
+            assert await service.delete_run(campaign_id, empty_run.run.id)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_strategy_delete_serializes_with_discovery_creation_postgres(
+    migrated_database_url: str,
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            service = EngagementService(session)
+            campaign = await service.create(
+                EngagementCreate(
+                    name="Strategy deletion race", exploration_id=exploration_id
+                )
+            )
+            campaign_id = campaign.id
+            started = await service.create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign_id,
+                    targets=[{"exploration_company_id": observation_id}],
+                )
+            )
+            (strategy,) = await service.save_proposed_strategies(
+                started.targets[0].id,
+                [StrategyInput(
+                    name="Concurrency", value_proposition="Benefit", outreach_angle="Angle"
+                )],
+            )
+            run_id, strategy_id = started.run.id, strategy.id
+            approved = await service.approve_strategy(campaign_id, run_id, strategy_id)
+            assert approved is not None
+
+        ready = asyncio.Event()
+
+        async def create_discovery():
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                await ready.wait()
+                return await EngagementContactService(session).create_discovery_run(
+                    ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
+                )
+
+        async def delete_strategy():
+            async with AsyncSession(engine, expire_on_commit=False) as session:
+                await ready.wait()
+                return await EngagementService(session).delete_strategy(
+                    campaign_id, run_id, strategy_id
+                )
+
+        discovery_task = asyncio.create_task(create_discovery())
+        delete_task = asyncio.create_task(delete_strategy())
+        ready.set()
+        discovery_result, deletion_result = await asyncio.gather(
+            discovery_task, delete_task, return_exceptions=True
+        )
+
+        if deletion_result is True:
+            assert isinstance(discovery_result, EngagementNotFoundError)
+        else:
+            assert isinstance(deletion_result, EngagementConflictError)
+            assert not isinstance(discovery_result, BaseException)
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as session,
+            session.begin(),
+        ):
+            persisted_strategy = await session.get(EngagementStrategy, strategy_id)
+            assert (persisted_strategy is None) == (deletion_result is True)
+            if persisted_strategy is not None:
+                assert await session.scalar(
+                    select(func.count()).select_from(EngagementContactDiscoveryRun).where(
+                        EngagementContactDiscoveryRun.engagement_strategy_id
+                        == strategy_id
+                    )
+                ) == 1
     finally:
         await engine.dispose()
 
