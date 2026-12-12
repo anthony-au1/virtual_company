@@ -216,6 +216,26 @@ def test_exploration_hypothesis_generation_has_independent_defaults_and_override
     assert overridden._model == "custom-hypothesis-model"
 
 
+def test_engagement_strategy_generation_has_independent_provider_and_model():
+    default = LLMRegistry(Settings(openai_api_key=SecretStr("openai-key"))).for_role(
+        LLMRole.ENGAGEMENT_STRATEGY_GENERATION
+    )
+    assert isinstance(default, OpenAIProvider)
+    assert default._model == "gpt-6.1-terra"
+    assert default.role == "engagement_strategy_generation"
+
+    overridden = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("openai-key"),
+            anthropic_api_key=SecretStr("anthropic-key"),
+            llm_engagement_strategy_generation_provider="anthropic",
+            anthropic_engagement_strategy_generation_model="custom-engagement-model",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
+    assert isinstance(overridden, AnthropicProvider)
+    assert overridden._model == "custom-engagement-model"
+
+
 def test_exploration_openai_defaults_refresh_without_changing_research_or_overrides() -> None:
     default = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
     assert default.for_role(LLMRole.RESEARCH)._model == "gpt-6.1-terra"

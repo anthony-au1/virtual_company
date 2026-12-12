@@ -182,14 +182,11 @@ class EngagementService:
             if run is None:
                 raise EngagementNotFoundError("Engagement target not found")
             existing = await self._strategies.list_by_target(target_id)
-            if any(
-                item.status != EngagementStrategyStatus.PROPOSED.value
-                for item in existing
-            ):
+            if existing:
                 raise EngagementConflictError(
-                    "Strategies have already been finalized for this target"
+                    "Strategies already exist for this target"
                 )
-            if len(existing) + len(strategies) > run.max_strategies:
+            if len(strategies) > run.max_strategies:
                 raise EngagementValidationError(
                     "Generated strategy count exceeds the Engagement Run limit"
                 )

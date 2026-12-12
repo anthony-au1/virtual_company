@@ -6,14 +6,17 @@ from uuid import UUID
 
 from sqlalchemy import delete, exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from virtual_company.db.models import (
+    Engagement,
     EngagementContactDiscoveryRun,
     EngagementRun,
     EngagementStrategy,
     EngagementTarget,
     EngagementTargetHypothesis,
     ExplorationCompany,
+    ExplorationFact,
     ExplorationHypothesis,
     ExplorationRun,
     WorkflowExecution,
@@ -125,6 +128,28 @@ class EngagementRunRepository:
         statement = select(EngagementTarget).where(
             EngagementTarget.id == target_id,
             EngagementTarget.engagement_run_id == run_id,
+        )
+        return await self._session.scalar(statement)
+
+    async def get_strategy_generation_target(
+        self, target_id: UUID
+    ) -> EngagementTarget | None:
+        """Load a Target with the persisted context needed for Strategy generation."""
+        statement = (
+            select(EngagementTarget)
+            .where(EngagementTarget.id == target_id)
+            .options(
+                selectinload(EngagementTarget.engagement_run)
+                .selectinload(EngagementRun.engagement)
+                .selectinload(Engagement.exploration),
+                selectinload(EngagementTarget.exploration_company).selectinload(
+                    ExplorationCompany.company
+                ),
+                selectinload(EngagementTarget.hypothesis_associations)
+                .selectinload(EngagementTargetHypothesis.exploration_hypothesis)
+                .selectinload(ExplorationHypothesis.facts)
+                .selectinload(ExplorationFact.evidence),
+            )
         )
         return await self._session.scalar(statement)
 

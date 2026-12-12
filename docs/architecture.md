@@ -51,6 +51,13 @@ The intended request path is API → service → repository → database. The wo
 path is TaskIQ task → workflow adapter → configured LangGraph workflow → nodes
 and services → repositories/database.
 
+Engagement Phase 4A adds a callable Strategy generation service at
+`src/virtual_company/services/engagement_strategy_generation.py`. It reads
+persisted Target and Exploration context, calls the configured structured LLM
+provider, validates output, and delegates atomic persistence to the existing
+Engagement service. This service does not dispatch work or create execution
+records; Phase 5 owns its worker integration.
+
 ## Application and API entry points
 
 `src/virtual_company/main.py` includes route modules from `src/virtual_company/api/`:

@@ -56,6 +56,7 @@ class Settings(BaseSettings):
     llm_exploration_evidence_extraction_provider: str | None = None
     llm_exploration_fact_extraction_provider: str | None = None
     llm_exploration_hypothesis_generation_provider: str | None = None
+    llm_engagement_strategy_generation_provider: str | None = None
     openai_api_key: SecretStr | None = None
     openai_connect_timeout_seconds: float = Field(default=5, gt=0)
     openai_read_timeout_seconds: float = Field(default=120, gt=0)
@@ -72,6 +73,7 @@ class Settings(BaseSettings):
     openai_exploration_evidence_extraction_model: str = "gpt-6-luna"
     openai_exploration_fact_extraction_model: str = "gpt-6.1-terra"
     openai_exploration_hypothesis_generation_model: str = "gpt-6.1-terra"
+    openai_engagement_strategy_generation_model: str = "gpt-6.1-terra"
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-sonnet-5"
     anthropic_obligation_generation_model: str = "claude-sonnet-5"
@@ -79,6 +81,7 @@ class Settings(BaseSettings):
     anthropic_exploration_evidence_extraction_model: str = "claude-sonnet-5"
     anthropic_exploration_fact_extraction_model: str = "claude-sonnet-5"
     anthropic_exploration_hypothesis_generation_model: str = "claude-sonnet-5"
+    anthropic_engagement_strategy_generation_model: str = "claude-sonnet-5"
     web_search_provider: Literal["tavily", "exa"] = "tavily"
     web_search_max_results: int = Field(default=10, ge=1, le=10)
     web_search_max_total_results: int = Field(default=30, ge=1)

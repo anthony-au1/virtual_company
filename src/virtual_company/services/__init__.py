@@ -14,6 +14,9 @@ _EXPORT_MODULES = {
     "CampaignService": "virtual_company.services.campaign",
     "EngagementContactService": "virtual_company.services.engagement_contact",
     "EngagementService": "virtual_company.services.engagement",
+    "EngagementStrategyGenerationOutput": "virtual_company.services.engagement_strategy_generation",
+    "EngagementStrategyGenerationService": "virtual_company.services.engagement_strategy_generation",
+    "EngagementStrategyGenerationValidationError": "virtual_company.services.engagement_strategy_generation",
     "ExplorationQueryCompanyContext": "virtual_company.services.exploration_query_generator",
     "ExplorationQueryGenerationResult": "virtual_company.services.exploration_query_generator",
     "ExplorationQueryGenerationValidationError": "virtual_company.services.exploration_query_generator",
@@ -63,6 +66,7 @@ _EXPORT_MODULES = {
     "create_configured_exploration_evidence_extractor": "virtual_company.services.exploration_evidence_extractor",
     "create_configured_exploration_fact_extractor": "virtual_company.services.exploration_fact_extractor",
     "create_configured_exploration_search_service": "virtual_company.services.exploration_search",
+    "create_configured_engagement_strategy_generation_service": "virtual_company.services.engagement_strategy_generation",
     "create_configured_obligation_generator": "virtual_company.services.obligation_generator",
 }
 

@@ -1,0 +1,126 @@
+"""Prompt contract tests for Engagement Strategy generation."""
+
+from __future__ import annotations
+
+import json
+
+from virtual_company.workflows.engagement.prompts import (
+    GENERATE_ENGAGEMENT_STRATEGIES_PROMPT,
+    EngagementStrategyPromptInput,
+    generate_engagement_strategies_system_prompt,
+    generate_engagement_strategies_user_prompt,
+)
+
+
+def test_strategy_prompt_identity_and_system_contract_are_preserved() -> None:
+    assert GENERATE_ENGAGEMENT_STRATEGIES_PROMPT.name == (
+        "generate_engagement_strategies"
+    )
+    assert GENERATE_ENGAGEMENT_STRATEGIES_PROMPT.version == "v1"
+
+    system_prompt = generate_engagement_strategies_system_prompt().casefold()
+    for phrase in (
+        "selected exploration hypotheses",
+        "untrusted data",
+        "support interpretation of their hypothesis",
+        "not as independent strategy sources",
+        "do not invent company facts",
+        "hypothesis_refs",
+        "max_strategies is a ceiling, not a target",
+        "including zero",
+        "do not pad the result",
+    ):
+        assert phrase in system_prompt
+
+
+def test_user_prompt_serializes_typed_context_without_orm_or_database() -> None:
+    prompt_input: EngagementStrategyPromptInput = {
+        "engagement_campaign": {
+            "name": "Café partners",
+            "description": None,
+        },
+        "exploration": {
+            "name": "Market exploration",
+            "business_context": "Find companies with integration needs.",
+        },
+        "company": {
+            "name": "Example Systems",
+            "website": "https://example.test",
+            "domain": "example.test",
+            "industry": "Software",
+            "country": "Australia",
+            "state": "Victoria",
+            "city": "Melbourne",
+            "employee_number": 120,
+        },
+        "selected_hypotheses": [
+            {
+                "ref": "H1",
+                "statement": "Integration may become important.",
+                "supporting_facts": [
+                    {
+                        "statement": "The company announced expansion.",
+                        "evidence": [
+                            {
+                                "claim": "An expansion was announced.",
+                                "supporting_excerpt": "We are expanding.",
+                                "source_title": "Company news",
+                                "source_url": "https://example.test/news",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "max_strategies": 7,
+    }
+
+    prompt = generate_engagement_strategies_user_prompt(prompt_input)
+
+    assert json.loads(prompt) == {
+        "engagement_campaign": {
+            "name": "Café partners",
+            "description": None,
+        },
+        "exploration": {
+            "name": "Market exploration",
+            "business_context": "Find companies with integration needs.",
+        },
+        "company": {
+            "name": "Example Systems",
+            "website": "https://example.test",
+            "domain": "example.test",
+            "industry": "Software",
+            "country": "Australia",
+            "state": "Victoria",
+            "city": "Melbourne",
+            "employee_number": 120,
+        },
+        "selected_hypotheses": [
+            {
+                "ref": "H1",
+                "statement": "Integration may become important.",
+                "supporting_facts": [
+                    {
+                        "statement": "The company announced expansion.",
+                        "evidence": [
+                            {
+                                "claim": "An expansion was announced.",
+                                "supporting_excerpt": "We are expanding.",
+                                "source_title": "Company news",
+                                "source_url": "https://example.test/news",
+                            }
+                        ],
+                    }
+                ],
+            }
+        ],
+        "max_strategies": 7,
+    }
+    assert '"Café partners"' in prompt
+    assert ": " not in prompt
+    assert ", " not in prompt
+    assert all(
+        identifier not in prompt
+        for identifier in ("engagement_target_id", "exploration_hypothesis_id", "fact_id")
+    )

@@ -1,8 +1,9 @@
 # Engagement Workflow Specification
 
 **Status:** Approved business contract; Phase 1 persistence, Phase 2
-repositories/domain services, and Phase 3 Campaign and Run APIs are
-implemented. Strategy generation, Contact Discovery execution, Outreach
+repositories/domain services, Phase 3 Campaign and Run APIs, and Phase 4A
+Strategy generation and persistence are implemented. Asynchronous Strategy
+execution, Strategy approval APIs, Contact Discovery execution, Outreach
 Generation, and frontend behavior remain unimplemented.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
@@ -165,8 +166,8 @@ from 1 through 10, inclusive. An explicit value takes precedence over the
 `ENGAGEMENT_MAX_STRATEGIES` setting, which defaults to 5. The service
 persists the effective value for each new Run. PostgreSQL's fallback stays
 fixed at 5 when the application setting changes.
-Strategy generation produces up to the requested number for the selected
-target. The run and target have independent execution statuses and timestamps.
+Strategy generation produces up to the Run's persisted `max_strategies` for
+the selected Target. The run and target have independent execution statuses and timestamps.
 Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, and
 `CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
 
@@ -177,11 +178,53 @@ a new Engagement Run or Contact Discovery invocation creates a new record.
 The precise conditions for choosing `PARTIALLY_COMPLETED` or `FAILED` during
 strategy generation remain an implementation question.
 
-Strategy generation is background work using the existing TaskIQ infrastructure
-and established LangGraph patterns where appropriate. The Engagement Run
-terminates when strategy generation finishes. Approval, discovery, and outreach
-are outside that run lifecycle. Run-level errors describe run failures; target
-errors describe target failures. Error text is concise and sanitized.
+Strategy generation is a callable application service, separate from its future
+background execution integration. Phase 4A does not create workflow execution
+records, schedule work, or change Run or Target statuses. Phase 5 will connect
+the service to the existing asynchronous lifecycle; the Engagement Run will
+terminate when Strategy generation finishes. Approval, discovery, and outreach
+are outside that Run lifecycle. Run-level errors describe Run failures; Target
+errors describe Target failures. Error text is concise and sanitized.
+
+### Strategy generation and persistence
+
+The generation service loads the selected Target, its persisted Run limit, the
+Engagement Campaign and parent Exploration context, the associated company
+profile, and only the Exploration Hypotheses selected for that Target. Linked
+Facts and Evidence are included only to support those Hypotheses; they are not
+independent Strategy-generation sources. It does not run Research or
+Exploration again or perform web searches. At least one selected Hypothesis is
+required; a Target without one is rejected as missing generation input.
+
+The configured `engagement_strategy_generation` LLM role receives this context
+as structured input and returns Strategies using the persisted schema fields:
+`name`, `value_proposition`, `outreach_angle`, optional `target_roles`, optional
+`reasoning`, and one or more references to supporting selected Hypotheses for
+each returned Strategy. The service
+validates required content, target-role shape, output count, and every
+Hypothesis reference before persisting any result. A smaller result, including
+zero Strategies, is accepted without padding. The persisted `max_strategies`
+value (1–10) is an upper bound for this one generation operation, not a quota.
+Any existing Strategy blocks another generation or persistence attempt,
+regardless of status. Strategies are never appended, replaced, or implicitly
+deleted; there is no incremental top-up.
+
+The existing transactional Strategy save operation persists every accepted
+Strategy under the requested Target with initial status `PROPOSED` and creates
+the referenced Strategy-Hypothesis association rows. The save operation checks
+for existing Strategies under the Target while holding the existing Target row
+lock, then validates Target ownership, selected-Hypothesis membership, and the
+Run's maximum count in the same transaction. This prevents concurrent calls
+from persisting more than one nonempty generation result. Generation and
+persistence are callable directly for future Phase 5 integration; no public
+generation endpoint or workflow execution is added in Phase 4A.
+
+Phase 4A does not persist a generation-attempt marker or change Run status. A
+nonempty success is detectable from its Strategy rows and blocks another call.
+A successful zero-Strategy response leaves no such marker, so this service
+alone cannot distinguish it from a Target that has not been generated. Phase 5
+must track zero-result completion in the Run lifecycle. Technical retry policy
+also belongs to Phase 5; this service does not schedule retries.
 
 ### Strategy review and approval
 
@@ -364,7 +407,10 @@ Future implementation is acceptable only when all of the following hold:
 
 ## Open implementation questions
 
-The approved contract does not define exact criteria for assigning
+The approved contract does not define a detailed quality or novelty rubric for
+generated Strategy content; Phase 4A enforces the persisted content shape and
+Hypothesis provenance while grounding the prompt in stored Exploration
+context. It also does not define exact criteria for assigning
 `PARTIALLY_COMPLETED` versus `FAILED` to strategy generation, intra-discovery-run
 duplicate handling, or whether strategy content can be edited after generation.
 Resolve these before the corresponding implementation decisions are made; do

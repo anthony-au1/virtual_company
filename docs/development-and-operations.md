@@ -48,7 +48,11 @@ constraints are defined in `config.py` and `.env.example`):
   and `LANGFUSE_*`.
 - Engagement: `ENGAGEMENT_MAX_STRATEGIES` accepts integers from 1 to 10 and
   defaults to 5. It supplies omitted counts on new Runs. PostgreSQL uses a
-  fixed fallback of 5.
+  fixed fallback of 5. Strategy generation uses the dedicated
+  `LLM_ENGAGEMENT_STRATEGY_GENERATION_PROVIDER`,
+  `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL`, and
+  `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` settings; provider selection
+  falls back to `LLM_PROVIDER`.
 - Frontend backend origin: `BACKEND_API_URL` (server-side only).
 
 Do not copy values from environment files into docs. The frontend package name

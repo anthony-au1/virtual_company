@@ -24,6 +24,15 @@ guarantee factual correctness.
   extraction, Fact extraction, and Hypothesis generation. Graph routing,
   persistence, ownership validation, and lifecycle status are application
   logic.
+- Engagement Strategy generation uses the dedicated
+  `engagement_strategy_generation` role with the existing structured provider
+  abstraction. It receives persisted Campaign/Exploration context, the selected
+  company profile, and the Target's selected Hypotheses with linked Facts and
+  Evidence; the Facts and Evidence support those Hypotheses and are not
+  independent Strategy sources. Its service validates output shape and
+  Hypothesis references before delegating transactional persistence. It does
+  not search the web or start a background workflow; see the [Engagement
+  specification](workflows/engagement-specification.md).
 
 The above is a high-level map; inspect each workflow graph and service before
 changing call counts or semantics.

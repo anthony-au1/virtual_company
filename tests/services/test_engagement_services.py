@@ -316,9 +316,19 @@ async def test_strategy_persistence_checks_provenance_and_run_limit():
     assert len(strategies) == 1
     assert strategies[0].status == "PROPOSED"
 
+    for status in ("PROPOSED", "APPROVED", "DISCARDED"):
+        strategies[0].status = status
+        with pytest.raises(EngagementConflictError, match="already exist"):
+            await service.save_proposed_strategies(target_id, [strategy_input()])
+        assert service._strategies.items == strategies
+        assert strategies[0].status == status
+
+    service._strategies.items.clear()
     service._runs.max_strategies = 1
     with pytest.raises(EngagementValidationError, match="exceeds"):
-        await service.save_proposed_strategies(target_id, [strategy_input()])
+        await service.save_proposed_strategies(
+            target_id, [strategy_input(), strategy_input()]
+        )
 
 
 @pytest.mark.asyncio

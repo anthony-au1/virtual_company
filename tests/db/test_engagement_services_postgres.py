@@ -26,6 +26,7 @@ from virtual_company.db.models import (
     EngagementTargetHypothesis,
     Exploration,
     ExplorationCompany,
+    ExplorationFact,
     ExplorationHypothesis,
     ExplorationRun,
     ResearchCompany,
@@ -49,6 +50,10 @@ from virtual_company.domain.engagement.dtos import (
 )
 from virtual_company.services.engagement import EngagementService
 from virtual_company.services.engagement_contact import EngagementContactService
+from virtual_company.services.engagement_strategy_generation import (
+    EngagementStrategyGenerationOutput,
+    EngagementStrategyGenerationService,
+)
 from virtual_company.services.exploration import (
     ExplorationLifecycleConflictError,
     ExplorationService,
@@ -700,6 +705,260 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
 
 
 @pytest.mark.asyncio
+async def test_strategy_generation_persists_proposed_strategy_and_selected_hypothesis_link(
+    migrated_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class ProviderStub:
+        provider = "test-provider"
+        model = "test-model"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def generate_structured(
+            self, *, system_prompt: str, user_prompt: str, response_model: type
+        ) -> object:
+            self.calls += 1
+            assert response_model.__name__ == "EngagementStrategyGenerationOutput"
+            assert "The company announced an expanded platform." in user_prompt
+            return EngagementStrategyGenerationOutput(
+                strategies=[
+                    {
+                        "name": "Integration opportunity",
+                        "value_proposition": "Connect the expanded platform more easily.",
+                        "outreach_angle": "Discuss integration following the expansion.",
+                        "target_roles": [],
+                        "reasoning": "The selected hypothesis identifies a possible need.",
+                        "hypothesis_refs": ["H1"],
+                    }
+                ]
+            )
+
+    engine = create_async_engine(migrated_database_url)
+    try:
+        async with engine.connect() as connection:
+            outer_transaction = await connection.begin()
+            async with AsyncSession(
+                bind=connection,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            ) as session:
+                (exploration_id, observation_id), _ = await create_observations(session)
+                async with session.begin():
+                    fact = ExplorationFact(
+                        exploration_company_id=observation_id,
+                        statement="The company announced an expanded platform.",
+                    )
+                    hypothesis = ExplorationHypothesis(
+                        exploration_company_id=observation_id,
+                        statement="The expansion may create integration needs.",
+                        facts=[fact],
+                    )
+                    session.add(hypothesis)
+                    await session.flush()
+                    hypothesis_id = hypothesis.id
+
+                engagement_service = EngagementService(session)
+                campaign = await engagement_service.create(
+                    EngagementCreate(name="Generation test", exploration_id=exploration_id)
+                )
+                campaign_id = campaign.id
+                started = await engagement_service.create_run(
+                    EngagementRunCreate(
+                        engagement_id=campaign_id,
+                        targets=[{
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }],
+                        max_strategies=1,
+                    )
+                )
+                run_id = started.run.id
+                target_id = started.targets[0].id
+                provider = ProviderStub()
+                generation = EngagementStrategyGenerationService(session, provider)
+
+                strategies = await generation.generate_for_target(target_id)
+
+                assert len(strategies) == 1
+                strategy_id = strategies[0].id
+                assert strategies[0].engagement_target_id == target_id
+                assert strategies[0].status == "PROPOSED"
+                with pytest.raises(EngagementConflictError, match="already exist"):
+                    await generation.generate_for_target(target_id)
+                with pytest.raises(EngagementConflictError, match="already exist"):
+                    await engagement_service.save_proposed_strategies(
+                        target_id,
+                        [
+                            StrategyInput(
+                                name="Attempted append",
+                                value_proposition="Another benefit",
+                                outreach_angle="Another angle",
+                                hypothesis_ids=[hypothesis_id],
+                            )
+                        ],
+                    )
+                assert provider.calls == 1
+                with pytest.raises(EngagementConflictError, match="Strategies exist"):
+                    await engagement_service.delete_run(campaign_id, run_id)
+                async with session.begin():
+                    assert await session.scalar(
+                        select(EngagementStrategyHypothesis.exploration_hypothesis_id).where(
+                            EngagementStrategyHypothesis.engagement_strategy_id == strategy_id
+                        )
+                    ) == hypothesis_id
+                    assert await session.scalar(
+                        select(func.count()).select_from(EngagementStrategy).where(
+                            EngagementStrategy.engagement_target_id == target_id
+                        )
+                    ) == 1
+                    persisted_strategy = await session.get(EngagementStrategy, strategy_id)
+                    assert persisted_strategy is not None
+                    assert persisted_strategy.name == "Integration opportunity"
+                    assert persisted_strategy.status == "PROPOSED"
+                    assert await session.scalar(
+                        select(func.count()).select_from(WorkflowExecution).where(
+                            WorkflowExecution.run_id == run_id
+                        )
+                    ) == 0
+                    run = await session.get(EngagementRun, run_id)
+                    target = await session.get(EngagementTarget, target_id)
+                    assert run is not None and run.status == "QUEUED"
+                    assert target is not None and target.status == "QUEUED"
+
+                second_run = await engagement_service.create_run(
+                    EngagementRunCreate(
+                        engagement_id=campaign_id,
+                        targets=[{
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }],
+                        max_strategies=1,
+                    )
+                )
+                failing_target_id = second_run.targets[0].id
+                failing_generation = EngagementStrategyGenerationService(
+                    session, ProviderStub()
+                )
+                create_proposed = failing_generation._engagement._strategies.create_proposed
+
+                async def fail_after_insert(target_id, inputs):
+                    await create_proposed(target_id, inputs)
+                    raise RuntimeError("Injected Strategy persistence failure")
+
+                monkeypatch.setattr(
+                    failing_generation._engagement._strategies,
+                    "create_proposed",
+                    fail_after_insert,
+                )
+                with pytest.raises(RuntimeError, match="Injected Strategy persistence failure"):
+                    await failing_generation.generate_for_target(failing_target_id)
+                async with session.begin():
+                    assert await session.scalar(
+                        select(func.count()).select_from(EngagementStrategy).where(
+                            EngagementStrategy.engagement_target_id == failing_target_id
+                        )
+                    ) == 0
+
+            await outer_transaction.rollback()
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_concurrent_strategy_generations_only_persist_once(
+    migrated_database_url: str,
+) -> None:
+    class GateProvider:
+        provider = "test-provider"
+        model = "test-model"
+
+        def __init__(self) -> None:
+            self.calls = 0
+            self.arrived = 0
+            self.lock = asyncio.Lock()
+            self.release = asyncio.Event()
+
+        async def generate_structured(
+            self, *, system_prompt: str, user_prompt: str, response_model: type
+        ) -> object:
+            self.calls += 1
+            async with self.lock:
+                self.arrived += 1
+                if self.arrived == 2:
+                    self.release.set()
+            await self.release.wait()
+            return EngagementStrategyGenerationOutput(
+                strategies=[
+                    {
+                        "name": "Concurrent proposal",
+                        "value_proposition": "Connect the expanded platform more easily.",
+                        "outreach_angle": "Discuss integration following the expansion.",
+                        "target_roles": [],
+                        "reasoning": "The selected hypothesis identifies a possible need.",
+                        "hypothesis_refs": ["H1"],
+                    }
+                ]
+            )
+
+    engine = create_async_engine(migrated_database_url)
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as setup:
+            (exploration_id, observation_id), _ = await create_observations(setup)
+            async with setup.begin():
+                hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id,
+                    statement="The expansion may create integration needs.",
+                )
+                setup.add(hypothesis)
+                await setup.flush()
+                hypothesis_id = hypothesis.id
+            engagement_service = EngagementService(setup)
+            campaign = await engagement_service.create(
+                EngagementCreate(name="Concurrent generation", exploration_id=exploration_id)
+            )
+            started = await engagement_service.create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign.id,
+                    targets=[{
+                        "exploration_company_id": observation_id,
+                        "hypothesis_ids": [hypothesis_id],
+                    }],
+                    max_strategies=5,
+                )
+            )
+            target_id = started.targets[0].id
+
+        provider = GateProvider()
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as first_session,
+            AsyncSession(engine, expire_on_commit=False) as second_session,
+        ):
+            first = EngagementStrategyGenerationService(first_session, provider)
+            second = EngagementStrategyGenerationService(second_session, provider)
+            async with asyncio.timeout(10):
+                outcomes = await asyncio.gather(
+                    first.generate_for_target(target_id),
+                    second.generate_for_target(target_id),
+                    return_exceptions=True,
+                )
+
+        assert provider.calls == 2
+        assert sum(isinstance(item, EngagementConflictError) for item in outcomes) == 1
+        successful = [item for item in outcomes if isinstance(item, list)]
+        assert len(successful) == 1 and len(successful[0]) == 1
+        async with AsyncSession(engine) as verify, verify.begin():
+            assert await verify.scalar(
+                select(func.count()).select_from(EngagementStrategy).where(
+                    EngagementStrategy.engagement_target_id == target_id
+                )
+            ) == 1
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_engagement_writes_use_current_state_across_sessions(
     migrated_database_url: str,
 ) -> None:
@@ -758,7 +1017,7 @@ async def test_engagement_writes_use_current_state_across_sessions(
                 assert cached_selection and cached_selection[0].status == "PROPOSED"
             (approved,) = await service.finalize_strategy_selection(target_id, [strategy_id])
             assert approved.status == "APPROVED"
-            with pytest.raises(EngagementConflictError, match="already been finalized"):
+            with pytest.raises(EngagementConflictError, match="already exist"):
                 await competing.save_proposed_strategies(target_id, [proposal])
             with pytest.raises(EngagementConflictError, match="already been finalized"):
                 await other.finalize_strategy_selection(target_id, [])
