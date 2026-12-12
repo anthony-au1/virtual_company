@@ -2,17 +2,14 @@
 
 ## Components and dispatch
 
-Research and Exploration are the registered workflow adapters
-(`src/virtual_company/task_queue/dispatcher.py`). The shared workflow type
-declaration and database constraint also recognize `engagement` in preparation
-for the approved Engagement background work, but no Engagement adapter, worker
-dispatch path, or workflow execution is implemented yet.
-API/service code prepares
-the business run and a shared `workflow_execution` record, then
-`task_queue/dispatcher.py` publishes a TaskIQ task. `task_queue/broker.py`
-configures the Redis Streams-backed broker; `tasks.py` receives the task and
-dispatches through the workflow-type adapter in `task_queue/adapters/`. Each
-adapter builds/invokes its configured LangGraph workflow.
+Research, Exploration, and Engagement Strategy are the registered workflow adapters
+(`src/virtual_company/task_queue/dispatcher.py`). The API calls the service to
+commit the business Run and its shared `workflow_execution` row, then
+publishes via `execute_workflow.kiq(workflow_type, run_id)`.
+`task_queue/broker.py` configures the Redis Streams broker. The shared task in
+`tasks.py` passes the workflow type, Run ID, and TaskIQ task ID to the
+dispatcher, which routes to the registered adapter. Each adapter builds and
+invokes its configured LangGraph workflow.
 
 The business run stores feature-specific status, timestamps, and outputs. The
 shared `workflow_execution` stores queue/worker lifecycle and ownership. Its
@@ -40,9 +37,9 @@ transaction code for the exact guarded operations.
 `WorkflowExecution` uses `QUEUED`, `RUNNING`, `COMPLETED`, `PARTIAL`, `FAILED`,
 and `CANCELLED`. Business ResearchRun and ExplorationRun statuses are separate
 vocabularies. Workflow status transition and matching business-run terminal
-status are coordinated through the repository/service paths. Errors are
-persisted with the terminal execution where available; safe lifecycle events
-are emitted through observability.
+status are coordinated through the repository/service paths. Where supported,
+failure details are stored on the business Run. Safe lifecycle events are
+emitted through observability.
 
 Cancellation is handled by asyncio/task cancellation paths where received.
 Exploration adapter cancellation transitions its business run to `CANCELLED`;
@@ -72,10 +69,35 @@ There is no general automatic retry/attempt history or durable graph resume in
 the shared persistence model. Provider SDK retry behavior is distinct from
 workflow retry; see [AI and integrations](ai-and-integrations.md).
 
+## Engagement Strategy integration
+
+The Engagement POST route commits the Run, Target, selected Hypothesis links,
+and queued `engagement_strategy` execution before publication. The shared task
+routes the Run to `EngagementStrategyWorkflowAdapter`. Its heartbeat supervises
+a LangGraph with `resolve_target` and `generate_strategies` nodes. State
+carries the Run ID, execution UUID, resolved Target ID, and Strategy count.
+The generation node calls the existing Strategy Generation service.
+
+Claim and terminal updates commit shared execution, Run, and Target status
+and timestamps together. Any valid single-Target result completes all three,
+including zero Strategies. Worker cancellation and failures are recorded
+through guarded terminal updates. Definitive publish rejection and queued
+staleness leave start times null. Ambiguous publication leaves the execution
+eligible for delivery or stale reconciliation. Failure details on the Run
+and Target use fixed messages.
+
+Strategy persistence locks the running execution row before locking the
+Target and inserting Strategies and their Hypothesis links. Stale
+reconciliation takes the same execution lock, so a response that returns
+after ownership is lost cannot write. The LLM call holds no database
+transaction. A fully committed batch remains if a worker loses ownership
+between the commit and the terminal update. Duplicate delivery is skipped
+after the first claim, and terminal failures are not automatically retried.
+
 ## Engagement Contact Discovery integration contract
 
-This is a future integration contract; no Engagement adapter, Contact
-Discovery worker, or lifecycle synchronization service is implemented.
+This is a future integration contract for the Contact Discovery worker and
+its lifecycle synchronization.
 `WorkflowExecutionRepository` is the technical authority for execution status,
 worker claim time, terminal completion time, ownership fencing, and stale
 failure. A business run may expose mirrored status and lifecycle timestamps,
@@ -84,19 +106,10 @@ transaction. Contact Discovery will use `engagement_contact_discovery_run.id`
 as its business run identifier in the shared table; its `started_at` and
 `completed_at` are snapshots of the shared record's corresponding timestamps.
 
-The current repository maps `research` and `exploration` workflow types to one
-business-run model each. The database and `WorkflowType` also admit generic
-`engagement`, but the repository has no Engagement model mapping and the
-dispatcher has no Engagement adapter. Reusing generic `engagement` for both
-`engagement_run` strategy work and Contact Discovery would leave that
-one-model-per-type resolver unable to identify the business table. The
-recommended Phase 6 integration is a distinct
-`engagement_contact_discovery` workflow type with the discovery-run ID as
-`run_id`, a corresponding model mapping, and a Contact Discovery adapter. This
-uses the existing `(workflow_type, run_id)` uniqueness without adding an
-execution FK or table. Phase 6 must update the workflow-type constraint and
-dispatch/reconciliation registrations together; no runtime behavior is
-changed by this documentation contract.
+The database reserves `engagement_contact_discovery` as a separate workflow
+type. Phase 6 will add its business model mapping and dispatch adapter. The
+existing `(workflow_type, run_id)` uniqueness supports Discovery Runs
+independently of Strategy Runs.
 
 The existing repository has no automatic retry/attempt history. Duplicate
 delivery after claim is skipped, failures are terminal, and repeating

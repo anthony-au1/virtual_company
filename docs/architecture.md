@@ -17,7 +17,7 @@ flowchart LR
   API --> Dispatch[TaskIQ dispatcher]
   Dispatch --> Redis[(Redis Streams)]
   Redis --> Worker[TaskIQ worker]
-  Worker --> Adapter[Research or Exploration adapter]
+  Worker --> Adapter[Workflow adapter]
   Adapter --> Graph[LangGraph workflow]
   Graph --> Services
   Graph --> LLM[LLM provider registry]
@@ -55,8 +55,10 @@ Engagement Phase 4A adds a callable Strategy generation service at
 `src/virtual_company/services/engagement_strategy_generation.py`. It reads
 persisted Target and Exploration context, calls the configured structured LLM
 provider, validates output, and delegates atomic persistence to the existing
-Engagement service. This service does not dispatch work or create execution
-records; Phase 5 owns its worker integration.
+Engagement service. The Run create route registers execution and publishes
+after commit. The Engagement adapter invokes the generation service through
+a two-node LangGraph under the shared worker lifecycle.
+See [Engagement Strategy integration](workflow-execution.md#engagement-strategy-integration).
 
 ## Application and API entry points
 
@@ -74,7 +76,7 @@ controls outside the repository.
 workflow adapters, heartbeats, terminal transitions, and stale-run
 reconciliation. `src/virtual_company/repositories/workflow_execution.py`
 coordinates the shared `workflow_execution` row with the corresponding
-ResearchRun or ExplorationRun. The worker invokes the appropriate LangGraph
+Research, Exploration, or Engagement Run. The worker invokes the registered LangGraph
 graph. Exact claim, duplicate-delivery, and recovery behavior is documented in
 [Workflow execution](workflow-execution.md).
 

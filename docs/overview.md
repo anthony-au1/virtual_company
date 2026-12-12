@@ -46,7 +46,7 @@ Research → Exploration → Engagement
 |-------------|------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
 | Research    | Implemented                              | Campaign discovery and investigation, Evidence persistence, qualification evidence extraction, deterministic qualification, run results.                                                                                                                                                                                                                                                                                                                                                                                  |
 | Exploration | Implemented                              | Business Context and obligation generation, selected-company runs, company-by-obligation research, Evidence, Facts, Hypotheses, and results. A terminal completed status does not certify that every external fetch succeeded or that every generated claim was independently verified.                                                                                                                                                                                                                                   |
-| Engagement  | Phase 4B Strategy management implemented | Nine ORM models and tables, domain DTOs, async repositories, provenance checks, Strategy generation, Run and Strategy management APIs, transactional approval/discard, and guarded explicit Strategy deletion are implemented. Asynchronous execution, Contact Discovery execution, Outreach Generation, and frontend remain unimplemented. See the [Engagement Workflow Specification](workflows/engagement-specification.md) and [Database schema](database-schema.md#engagement-entities-approved-schema-implemented). |
+| Engagement  | Phase 5 Strategy execution implemented | Campaign, Run, and Strategy management APIs and asynchronous Strategy generation through TaskIQ and LangGraph are implemented. See the [Engagement Workflow Specification](workflows/engagement-specification.md) and [Database schema](database-schema.md#engagement-entities-approved-schema-implemented). |
 
 Research feeds Exploration through persisted ResearchRun and qualification
 results. Exploration creates its own run-scoped company associations and
@@ -54,8 +54,8 @@ derived records; it does not revise Research output. The approved Engagement
 contract extends the conceptual sequence by consuming selected Exploration
 company observations and hypotheses without changing them. Engagement
 generation uses those persisted observations, selected hypotheses, and their
-supporting Exploration context to create proposed Strategies. Phase 5 will
-connect the callable generation service to asynchronous execution.
+supporting Exploration context to create proposed Strategies in a background
+Run.
 
 ## Main user journeys
 

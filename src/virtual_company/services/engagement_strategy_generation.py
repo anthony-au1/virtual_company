@@ -149,7 +149,7 @@ class EngagementStrategyGenerationService:
         self._engagement = EngagementService(session, settings=self._settings)
 
     async def generate_for_target(
-        self, target_id: UUID
+        self, target_id: UUID, *, execution_id: UUID | None = None
     ) -> list[EngagementStrategy]:
         """Generate at most the persisted Run limit and save all valid results."""
         async with self._session.begin():
@@ -219,9 +219,14 @@ class EngagementStrategyGenerationService:
                     **metadata,
                 )
                 return []
-            persisted = await self._engagement.save_proposed_strategies(
-                target_id, strategies
-            )
+            if execution_id is None:
+                persisted = await self._engagement.save_proposed_strategies(
+                    target_id, strategies
+                )
+            else:
+                persisted = await self._engagement.save_proposed_strategies(
+                    target_id, strategies, execution_id=execution_id
+                )
         except asyncio.CancelledError:
             raise
         except Exception as error:

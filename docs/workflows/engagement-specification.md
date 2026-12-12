@@ -2,9 +2,9 @@
 
 **Status:** Approved business contract; Phase 1 persistence, Phase 2
 repositories/domain services, Phase 3 Campaign and Run APIs, Phase 4A Strategy
-generation and persistence, and Phase 4B Strategy management APIs are
-implemented. Asynchronous Strategy execution, Contact Discovery execution,
-Outreach Generation, and frontend behavior remain unimplemented.
+generation and persistence, Phase 4B Strategy management APIs, and Phase 5
+asynchronous Strategy generation are implemented. Contact Discovery execution,
+Outreach Generation, and Engagement frontend behavior remain planned.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -84,8 +84,11 @@ execution is not implemented; the API and service currently accept exactly one
 Target per Run. Run creation validates the Campaign, observation, and
 hypothesis ownership in the existing service, then transactionally persists a
 `QUEUED` Run, its one Target, and its selected hypothesis associations. The initial
-`started_at` and `completed_at` values are null. Creation does not schedule
-strategy generation or create a `workflow_execution` record.
+`started_at` and `completed_at` values are null. The creation transaction
+also registers the shared execution. After commit, the route publishes
+through TaskIQ and returns `201` with the queued snapshot. Publish failures
+return `503`. Runs saved by the Phase 5A public API still have no execution
+registration or automatic dispatch.
 
 If `max_strategies` is omitted, the service uses `ENGAGEMENT_MAX_STRATEGIES`
 from Settings, which defaults to `5`. An explicitly supplied value takes
@@ -104,9 +107,9 @@ Run's Targets. Strategy status does not affect this restriction: `PROPOSED`,
 created with a Run does not prevent deletion. When allowed, the service
 transactionally deletes the Run, its Targets, and Target-Hypothesis
 associations. Strategies must be removed through their own lifecycle before
-their parent Run is eligible for deletion. Run creation is not an
-execution/start operation; no execute, retry, or cancellation endpoint is
-exposed in Phase 3.
+their parent Run is eligible for deletion. Terminal execution history remains
+in the shared table after an allowed deletion. There is no separate execute,
+retry, or cancellation endpoint.
 
 ### Engagement Strategy API
 
@@ -205,20 +208,14 @@ the selected Target. The run and target have independent execution statuses and 
 Their execution statuses are `QUEUED`, `RUNNING`, `COMPLETED`, `FAILED`, and
 `CANCELLED`; the run also supports `PARTIALLY_COMPLETED`.
 
-For run, target, and discovery execution, work moves from `QUEUED` to
-`RUNNING`, then to one terminal status from the allowed vocabulary. Cancellation
-may terminate queued or running work. Terminal execution records do not reopen;
-a new Engagement Run or Contact Discovery invocation creates a new record.
-The precise conditions for choosing `PARTIALLY_COMPLETED` or `FAILED` during
-strategy generation remain an implementation question.
-
-Strategy generation is a callable application service, separate from its future
-background execution integration. Phase 4A does not create workflow execution
-records, schedule work, or change Run or Target statuses. Phase 5 will connect
-the service to the existing asynchronous lifecycle; the Engagement Run will
-terminate when Strategy generation finishes. Approval, discovery, and outreach
-are outside that Run lifecycle. Run-level errors describe Run failures; Target
-errors describe Target failures. Error text is concise and sanitized.
+The shared worker claim moves the Run and Target from `QUEUED` to `RUNNING`.
+A valid Strategy result, including zero Strategies, completes both. A
+generation failure records `FAILED`, and worker cancellation records
+`CANCELLED` while the worker still owns the execution. A definitive publish
+rejection or abandonment before worker claim can fail both while leaving
+their start times null. The single-Target workflow always reports full
+completion on valid output. Terminal records do not reopen. See
+[shared lifecycle](../workflow-execution.md#engagement-strategy-integration).
 
 ### Strategy generation and persistence
 
@@ -228,7 +225,8 @@ profile, and only the Exploration Hypotheses selected for that Target. Linked
 Facts and Evidence are included only to support those Hypotheses; they are not
 independent Strategy-generation sources. It does not run Research or
 Exploration again or perform web searches. At least one selected Hypothesis is
-required; a Target without one is rejected as missing generation input.
+required for generation. A Run created without selected Hypotheses fails
+when the worker attempts generation.
 
 The configured `engagement_strategy_generation` LLM role receives this context
 as structured input and returns Strategies using the persisted schema fields:
@@ -249,16 +247,12 @@ the referenced Strategy-Hypothesis association rows. The save operation checks
 for existing Strategies under the Target while holding the existing Target row
 lock, then validates Target ownership, selected-Hypothesis membership, and the
 Run's maximum count in the same transaction. This prevents concurrent calls
-from persisting more than one nonempty generation result. Generation and
-persistence are callable directly for future Phase 5 integration; no public
-generation endpoint or workflow execution is added in Phase 4A.
-
-Phase 4A does not persist a generation-attempt marker or change Run status. A
-nonempty success is detectable from its Strategy rows and blocks another call.
-A successful zero-Strategy response leaves no such marker, so this service
-alone cannot distinguish it from a Target that has not been generated. Phase 5
-must track zero-result completion in the Run lifecycle. Technical retry policy
-also belongs to Phase 5; this service does not schedule retries.
+from persisting more than one nonempty generation result. Worker calls also
+lock and verify the live execution UUID in that transaction before locking
+the Target. The LLM call runs outside the transaction. The shared terminal
+transition records a zero-Strategy success through the completed execution.
+Direct service calls remain available for development and do not update
+execution lifecycle state.
 
 ### Strategy review and approval
 
@@ -305,7 +299,8 @@ repeated terminal notification a no-op rather than overwriting timestamps.
 
 Strategy Generation execution uses workflow type `engagement_strategy`. The
 reserved Contact Discovery execution type is `engagement_contact_discovery`.
-Neither Engagement worker path is implemented in this phase.
+The Strategy worker adapter is registered with the shared dispatcher. The
+Contact Discovery worker is deferred to its own phase.
 
 The current worker path does not automatically retry executions or retain
 attempt history. Redelivery can claim only a queued execution; a duplicate
@@ -462,9 +457,10 @@ Phase 2 domain contracts and operation DTOs are in
 `engagement_run.py`, `engagement_strategy.py`, and
 `engagement_contact.py`. `src/virtual_company/services/engagement.py` and
 `engagement_contact.py` coordinate transactions, ownership checks, approval,
-and controlled deletion. These services do not create workflow executions or
-set Contact Discovery lifecycle timestamps. Campaign HTTP handling and public
+and controlled deletion. `EngagementService.prepare_queued_run()` registers a
+Strategy execution through the shared repository. Campaign HTTP handling and public
 request/response shapes are implemented in
 `src/virtual_company/api/engagements.py` and `src/virtual_company/api/models.py`.
-The Run API reuses `EngagementService.create_run`, `get_run`, `list_runs`, and
-`delete_run`; it does not implement execution behavior.
+The Run API calls `EngagementService.prepare_queued_run()` and publishes
+through the shared TaskIQ task after commit. The graph lives in
+`src/virtual_company/workflows/engagement/graph.py`.

@@ -6,15 +6,19 @@ import asyncio
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 from uuid import UUID, uuid4
 
 import pytest
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from virtual_company.api.dependencies import get_engagement_service
 from virtual_company.config import Settings
 from virtual_company.db.models import (
     Campaign,
@@ -49,6 +53,15 @@ from virtual_company.domain.engagement.dtos import (
     OutreachDraftUpdate,
     StrategyInput,
 )
+from virtual_company.main import app
+from virtual_company.repositories.engagement_strategy import (
+    EngagementStrategyRepository,
+)
+from virtual_company.repositories.workflow_execution import (
+    ExecutionOwnershipLostError,
+    WorkflowExecutionClaimOutcome,
+    WorkflowExecutionRepository,
+)
 from virtual_company.services.engagement import EngagementService
 from virtual_company.services.engagement_contact import EngagementContactService
 from virtual_company.services.engagement_strategy_generation import (
@@ -60,6 +73,15 @@ from virtual_company.services.exploration import (
     ExplorationService,
 )
 from virtual_company.services.obligation_generator import ObligationGenerator
+from virtual_company.task_queue.lifecycle import (
+    claim_workflow_run,
+    heartbeat_workflow_run,
+    transition_workflow_run,
+)
+from virtual_company.task_queue.reconciliation import reconcile_taskiq_runs_once
+from virtual_company.task_queue.tasks import execute_workflow
+from virtual_company.task_queue.workflow_types import WorkflowType
+from virtual_company.workflows.engagement import graph as engagement_graph
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -137,6 +159,460 @@ def migrated_database_url() -> str:
         safe_stderr = result.stderr.replace(database_url, "<ENGAGEMENT_TEST_DATABASE_URL>")
         pytest.fail(f"Fresh-database Alembic upgrade failed:\n{safe_stderr}")
     return database_url
+
+
+@pytest.mark.asyncio
+async def test_engagement_execution_preparation_commits_run_target_and_execution_together(
+    migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    try:
+        async with (
+            AsyncSession(engine, expire_on_commit=False) as session,
+            AsyncSession(engine) as observer,
+        ):
+            (exploration_id, observation_id), _ = await create_observations(session)
+            service = EngagementService(session)
+            campaign = await service.create(
+                EngagementCreate(name="Execution preparation", exploration_id=exploration_id)
+            )
+            campaign_id = campaign.id
+            data = EngagementRunCreate(
+                engagement_id=campaign_id,
+                targets=[{"exploration_company_id": observation_id}],
+            )
+            create_queued = WorkflowExecutionRepository.create_queued
+            rolled_back_run_id: UUID | None = None
+
+            async def fail_registration(
+                repository: WorkflowExecutionRepository, workflow_type: str, run_id: UUID
+            ) -> WorkflowExecution:
+                nonlocal rolled_back_run_id
+                await create_queued(repository, workflow_type, run_id)
+                rolled_back_run_id = run_id
+                async with observer.begin():
+                    assert await observer.get(EngagementRun, run_id) is None
+                raise RuntimeError("Injected registration failure")
+
+            with monkeypatch.context() as patches:
+                patches.setattr(WorkflowExecutionRepository, "create_queued", fail_registration)
+                with pytest.raises(RuntimeError, match="Injected registration failure"):
+                    await service.prepare_queued_run(data)
+
+            assert rolled_back_run_id is not None
+            prepared = await service.prepare_queued_run(data)
+            run_id, target_id = prepared.run.id, prepared.targets[0].id
+            async with observer.begin():
+                assert await observer.get(EngagementRun, rolled_back_run_id) is None
+                assert await observer.scalar(
+                    select(EngagementTarget.id).where(
+                        EngagementTarget.engagement_run_id == rolled_back_run_id
+                    )
+                ) is None
+                assert await observer.scalar(
+                    select(WorkflowExecution.id).where(
+                        WorkflowExecution.run_id == rolled_back_run_id
+                    )
+                ) is None
+                run = await observer.get(EngagementRun, run_id)
+                target = await observer.get(EngagementTarget, target_id)
+                execution = await observer.scalar(
+                    select(WorkflowExecution).where(WorkflowExecution.run_id == run_id)
+                )
+                assert run is not None and run.status == "QUEUED"
+                assert target is not None and target.engagement_run_id == run_id
+                assert execution is not None and execution.workflow_type == "engagement_strategy"
+                assert execution.status == "QUEUED" and execution.queued_at is not None
+                assert execution.started_at is None and execution.completed_at is None
+                execution_id = execution.id
+
+            with pytest.raises(IntegrityError):
+                async with session.begin():
+                    await create_queued(
+                        WorkflowExecutionRepository(session), "engagement_strategy", run_id
+                    )
+            with pytest.raises(EngagementConflictError, match="execution is active"):
+                await service.delete_run(campaign_id, run_id)
+            assert await service.fail_queued_execution(run_id)
+            assert not await service.fail_queued_execution(run_id)
+            async with observer.begin():
+                run = await observer.get(EngagementRun, run_id)
+                execution = await observer.get(WorkflowExecution, execution_id)
+                target = await observer.get(EngagementTarget, target_id)
+                assert run is not None and execution is not None
+                assert target is not None
+                assert run.status == execution.status == target.status == "FAILED"
+                assert run.started_at is execution.started_at is target.started_at is None
+                assert run.completed_at == execution.completed_at == target.completed_at
+                assert target.completed_at is not None
+                assert run.error_message == "Execution could not be scheduled"
+            assert await service.delete_run(campaign_id, run_id)
+            async with observer.begin():
+                assert await observer.get(WorkflowExecution, execution_id) is not None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "outcome", ["strategy", "zero", "provider", "timeout", "invalid", "rollback", "stale", "cancel"]
+)
+async def test_engagement_api_to_taskiq_strategy_graph_postgres(
+    migrated_database_url: str, monkeypatch: pytest.MonkeyPatch, outcome: str
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    entered, release = asyncio.Event(), asyncio.Event()
+    deliveries: list[tuple[str, str]] = []
+    worker: asyncio.Task | None = None
+    calls = 0
+
+    class Provider:
+        def __init__(self, session: AsyncSession) -> None:
+            self.session = session
+
+        async def generate_structured(
+            self, *, system_prompt: str, user_prompt: str, response_model: type
+        ) -> object:
+            nonlocal calls
+            calls += 1
+            assert not self.session.in_transaction()
+            assert "The expansion may need integration support." in user_prompt
+            entered.set()
+            await release.wait()
+            if outcome == "provider":
+                raise RuntimeError("private provider detail")
+            if outcome == "timeout":
+                raise TimeoutError("private provider timeout")
+            if outcome == "invalid":
+                return {"strategies": [{"name": "incomplete"}]}
+            return response_model(strategies=[] if outcome == "zero" else [{
+                "name": "Integration opportunity",
+                "value_proposition": "Connect the expanded platform more easily.",
+                "outreach_angle": "Discuss integration following the expansion.",
+                "hypothesis_refs": ["H1"],
+            }])
+
+    def create_generator(session: AsyncSession) -> EngagementStrategyGenerationService:
+        return EngagementStrategyGenerationService(session, Provider(session))
+
+    monkeypatch.setattr(
+        engagement_graph, "create_configured_engagement_strategy_generation_service",
+        create_generator,
+    )
+    if outcome == "rollback":
+        create_proposed = EngagementStrategyRepository.create_proposed
+
+        async def fail_after_flush(
+            repository: EngagementStrategyRepository, target_id: UUID, items: list[StrategyInput]
+        ) -> list[EngagementStrategy]:
+            await create_proposed(repository, target_id, items)
+            raise RuntimeError("private persistence detail")
+
+        monkeypatch.setattr(EngagementStrategyRepository, "create_proposed", fail_after_flush)
+
+    async def dependency():
+        async with sessions() as session:
+            yield EngagementService(session)
+
+    async def publish(kind: str, run_id: str) -> None:
+        assert kind == "engagement_strategy"
+        async with sessions() as session:
+            run = await session.get(EngagementRun, UUID(run_id))
+            execution = await session.scalar(select(WorkflowExecution).where(
+                WorkflowExecution.run_id == UUID(run_id), WorkflowExecution.workflow_type == kind
+            ))
+            selected = await session.scalar(
+                select(EngagementTargetHypothesis.exploration_hypothesis_id)
+                .join(EngagementTarget)
+                .where(EngagementTarget.engagement_run_id == UUID(run_id))
+            )
+            assert run is not None and execution is not None
+            assert run.status == execution.status == "QUEUED"
+            assert selected == hypothesis_id
+        deliveries.append((kind, run_id))
+
+    monkeypatch.setitem(app.dependency_overrides, get_engagement_service, dependency)
+    monkeypatch.setattr(execute_workflow, "kiq", publish)
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            async with session.begin():
+                hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id,
+                    statement="The expansion may need integration support.",
+                )
+                session.add(hypothesis)
+                await session.flush()
+                hypothesis_id = hypothesis.id
+            campaign = await EngagementService(session).create(
+                EngagementCreate(name="Engagement worker", exploration_id=exploration_id)
+            )
+            campaign_id = campaign.id
+
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            path = f"/api/v1/engagements/{campaign_id}/runs"
+            response = await client.post(path, json={
+                "max_strategies": 5,
+                "targets": [{
+                    "exploration_company_id": str(observation_id),
+                    "hypothesis_ids": [str(hypothesis_id)],
+                }],
+            })
+            assert response.status_code == 201
+            payload = response.json()
+            run_id, target_id = UUID(payload["id"]), UUID(payload["targets"][0]["id"])
+            assert deliveries == [("engagement_strategy", str(run_id))]
+            assert payload["status"] == "QUEUED" and payload["started_at"] is None
+            context = SimpleNamespace(
+                state=SimpleNamespace(database_session_factory=sessions),
+                message=SimpleNamespace(task_id="strategy-delivery"),
+            )
+            async with asyncio.timeout(10):
+                worker = asyncio.create_task(
+                    execute_workflow.original_func(*deliveries[0], context)
+                )
+                await entered.wait()
+                await execute_workflow.original_func(*deliveries[0], context)
+                assert calls == 1
+                assert (await client.delete(f"{path}/{run_id}")).status_code == 409
+                async with sessions() as session:
+                    target = await session.get(EngagementTarget, target_id)
+                    assert target is not None and target.status == "RUNNING"
+                    assert target.completed_at is None
+                if outcome == "stale":
+                    result = await reconcile_taskiq_runs_once(
+                        sessions, now=datetime.now(UTC) + timedelta(days=1)
+                    )
+                    assert result.running_failed == 1
+                if outcome == "cancel":
+                    worker.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await worker
+                else:
+                    release.set()
+                    if outcome in {"strategy", "zero"}:
+                        await worker
+                    else:
+                        with pytest.raises(RuntimeError, match="Engagement Strategy workflow failed"):
+                            await worker
+                await execute_workflow.original_func(*deliveries[0], context)
+                assert calls == 1
+
+            expected = {
+                "strategy": "COMPLETED", "zero": "COMPLETED", "cancel": "CANCELLED"
+            }.get(outcome, "FAILED")
+            details = await client.get(f"{path}/{run_id}")
+            assert details.status_code == 200
+            assert details.json()["status"] == expected
+            assert "private" not in details.text
+            async with sessions() as session:
+                run = await session.get(EngagementRun, run_id)
+                target = await session.get(EngagementTarget, target_id)
+                execution = await session.scalar(select(WorkflowExecution).where(
+                    WorkflowExecution.run_id == run_id
+                ))
+                assert run is not None and target is not None and execution is not None
+                assert run.status == target.status == execution.status == expected
+                assert run.started_at == target.started_at == execution.started_at is not None
+                assert run.completed_at == target.completed_at == execution.completed_at
+                assert run.completed_at is not None and run.completed_at >= run.started_at
+                if expected == "FAILED":
+                    assert run.error_message and target.error_message == run.error_message
+                strategies = await EngagementStrategyRepository(session).list_by_target(target_id)
+                if outcome == "strategy":
+                    (strategy,) = strategies
+                    assert strategy.status == "PROPOSED"
+                    assert await EngagementStrategyRepository(session).hypothesis_ids_for_strategy(
+                        strategy.id
+                    ) == {hypothesis_id}
+                else:
+                    assert strategies == []
+                execution_id = execution.id
+            if outcome == "zero":
+                assert (await client.delete(f"{path}/{run_id}")).status_code == 204
+                async with sessions() as session:
+                    assert await session.get(WorkflowExecution, execution_id) is not None
+            if outcome == "stale":
+                async with sessions() as session:
+                    with pytest.raises(ExecutionOwnershipLostError):
+                        await EngagementService(session).save_proposed_strategies(
+                            target_id, [], execution_id=execution_id
+                        )
+    finally:
+        if worker is not None and not worker.done():
+            worker.cancel()
+            await asyncio.gather(worker, return_exceptions=True)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_engagement_strategy_write_holds_ownership_through_commit_postgres(
+    migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    workflow = WorkflowType.ENGAGEMENT_STRATEGY
+    flushed, release = asyncio.Event(), asyncio.Event()
+    reconcile_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
+    create_proposed = EngagementStrategyRepository.create_proposed
+
+    async def pause_after_flush(
+        repository: EngagementStrategyRepository, target_id: UUID, items: list[StrategyInput]
+    ) -> list[EngagementStrategy]:
+        created = await create_proposed(repository, target_id, items)
+        flushed.set()
+        await release.wait()
+        return created
+
+    monkeypatch.setattr(EngagementStrategyRepository, "create_proposed", pause_after_flush)
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            service = EngagementService(session)
+            campaign = await service.create(
+                EngagementCreate(name="Execution lock test", exploration_id=exploration_id)
+            )
+            campaign_id = campaign.id
+            prepared = await service.prepare_queued_run(EngagementRunCreate(
+                engagement_id=campaign_id,
+                targets=[{"exploration_company_id": observation_id}],
+            ))
+            run_id, target_id = prepared.run.id, prepared.targets[0].id
+        claim = await claim_workflow_run(sessions, workflow, run_id)
+        assert claim.execution_id is not None
+
+        async def save() -> list[EngagementStrategy]:
+            async with sessions() as session:
+                return await EngagementService(session).save_proposed_strategies(
+                    target_id, [StrategyInput(
+                        name="Attempt", value_proposition="Benefit", outreach_angle="Angle"
+                    )], execution_id=claim.execution_id
+                )
+
+        async def reconcile() -> tuple[int, int]:
+            async with sessions() as session, session.begin():
+                reconcile_pid.set_result(await session.scalar(select(func.pg_backend_pid())))
+                future = datetime.now(UTC) + timedelta(days=1)
+                return await WorkflowExecutionRepository(session).fail_stale(
+                    queued_before=future, running_before=future
+                )
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            pending_save = tasks.create_task(save())
+            await flushed.wait()
+            pending_stale = tasks.create_task(reconcile())
+            pid = await reconcile_pid
+            async with sessions() as observer:
+                while not await observer.scalar(select(func.pg_blocking_pids(pid))):
+                    await asyncio.sleep(0.01)
+            async with sessions() as session:
+                with pytest.raises(EngagementConflictError, match="execution is active"):
+                    await EngagementService(session).delete_run(campaign_id, run_id)
+            release.set()
+        (strategy,) = pending_save.result()
+        assert pending_stale.result() == (0, 1)
+        async with sessions() as session:
+            assert await session.get(EngagementStrategy, strategy.id) is not None
+            run = await session.get(EngagementRun, run_id)
+            assert run is not None and run.status == "FAILED"
+        async with sessions() as session:
+            with pytest.raises(EngagementConflictError, match="Strategies exist"):
+                await EngagementService(session).delete_run(campaign_id, run_id)
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("outcome", "expected_run_status"),
+    [
+        ("COMPLETED", "COMPLETED"),
+        ("PARTIAL", "PARTIALLY_COMPLETED"),
+        ("FAILED", "FAILED"),
+        ("CANCELLED", "CANCELLED"),
+        ("stale", "FAILED"),
+    ],
+)
+async def test_engagement_shared_lifecycle_fences_claims_and_terminal_updates(
+    migrated_database_url: str, outcome: str, expected_run_status: str
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    workflow = WorkflowType.ENGAGEMENT_STRATEGY
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            service = EngagementService(session)
+            campaign = await service.create(
+                EngagementCreate(name="Shared lifecycle", exploration_id=exploration_id)
+            )
+            data = EngagementRunCreate(
+                engagement_id=campaign.id,
+                targets=[{"exploration_company_id": observation_id}],
+            )
+            # Public creation leaves a deletable Run until a real adapter is available.
+            saved = await service.create_run(data)
+            missing = await claim_workflow_run(sessions, workflow, saved.run.id)
+            assert missing.outcome is WorkflowExecutionClaimOutcome.NOT_FOUND
+            assert await service.delete_run(campaign.id, saved.run.id)
+            run_id = (await service.prepare_queued_run(data)).run.id
+
+        claims = await asyncio.gather(
+            claim_workflow_run(sessions, workflow, run_id),
+            claim_workflow_run(sessions, workflow, run_id),
+        )
+        assert {claim.outcome for claim in claims} == {
+            WorkflowExecutionClaimOutcome.CLAIMED,
+            WorkflowExecutionClaimOutcome.NOT_CLAIMABLE,
+        }
+        execution_id = next(claim.execution_id for claim in claims if claim.execution_id)
+        assert await heartbeat_workflow_run(sessions, workflow, run_id, execution_id)
+        assert not await transition_workflow_run(
+            sessions, workflow, uuid4(), execution_id, "COMPLETED"
+        )
+        with pytest.raises(ValueError, match="terminal status"):
+            await transition_workflow_run(sessions, workflow, run_id, execution_id, "QUEUED")
+        async with sessions() as session:
+            assert not await EngagementService(session).fail_queued_execution(run_id)
+            run = await session.get(EngagementRun, run_id)
+            execution = await session.get(WorkflowExecution, execution_id)
+            assert run is not None and execution is not None
+            assert run.status == execution.status == "RUNNING"
+            started_at = run.started_at
+            assert started_at == execution.started_at is not None
+            assert execution.heartbeat_at is not None and execution.heartbeat_at >= started_at
+            assert run.completed_at is execution.completed_at is None
+
+        if outcome == "stale":
+            result = await reconcile_taskiq_runs_once(
+                sessions, now=datetime.now(UTC) + timedelta(days=1)
+            )
+            assert result.running_failed == 1
+        else:
+            assert await transition_workflow_run(
+                sessions, workflow, run_id, execution_id, outcome, error="private provider input"
+            )
+        assert not await transition_workflow_run(
+            sessions, workflow, run_id, execution_id, "COMPLETED"
+        )
+        assert not await heartbeat_workflow_run(sessions, workflow, run_id, execution_id)
+        claim = await claim_workflow_run(sessions, workflow, run_id)
+        assert claim.outcome is WorkflowExecutionClaimOutcome.NOT_CLAIMABLE
+        async with sessions() as session:
+            run = await session.get(EngagementRun, run_id)
+            execution = await session.get(WorkflowExecution, execution_id)
+            assert run is not None and execution is not None
+            assert run.status == expected_run_status
+            assert execution.status == ("FAILED" if outcome == "stale" else outcome)
+            assert run.started_at == execution.started_at == started_at
+            assert run.completed_at == execution.completed_at is not None
+            assert run.error_message == {
+                "FAILED": "Engagement Strategy execution failed",
+                "stale": "Engagement Strategy execution became stale",
+            }.get(outcome)
+    finally:
+        await engine.dispose()
 
 
 @pytest.mark.asyncio

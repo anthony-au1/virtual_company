@@ -34,6 +34,11 @@ from virtual_company.repositories.engagement_run import EngagementRunRepository
 from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
+from virtual_company.repositories.workflow_execution import (
+    ExecutionOwnershipLostError,
+    WorkflowExecutionRepository,
+)
+from virtual_company.task_queue.workflow_types import WorkflowType
 
 
 @dataclass(frozen=True)
@@ -103,6 +108,23 @@ class EngagementService:
         return True
 
     async def create_run(self, data: EngagementRunCreate) -> StartedEngagementRun:
+        """Save a Run for direct application use without registering dispatch."""
+        return await self._create_run(data, register_execution=False)
+
+    async def prepare_queued_run(self, data: EngagementRunCreate) -> StartedEngagementRun:
+        """Commit the Run and its execution together before a caller publishes."""
+        return await self._create_run(data, register_execution=True)
+
+    async def fail_queued_execution(self, run_id: UUID) -> bool:
+        """Record a definitive publish rejection through the shared lifecycle."""
+        async with self._session.begin():
+            return await WorkflowExecutionRepository(self._session).fail_queued(
+                WorkflowType.ENGAGEMENT_STRATEGY.value, run_id
+            )
+
+    async def _create_run(
+        self, data: EngagementRunCreate, *, register_execution: bool
+    ) -> StartedEngagementRun:
         target_data = data.targets[0]
         max_strategies = (
             data.max_strategies
@@ -137,6 +159,10 @@ class EngagementService:
             run = await self._runs.create(engagement.id, max_strategies=max_strategies)
             target = await self._runs.create_target(run, target_data.exploration_company_id)
             await self._runs.create_target_hypotheses(target.id, target_data.hypothesis_ids)
+            if register_execution:
+                await WorkflowExecutionRepository(self._session).create_queued(
+                    WorkflowType.ENGAGEMENT_STRATEGY.value, run.id
+                )
             result = StartedEngagementRun(run=run, targets=[target])
         get_observability().event(
             "engagement_run_created",
@@ -261,9 +287,19 @@ class EngagementService:
         return True
 
     async def save_proposed_strategies(
-        self, target_id: UUID, strategies: list[StrategyInput]
+        self, target_id: UUID, strategies: list[StrategyInput], *,
+        execution_id: UUID | None = None,
     ) -> list[EngagementStrategy]:
         async with self._session.begin():
+            if execution_id is not None:
+                target = await self._runs.get_target(target_id)
+                if target is None:
+                    raise ExecutionOwnershipLostError("Engagement Target no longer exists")
+                await WorkflowExecutionRepository(self._session).lock_running_ownership(
+                    workflow_type=WorkflowType.ENGAGEMENT_STRATEGY.value,
+                    run_id=target.engagement_run_id,
+                    execution_id=execution_id,
+                )
             run = await self._runs.get_run_for_locked_target(target_id)
             if run is None:
                 raise EngagementNotFoundError("Engagement target not found")

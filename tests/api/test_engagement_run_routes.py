@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from redis.exceptions import ResponseError
+from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import get_engagement_service
 from virtual_company.db.models import EngagementRun
@@ -18,6 +21,7 @@ from virtual_company.domain.engagement.contracts import (
 )
 from virtual_company.domain.engagement.dtos import EngagementRunCreate
 from virtual_company.main import app
+from virtual_company.task_queue.tasks import execute_workflow
 
 
 class EngagementRunServiceStub:
@@ -30,8 +34,9 @@ class EngagementRunServiceStub:
         self.create_data: EngagementRunCreate | None = None
         self.create_error: Exception | None = None
         self.delete_error: Exception | None = None
+        self.failed_publications: list[UUID] = []
 
-    async def create_run(self, data: EngagementRunCreate) -> object:
+    async def prepare_queued_run(self, data: EngagementRunCreate) -> object:
         self.create_data = data
         if self.create_error:
             raise self.create_error
@@ -42,6 +47,10 @@ class EngagementRunServiceStub:
             exploration_company_id=data.targets[0].exploration_company_id,
         )
         return SimpleNamespace(run=run, targets=[target])
+
+    async def fail_queued_execution(self, run_id: UUID) -> bool:
+        self.failed_publications.append(run_id)
+        return True
 
     async def get_run(
         self, engagement_id: UUID, run_id: UUID
@@ -73,9 +82,10 @@ class EngagementRunServiceStub:
 
 
 @pytest.fixture(autouse=True)
-def clear_dependency_overrides() -> None:
+def clear_dependency_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
     """Avoid leaking FastAPI dependency overrides between tests."""
     app.dependency_overrides.clear()
+    monkeypatch.setattr(execute_workflow, "kiq", AsyncMock())
     yield
     app.dependency_overrides.clear()
 
@@ -97,7 +107,7 @@ def engagement_run(
     )
 
 
-def test_create_run_preserves_omitted_limit_and_does_not_enqueue_execution() -> None:
+def test_create_run_preserves_omitted_limit_and_dispatches_execution() -> None:
     engagement_id = uuid4()
     service = EngagementRunServiceStub(engagement_id)
     app.dependency_overrides[get_engagement_service] = lambda: service
@@ -124,6 +134,27 @@ def test_create_run_preserves_omitted_limit_and_does_not_enqueue_execution() -> 
     assert service.create_data.engagement_id == engagement_id
     assert service.create_data.max_strategies == 5
     assert "max_strategies" not in service.create_data.model_fields_set
+    execute_workflow.kiq.assert_awaited_once_with("engagement_strategy", response.json()["id"])
+
+
+@pytest.mark.parametrize("definitive", [True, False])
+def test_create_run_handles_failed_publication(definitive: bool) -> None:
+    service = EngagementRunServiceStub(uuid4())
+    app.dependency_overrides[get_engagement_service] = lambda: service
+    error = SendTaskError()
+    error.__cause__ = ResponseError("broker detail") if definitive else TimeoutError("broker detail")
+    execute_workflow.kiq.side_effect = error
+
+    response = TestClient(app).post(
+        f"/api/v1/engagements/{service.campaign_id}/runs",
+        json={"targets": [{"exploration_company_id": str(uuid4())}]},
+    )
+
+    assert response.status_code == 503
+    assert response.json()["detail"] == (
+        "Execution could not be scheduled" if definitive else "Execution publish outcome is unknown"
+    )
+    assert service.failed_publications == (list(service.runs) if definitive else [])
 
 
 @pytest.mark.parametrize("max_strategies", [1, 3, 10])

@@ -2,9 +2,9 @@
 
 **Last verified:** 2026-12-12 (repository inspection; no live deployment or
 production database was queried). **MVP phase:** Core Research and Exploration
-workflows are implemented in the repository. Engagement Phases 1–4B are
+workflows are implemented in the repository. Engagement Phases 1–5 are
 implemented for persistence, services, Campaign/Run APIs, Strategy generation,
-and Strategy management; asynchronous execution remains unimplemented.
+Strategy management, and asynchronous Strategy execution.
 This is a code status statement, not evidence of customer adoption,
 product-market validation, or commercial readiness.
 
@@ -23,9 +23,9 @@ product-market validation, or commercial readiness.
   Phase 3 implements Campaign and Run APIs; Phase 4A implements callable
   Strategy generation; Phase 4B implements Strategy list/detail, individual
   approval/discard, and explicit deletion guarded by Contact Discovery history.
-  Asynchronous execution, Contact Discovery workers, Outreach Generation, and
-  frontend remain unimplemented. The shared type/constraint recognizes
-  `engagement`, but no adapter or worker is registered.
+  Phase 5 registers `engagement_strategy` atomically, dispatches it through
+  TaskIQ, and runs the Strategy graph with shared lifecycle and ownership checks. Contact Discovery
+  workers, Outreach Generation, and the Engagement frontend remain planned.
 - Source migration inventory contains `alembic/versions/0001_initial_schema.py`.
   This does not establish the revision installed in any deployment.
 
@@ -49,7 +49,7 @@ optional.
   artifacts. They are not canonical current specifications.
 - Engagement business behavior is approved in
   `docs/workflows/engagement-specification.md`; its database contract is in
-  `docs/database-schema.md`. Phases 1 and 2 are complete; Phase 3 is next.
+  `docs/database-schema.md`.
 - Improvements such as durable workflow resume and richer OpenTelemetry export
   are not recorded as approved or scheduled features here.
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
@@ -10,6 +11,7 @@ import pytest
 
 from virtual_company.observability.runtime import Observability
 from virtual_company.task_queue.dispatcher import (
+    DEFAULT_ADAPTERS,
     InvalidWorkflowDispatchError,
     WorkflowType,
     dispatch_workflow,
@@ -62,6 +64,27 @@ async def test_business_adapter_failure_propagates() -> None:
             str(uuid4()),
             adapters={WorkflowType.RESEARCH: adapter},
         )
+
+
+@pytest.mark.asyncio
+async def test_taskiq_engagement_delivery_routes_to_registered_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = uuid4()
+    sessions = AsyncMock()
+    adapter = DEFAULT_ADAPTERS[WorkflowType.ENGAGEMENT_STRATEGY]
+    execute = AsyncMock()
+    monkeypatch.setattr(adapter, "execute", execute)
+    context = SimpleNamespace(
+        state=SimpleNamespace(database_session_factory=sessions),
+        message=SimpleNamespace(task_id="engagement-delivery"),
+    )
+    await execute_workflow.original_func(
+        WorkflowType.ENGAGEMENT_STRATEGY.value, str(run_id), context
+    )
+    execute.assert_awaited_once_with(
+        run_id, session_factory=sessions, task_id="engagement-delivery"
+    )
 
 
 @pytest.mark.asyncio

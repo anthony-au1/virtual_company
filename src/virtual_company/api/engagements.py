@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import ValidationError
+from redis.exceptions import ResponseError
+from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import get_engagement_service
 from virtual_company.api.models import (
@@ -33,7 +36,10 @@ from virtual_company.domain.engagement.dtos import (
     EngagementUpdate,
 )
 from virtual_company.services import EngagementService
+from virtual_company.task_queue.tasks import execute_workflow
+from virtual_company.task_queue.workflow_types import WorkflowType
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/engagements", tags=["engagements"])
 EngagementServiceDependency = Annotated[
     EngagementService, Depends(get_engagement_service)
@@ -192,7 +198,8 @@ async def delete_engagement(
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Campaign or selected Exploration data not found"
-        }
+        },
+        status.HTTP_503_SERVICE_UNAVAILABLE: {"description": "Task publication failed"},
     },
 )
 async def create_engagement_run(
@@ -200,7 +207,7 @@ async def create_engagement_run(
     payload: EngagementRunCreateRequest,
     service: EngagementServiceDependency,
 ) -> EngagementRunCreatedResponse:
-    """Create a Run and its target without starting strategy generation."""
+    """Create an Engagement Run and queue its Strategy generation."""
     try:
         run_data = EngagementRunCreate(
             engagement_id=engagement_id,
@@ -211,7 +218,7 @@ async def create_engagement_run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
     try:
-        started = await service.create_run(run_data)
+        started = await service.prepare_queued_run(run_data)
     except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
@@ -221,10 +228,40 @@ async def create_engagement_run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
     run_response = EngagementRunResponse.model_validate(started.run)
-    return EngagementRunCreatedResponse(
+    response = EngagementRunCreatedResponse(
         **run_response.model_dump(),
         targets=[EngagementRunTargetResponse.model_validate(item) for item in started.targets],
     )
+    await _publish_strategy_execution(response.id, service)
+    return response
+
+
+async def _publish_strategy_execution(run_id: UUID, service: EngagementService) -> None:
+    try:
+        await execute_workflow.kiq(WorkflowType.ENGAGEMENT_STRATEGY.value, str(run_id))
+    except Exception as error:
+        definitive = isinstance(error, SendTaskError) and isinstance(
+            error.__cause__, ResponseError
+        )
+        if definitive:
+            try:
+                await service.fail_queued_execution(run_id)
+            except Exception as transition_error:  # noqa: BLE001 - preserve publish failure
+                logger.error(
+                    "engagement_enqueue_compensation_failed",
+                    extra={"context": {
+                        "run_id": str(run_id),
+                        "error_type": type(transition_error).__name__,
+                    }},
+                )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "Execution could not be scheduled"
+                if definitive
+                else "Execution publish outcome is unknown"
+            ),
+        ) from error
 
 
 @router.get(

@@ -11,7 +11,16 @@ from uuid import UUID, uuid4
 from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from virtual_company.db.models import ExplorationRun, ResearchRun, WorkflowExecution
+from virtual_company.db.models import (
+    EngagementRun,
+    EngagementTarget,
+    ExplorationRun,
+    ResearchRun,
+    WorkflowExecution,
+)
+from virtual_company.domain.engagement.contracts import EngagementRunStatus
+
+_ENGAGEMENT_STRATEGY = "engagement_strategy"
 
 
 class WorkflowExecutionStatus(StrEnum):
@@ -42,9 +51,12 @@ class ExecutionOwnershipLostError(RuntimeError):
 class WorkflowExecutionRepository:
     """Own execution persistence and transactionally coordinate business status."""
 
-    _workflow_tables: ClassVar[dict[str, type[ResearchRun | ExplorationRun]]] = {
+    _workflow_tables: ClassVar[
+        dict[str, type[ResearchRun | ExplorationRun | EngagementRun]]
+    ] = {
         "research": ResearchRun,
         "exploration": ExplorationRun,
+        _ENGAGEMENT_STRATEGY: EngagementRun,
     }
 
     def __init__(self, session: AsyncSession) -> None:
@@ -136,6 +148,10 @@ class WorkflowExecutionRepository:
             )
             return WorkflowExecutionClaimResult(
                 WorkflowExecutionClaimOutcome.NOT_CLAIMABLE
+            )
+        if workflow_type == _ENGAGEMENT_STRATEGY:
+            await self._update_engagement_targets(
+                run_id, ("QUEUED",), status="RUNNING", started_at=func.now()
             )
         return WorkflowExecutionClaimResult(
             WorkflowExecutionClaimOutcome.CLAIMED, execution.id
@@ -233,6 +249,11 @@ class WorkflowExecutionRepository:
             and status is WorkflowExecutionStatus.FAILED
         ):
             business_values["error"] = error
+        if execution.workflow_type == _ENGAGEMENT_STRATEGY:
+            if status is WorkflowExecutionStatus.PARTIAL:
+                business_values["status"] = EngagementRunStatus.PARTIALLY_COMPLETED.value
+            elif status is WorkflowExecutionStatus.FAILED:
+                business_values["error_message"] = "Engagement Strategy execution failed"
         business = await self._session.scalar(
             update(model)
             .where(model.id == execution.run_id, model.status == "RUNNING")
@@ -241,6 +262,13 @@ class WorkflowExecutionRepository:
         )
         if business is None:
             raise ValueError("Business run is missing or no longer RUNNING")
+        if (
+            execution.workflow_type == _ENGAGEMENT_STRATEGY
+            and status is not WorkflowExecutionStatus.PARTIAL
+        ):
+            await self._update_engagement_targets(
+                execution.run_id, ("RUNNING",), **business_values
+            )
         return True
 
     async def fail_queued(self, workflow_type: str, run_id: UUID) -> bool:
@@ -262,14 +290,23 @@ class WorkflowExecutionRepository:
         )
         if execution_id is None:
             return False
+        business_values: dict[str, object] = {
+            "status": "FAILED",
+            "completed_at": func.now(),
+            "updated_at": func.now(),
+        }
+        if workflow_type == _ENGAGEMENT_STRATEGY:
+            business_values["error_message"] = "Execution could not be scheduled"
         run_id_updated = await self._session.scalar(
             update(model)
             .where(model.id == run_id, model.status == "QUEUED")
-            .values(status="FAILED", completed_at=func.now(), updated_at=func.now())
+            .values(**business_values)
             .returning(model.id)
         )
         if run_id_updated is None:
             raise RuntimeError("Queued business run changed before publish failure")
+        if workflow_type == _ENGAGEMENT_STRATEGY:
+            await self._update_engagement_targets(run_id, ("QUEUED",), **business_values)
         return True
 
     async def fail_stale(
@@ -305,18 +342,41 @@ class WorkflowExecutionRepository:
         running = running_rows.all()
         for workflow_type, run_id in (*queued, *running):
             model = self._run_model(workflow_type)
-            await self._session.execute(
+            terminal_statuses = ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED")
+            business_values: dict[str, object] = {
+                "status": "FAILED",
+                "completed_at": func.now(),
+                "updated_at": func.now(),
+            }
+            if workflow_type == _ENGAGEMENT_STRATEGY:
+                terminal_statuses = (
+                    *terminal_statuses,
+                    EngagementRunStatus.PARTIALLY_COMPLETED.value,
+                )
+                business_values["error_message"] = "Engagement Strategy execution became stale"
+            updated = await self._session.execute(
                 update(model)
                 .where(
                     model.id == run_id,
-                    model.status.not_in(
-                        ("COMPLETED", "PARTIAL", "FAILED", "CANCELLED")
-                    ),
+                    model.status.not_in(terminal_statuses),
                 )
-                .values(
-                    status="FAILED",
-                    completed_at=func.now(),
-                    updated_at=func.now(),
-                )
+                .values(**business_values)
             )
+            if workflow_type == _ENGAGEMENT_STRATEGY and updated.rowcount:
+                await self._update_engagement_targets(
+                    run_id, ("QUEUED", "RUNNING"), **business_values
+                )
         return len(queued), len(running)
+
+    async def _update_engagement_targets(
+        self, run_id: UUID, current: tuple[str, ...], **values: object
+    ) -> None:
+        values.setdefault("updated_at", func.now())
+        await self._session.execute(
+            update(EngagementTarget)
+            .where(
+                EngagementTarget.engagement_run_id == run_id,
+                EngagementTarget.status.in_(current),
+            )
+            .values(**values)
+        )

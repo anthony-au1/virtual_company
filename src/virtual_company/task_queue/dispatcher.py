@@ -11,6 +11,9 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from virtual_company.observability import get_observability
 from virtual_company.task_queue.adapters.base import WorkflowAdapter
+from virtual_company.task_queue.adapters.engagement import (
+    EngagementStrategyWorkflowAdapter,
+)
 from virtual_company.task_queue.adapters.exploration import (
     ExplorationWorkflowAdapter,
 )
@@ -27,6 +30,7 @@ class InvalidWorkflowDispatchError(ValueError):
 DEFAULT_ADAPTERS: dict[WorkflowType, WorkflowAdapter] = {
     WorkflowType.RESEARCH: ResearchWorkflowAdapter(),
     WorkflowType.EXPLORATION: ExplorationWorkflowAdapter(),
+    WorkflowType.ENGAGEMENT_STRATEGY: EngagementStrategyWorkflowAdapter(),
 }
 
 
