@@ -596,18 +596,18 @@ constraint allows at most one execution record per business run in this MVP. The
 conventional foreign key because it can refer to different business tables. Creation validates the
 referenced business run through the repository.
 
-| Column          | PostgreSQL type | Nullable | Description                                                                                    |
-|-----------------|-----------------|---------:|------------------------------------------------------------------------------------------------|
-| `id`            | UUID            |       NO | Execution ownership token                                                                      |
-| `workflow_type` | VARCHAR(50)     |       NO | `research`, `exploration`, `engagement_strategy`, or `engagement_contact_discovery` (reserved) |
-| `run_id`        | UUID            |       NO | Corresponding business run ID                                                                  |
-| `status`        | VARCHAR(30)     |       NO | QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED                                         |
-| `queued_at`     | TIMESTAMPTZ     |      YES | Queue time used for stale queued reconciliation                                                |
-| `started_at`    | TIMESTAMPTZ     |      YES | Worker claim time                                                                              |
-| `heartbeat_at`  | TIMESTAMPTZ     |      YES | Last worker liveness update                                                                    |
-| `completed_at`  | TIMESTAMPTZ     |      YES | Terminal transition time                                                                       |
-| `created_at`    | TIMESTAMPTZ     |       NO | Execution row creation time                                                                    |
-| `updated_at`    | TIMESTAMPTZ     |       NO | Last execution row update time                                                                 |
+| Column          | PostgreSQL type | Nullable | Description                                                                         |
+|-----------------|-----------------|---------:|-------------------------------------------------------------------------------------|
+| `id`            | UUID            |       NO | Execution ownership token                                                           |
+| `workflow_type` | VARCHAR(50)     |       NO | `research`, `exploration`, `engagement_strategy`, or `engagement_contact_discovery` |
+| `run_id`        | UUID            |       NO | Corresponding business run ID                                                       |
+| `status`        | VARCHAR(30)     |       NO | QUEUED, RUNNING, COMPLETED, PARTIAL, FAILED, CANCELLED                              |
+| `queued_at`     | TIMESTAMPTZ     |      YES | Queue time used for stale queued reconciliation                                     |
+| `started_at`    | TIMESTAMPTZ     |      YES | Worker claim time                                                                   |
+| `heartbeat_at`  | TIMESTAMPTZ     |      YES | Last worker liveness update                                                         |
+| `completed_at`  | TIMESTAMPTZ     |      YES | Terminal transition time                                                            |
+| `created_at`    | TIMESTAMPTZ     |       NO | Execution row creation time                                                         |
+| `updated_at`    | TIMESTAMPTZ     |       NO | Last execution row update time                                                      |
 
 Indexes are the unique `(workflow_type, run_id)` constraint plus `(status, queued_at)` and `(status, heartbeat_at)` for
 stale scans. Claim changes QUEUED to RUNNING atomically and uses the execution UUID for heartbeat and terminal fencing.
@@ -618,11 +618,10 @@ FAILED only when that run is nonterminal. Business runs without an execution rec
 
 The `workflow_type` ORM and initial-schema constraint accept `research`,
 `exploration`, `engagement_strategy`, and `engagement_contact_discovery`.
-Research, Exploration, and Engagement Strategy have registered adapters.
-Strategy execution uses `engagement_run.id` and mirrors lifecycle status and
-timestamps on the Run and its Target.
-Contact Discovery's distinct identifier is reserved for its later execution phase.
-Outreach Generation is synchronous and must not create a
+Each has a registered adapter. Strategy execution uses `engagement_run.id` and
+mirrors lifecycle status and timestamps on the Run and its Target. Contact
+Discovery uses `engagement_contact_discovery_run.id` and mirrors lifecycle
+status and timestamps on the business Discovery Run. Outreach Generation is synchronous and must not create a
 `workflow_execution` record.
 
 ## Engagement entities (approved; schema implemented)

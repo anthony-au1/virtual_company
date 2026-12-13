@@ -36,6 +36,7 @@ from virtual_company.repositories.engagement_contact import EngagementContactRep
 from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
+from virtual_company.repositories.workflow_execution import WorkflowExecutionRepository
 from virtual_company.services.engagement_contact_matching import (
     RankedContact,
     compact,
@@ -110,7 +111,11 @@ class EngagementContactDiscoveryService:
         self._settings = settings or get_settings()
 
     async def discover_contacts_for_strategy(
-        self, strategy_id: UUID, discovery_run_id: UUID
+        self,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+        *,
+        execution_id: UUID | None = None,
     ) -> list[EngagementContact]:
         observability = get_observability()
         with observability.context(
@@ -124,7 +129,9 @@ class EngagementContactDiscoveryService:
                 batch = rank_and_deduplicate(
                     ranked, self._settings.contact_discovery_max_contacts
                 )
-                contacts = await self._persist(strategy_id, discovery_run_id, batch)
+                contacts = await self._persist(
+                    strategy_id, discovery_run_id, batch, execution_id
+                )
             except Exception as error:
                 observability.event(
                     "engagement_contact_discovery_failed",
@@ -168,9 +175,23 @@ class EngagementContactDiscoveryService:
             raise EngagementConflictError("Contact Discovery Run already has contacts")
 
     async def _persist(
-        self, strategy_id: UUID, run_id: UUID, batch: list[ContactCreate]
+        self,
+        strategy_id: UUID,
+        run_id: UUID,
+        batch: list[ContactCreate],
+        execution_id: UUID | None = None,
     ) -> list[EngagementContact]:
         async with self._session.begin():
+            if execution_id is not None:
+                await WorkflowExecutionRepository(self._session).lock_running_ownership(
+                    workflow_type="engagement_contact_discovery",
+                    run_id=run_id,
+                    execution_id=execution_id,
+                )
+            elif await self._contacts.has_execution(run_id):
+                raise EngagementConflictError(
+                    "Contact Discovery execution ownership is required"
+                )
             await self._require_discovery_run(
                 await self._contacts.get_discovery_run_for_update(run_id),
                 strategy_id,
@@ -185,7 +206,8 @@ class EngagementContactDiscoveryService:
             settings.web_search_max_results,
         )
         page_limit = min(
-            settings.contact_discovery_max_candidates, settings.web_search_max_total_results
+            settings.contact_discovery_max_candidates,
+            settings.web_search_max_total_results,
         )
         roles = dict.fromkeys(role.role for role in context.roles)
         results_by_role: list[Iterator[str]] = []
@@ -200,10 +222,15 @@ class EngagementContactDiscoveryService:
                 raise WebSearchTimeoutError(
                     "Contact Discovery search timed out"
                 ) from error
-            results_by_role.append(iter([
-                url for result in response.results[:limit]
-                if (url := public_source_url(result.url)) is not None
-            ]))
+            results_by_role.append(
+                iter(
+                    [
+                        url
+                        for result in response.results[:limit]
+                        if (url := public_source_url(result.url)) is not None
+                    ]
+                )
+            )
 
         # Give each prioritized query its next distinct source before taking
         # another source from an earlier query.
@@ -256,7 +283,8 @@ class EngagementContactDiscoveryService:
                     source_url=final_url,
                     content=content,
                     page_title=page.title,
-                    content_truncated=page.truncated or len(page.content) > _MAX_PAGE_CHARS,
+                    content_truncated=page.truncated
+                    or len(page.content) > _MAX_PAGE_CHARS,
                 )
                 if candidate:
                     accepted.append(candidate)

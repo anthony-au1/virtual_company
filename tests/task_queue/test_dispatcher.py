@@ -30,9 +30,7 @@ async def test_dispatcher_routes_valid_identifier_to_explicit_adapter() -> None:
         adapters={WorkflowType.EXPLORATION: adapter},
     )
 
-    adapter.execute.assert_awaited_once_with(
-        run_id, session_factory=None, task_id=None
-    )
+    adapter.execute.assert_awaited_once_with(run_id, session_factory=None, task_id=None)
 
 
 @pytest.mark.parametrize(
@@ -88,6 +86,27 @@ async def test_taskiq_engagement_delivery_routes_to_registered_adapter(
 
 
 @pytest.mark.asyncio
+async def test_taskiq_contact_discovery_delivery_routes_to_registered_adapter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_id = uuid4()
+    sessions = AsyncMock()
+    adapter = DEFAULT_ADAPTERS[WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY]
+    execute = AsyncMock()
+    monkeypatch.setattr(adapter, "execute", execute)
+    context = SimpleNamespace(
+        state=SimpleNamespace(database_session_factory=sessions),
+        message=SimpleNamespace(task_id="contact-discovery-delivery"),
+    )
+    await execute_workflow.original_func(
+        WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value, str(run_id), context
+    )
+    execute.assert_awaited_once_with(
+        run_id, session_factory=sessions, task_id="contact-discovery-delivery"
+    )
+
+
+@pytest.mark.asyncio
 async def test_dispatcher_context_reaches_adapter_and_is_cleared_afterward(
     monkeypatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -110,7 +129,8 @@ async def test_dispatcher_context_reaches_adapter_and_is_cleared_afterward(
             task_id="task-dispatch-1",
         )
         adapter_event = next(
-            record for record in caplog.records
+            record
+            for record in caplog.records
             if record.getMessage() == "adapter_context_probe"
         )
         observability.event("after_dispatch_probe")
@@ -137,4 +157,3 @@ async def test_adapter_rejects_missing_worker_session_factory(
 def test_shared_task_is_registered_without_retry() -> None:
     assert execute_workflow.labels["ack_type"] == "when_executed"
     assert "retry_on_error" not in execute_workflow.labels
-

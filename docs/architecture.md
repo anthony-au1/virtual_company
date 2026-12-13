@@ -59,6 +59,9 @@ Engagement service. The Run create route registers execution and publishes
 after commit. The Engagement adapter invokes the generation service through
 a two-node LangGraph under the shared worker lifecycle.
 See [Engagement Strategy integration](workflow-execution.md#engagement-strategy-integration).
+Contact Discovery uses the same worker lifecycle to invoke the existing Phase
+6A engine through a small LangGraph, with no duplicate provider or persistence
+path. See [Contact Discovery execution](workflow-execution.md#engagement-contact-discovery-integration).
 
 ## Application and API entry points
 

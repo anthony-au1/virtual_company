@@ -94,10 +94,8 @@ transaction. A fully committed batch remains if a worker loses ownership
 between the commit and the terminal update. Duplicate delivery is skipped
 after the first claim, and terminal failures are not automatically retried.
 
-## Engagement Contact Discovery integration contract
+## Engagement Contact Discovery integration
 
-This is a future integration contract for the Contact Discovery worker and
-its lifecycle synchronization.
 `WorkflowExecutionRepository` is the technical authority for execution status,
 worker claim time, terminal completion time, ownership fencing, and stale
 failure. A business run may expose mirrored status and lifecycle timestamps,
@@ -106,10 +104,23 @@ transaction. Contact Discovery will use `engagement_contact_discovery_run.id`
 as its business run identifier in the shared table; its `started_at` and
 `completed_at` are snapshots of the shared record's corresponding timestamps.
 
-The database reserves `engagement_contact_discovery` as a separate workflow
-type. Phase 6 will add its business model mapping and dispatch adapter. The
-existing `(workflow_type, run_id)` uniqueness supports Discovery Runs
-independently of Strategy Runs.
+The `engagement_contact_discovery` workflow type has its own business model
+mapping and registered dispatch adapter. The existing `(workflow_type, run_id)`
+uniqueness supports Discovery Runs independently of Strategy Runs.
+
+`EngagementContactService.schedule_discovery_run(run_id, strategy_id)` validates
+the persisted Run-to-Strategy relationship, approval, and usable roles under a
+Discovery Run lock. It records a queued execution in the same transaction,
+commits, then publishes the existing identifier-only `execute_workflow` task.
+A definitive broker rejection fails the queued business and execution rows.
+Ambiguous publication remains queued for delivery or stale reconciliation.
+
+The adapter uses shared claim, heartbeat, and UUID-fenced terminal updates. Its
+LangGraph resolves the Strategy ID from the persisted Discovery Run and invokes
+the Phase 6A engine once. Graph state contains identifiers and a contact count.
+The engine performs providers outside transactions and writes the grounded
+batch atomically. Its final transaction locks the live execution UUID before
+the Discovery Run, so reconciliation cannot revoke ownership during commit.
 
 The existing repository has no automatic retry/attempt history. Duplicate
 delivery after claim is skipped, failures are terminal, and repeating
@@ -117,9 +128,11 @@ discovery creates another business run. The shared `PARTIAL` status is used
 for Exploration, but Contact Discovery's approved business status vocabulary
 does not include `PARTIAL`; its adapter must not report that business status.
 The shared repository only transitions a running execution to terminal status,
-so queued cancellation is not currently supported. If queued cancellation or
-partial discovery semantics become required, resolve them explicitly before
-adding a shared transition or status.
+so queued cancellation is not currently supported. The business vocabulary has
+no `PARTIAL` state, so it is not mapped. If contacts commit and a worker crashes
+before terminal finalization, the contacts remain and reconciliation marks the
+execution and business Run FAILED. Providers are not rerun. A deliberate repeat
+uses a new Discovery Run and preserves prior history.
 
 ## Operational diagnostics and tests
 

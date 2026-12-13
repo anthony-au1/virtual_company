@@ -12,6 +12,7 @@ from sqlalchemy import exists, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from virtual_company.db.models import (
+    EngagementContactDiscoveryRun,
     EngagementRun,
     EngagementTarget,
     ExplorationRun,
@@ -21,6 +22,7 @@ from virtual_company.db.models import (
 from virtual_company.domain.engagement.contracts import EngagementRunStatus
 
 _ENGAGEMENT_STRATEGY = "engagement_strategy"
+_ENGAGEMENT_CONTACT_DISCOVERY = "engagement_contact_discovery"
 
 
 class WorkflowExecutionStatus(StrEnum):
@@ -52,11 +54,20 @@ class WorkflowExecutionRepository:
     """Own execution persistence and transactionally coordinate business status."""
 
     _workflow_tables: ClassVar[
-        dict[str, type[ResearchRun | ExplorationRun | EngagementRun]]
+        dict[
+            str,
+            type[
+                ResearchRun
+                | ExplorationRun
+                | EngagementRun
+                | EngagementContactDiscoveryRun
+            ],
+        ]
     ] = {
         "research": ResearchRun,
         "exploration": ExplorationRun,
         _ENGAGEMENT_STRATEGY: EngagementRun,
+        _ENGAGEMENT_CONTACT_DISCOVERY: EngagementContactDiscoveryRun,
     }
 
     def __init__(self, session: AsyncSession) -> None:
@@ -233,6 +244,8 @@ class WorkflowExecutionRepository:
         allowed_terminal = (
             {"COMPLETED", "FAILED"}
             if execution.workflow_type == "research"
+            else {"COMPLETED", "FAILED", "CANCELLED"}
+            if execution.workflow_type == _ENGAGEMENT_CONTACT_DISCOVERY
             else {"COMPLETED", "PARTIAL", "FAILED", "CANCELLED"}
         )
         if status.value not in allowed_terminal:
@@ -251,9 +264,18 @@ class WorkflowExecutionRepository:
             business_values["error"] = error
         if execution.workflow_type == _ENGAGEMENT_STRATEGY:
             if status is WorkflowExecutionStatus.PARTIAL:
-                business_values["status"] = EngagementRunStatus.PARTIALLY_COMPLETED.value
+                business_values["status"] = (
+                    EngagementRunStatus.PARTIALLY_COMPLETED.value
+                )
             elif status is WorkflowExecutionStatus.FAILED:
-                business_values["error_message"] = "Engagement Strategy execution failed"
+                business_values["error_message"] = (
+                    "Engagement Strategy execution failed"
+                )
+        elif (
+            execution.workflow_type == _ENGAGEMENT_CONTACT_DISCOVERY
+            and status is WorkflowExecutionStatus.FAILED
+        ):
+            business_values["error_message"] = "Contact Discovery execution failed"
         business = await self._session.scalar(
             update(model)
             .where(model.id == execution.run_id, model.status == "RUNNING")
@@ -297,6 +319,10 @@ class WorkflowExecutionRepository:
         }
         if workflow_type == _ENGAGEMENT_STRATEGY:
             business_values["error_message"] = "Execution could not be scheduled"
+        elif workflow_type == _ENGAGEMENT_CONTACT_DISCOVERY:
+            business_values["error_message"] = (
+                "Contact Discovery execution could not be scheduled"
+            )
         run_id_updated = await self._session.scalar(
             update(model)
             .where(model.id == run_id, model.status == "QUEUED")
@@ -306,7 +332,9 @@ class WorkflowExecutionRepository:
         if run_id_updated is None:
             raise RuntimeError("Queued business run changed before publish failure")
         if workflow_type == _ENGAGEMENT_STRATEGY:
-            await self._update_engagement_targets(run_id, ("QUEUED",), **business_values)
+            await self._update_engagement_targets(
+                run_id, ("QUEUED",), **business_values
+            )
         return True
 
     async def fail_stale(
@@ -353,7 +381,13 @@ class WorkflowExecutionRepository:
                     *terminal_statuses,
                     EngagementRunStatus.PARTIALLY_COMPLETED.value,
                 )
-                business_values["error_message"] = "Engagement Strategy execution became stale"
+                business_values["error_message"] = (
+                    "Engagement Strategy execution became stale"
+                )
+            elif workflow_type == _ENGAGEMENT_CONTACT_DISCOVERY:
+                business_values["error_message"] = (
+                    "Contact Discovery execution became stale"
+                )
             updated = await self._session.execute(
                 update(model)
                 .where(

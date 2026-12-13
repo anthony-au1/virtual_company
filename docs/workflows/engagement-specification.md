@@ -333,14 +333,15 @@ without copying page excerpts into the database.
 See [configuration](../development-and-operations.md#configuration-and-migrations) for limits.
 
 Search, fetching, and extraction run outside database transactions. Validated
-results are written as one batch under a lock on the Discovery Run. A Run with
+results are written as one batch under a lock on the Discovery Run. Worker
+execution also locks the live shared execution UUID before the Discovery Run,
+fencing a cancelled or stale worker. A Run with
 existing Contacts rejects another batch, and a separate Discovery Run
 preserves prior history. A valid empty result returns an empty list and
 keeps the existing Run with no Contacts. Provider failures and malformed
-extraction propagate as failures. Phase 6B will expose the API, and Phase 6C
-will record lifecycle transitions and zero-result completion through shared
-execution. Phase 6A leaves status and lifecycle timestamps to its caller's
-future execution integration. This successful zero-contact result applies only
+extraction propagate as failures. Phase 6B schedules an existing Discovery Run
+through the shared TaskIQ and LangGraph worker. Phase 6C may add REST endpoints
+around the scheduling service. This successful zero-contact result applies only
 to eligible Strategies with at least one usable role; it is distinct from the
 validation error raised for Strategies without usable roles.
 
@@ -355,9 +356,9 @@ definitive failure before claim records `completed_at` while leaving
 
 `workflow_execution` is authoritative for technical execution status and
 timestamps. `engagement_contact_discovery_run.status`, `started_at`, and
-`completed_at` are the business-facing snapshot of that lifecycle. The future
-claim/finalization repository operations must update both records in the same
-transaction and use the shared execution timestamps as their source. They must
+`completed_at` are the business-facing snapshot of that lifecycle. Claim and
+finalization update both records in the same transaction and use shared
+execution timestamps as their source. They must
 not substitute `created_at` or ordinary `updated_at`, independently create
 execution times, or accept lifecycle updates through generic record editing.
 The shared repository currently uses PostgreSQL transaction-time `now()` for
@@ -366,9 +367,20 @@ matching-timestamp behavior. Conditional ownership/status updates make a
 repeated terminal notification a no-op rather than overwriting timestamps.
 
 Strategy Generation execution uses workflow type `engagement_strategy`. The
-reserved Contact Discovery execution type is `engagement_contact_discovery`.
-The Strategy worker adapter is registered with the shared dispatcher. The
-Contact Discovery worker is deferred to its own phase.
+Contact Discovery type `engagement_contact_discovery` has its own model mapping
+and adapter. The application service
+`EngagementContactService.schedule_discovery_run(run_id, strategy_id)` validates
+ownership, approval and roles, commits the execution, then publishes the
+identifier-only TaskIQ task. A definitive broker rejection marks both queued
+records FAILED. An ambiguous publish outcome stays queued for delivery or stale
+reconciliation.
+
+The graph resolves the Strategy through the persisted Discovery Run and calls
+the Phase 6A engine once. The engine owns search, extraction and the atomic
+contact batch. Worker finalization alone records terminal status. If a batch
+commits and the worker crashes before finalization, contacts remain and
+reconciliation marks execution and Discovery Run FAILED. Providers are not
+rerun. A deliberate repeat creates a new Discovery Run and preserves history.
 
 The current worker path does not automatically retry executions or retain
 attempt history. Redelivery can claim only a queued execution; a duplicate

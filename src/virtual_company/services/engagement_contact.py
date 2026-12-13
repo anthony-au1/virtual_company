@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,9 +32,12 @@ from virtual_company.repositories.engagement_contact import (
 from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
+from virtual_company.repositories.workflow_execution import WorkflowExecutionRepository
 from virtual_company.services.engagement_contact_roles import (
     require_usable_target_roles,
 )
+
+logger = logging.getLogger(__name__)
 
 
 class EngagementContactService:
@@ -66,6 +70,82 @@ class EngagementContactService:
             outcome=ContactDiscoveryRunStatus.QUEUED.value.lower(),
         )
         return run
+
+    async def schedule_discovery_run(self, run_id: UUID, strategy_id: UUID) -> UUID:
+        """Register durably, commit, then publish an existing Discovery Run."""
+        from virtual_company.services.engagement_contact_discovery import (
+            _project_context,
+        )
+        from virtual_company.task_queue.workflow_types import WorkflowType
+
+        workflow_type = WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value
+        async with self._session.begin():
+            run = await self._contacts.get_discovery_run_for_update(run_id)
+            if run is None:
+                raise EngagementNotFoundError("Contact Discovery Run not found")
+            if run.engagement_strategy_id != strategy_id:
+                raise EngagementOwnershipError(
+                    "Contact Discovery Run belongs to another Strategy"
+                )
+            if run.status != ContactDiscoveryRunStatus.QUEUED.value:
+                raise EngagementConflictError(
+                    "Contact Discovery Run is not eligible for execution"
+                )
+            if await self._contacts.has_contacts(run_id):
+                raise EngagementConflictError(
+                    "Contact Discovery Run already has results"
+                )
+            if await self._contacts.has_execution(run_id):
+                raise EngagementConflictError(
+                    "Contact Discovery Run already has an execution"
+                )
+            strategy = await self._strategies.get_discovery_context(strategy_id)
+            if strategy is None:
+                raise EngagementNotFoundError("Engagement Strategy not found")
+            if strategy.status != EngagementStrategyStatus.APPROVED.value:
+                raise EngagementConflictError(
+                    "Contact Discovery requires an approved Strategy"
+                )
+            require_usable_target_roles(strategy.target_roles)
+            _project_context(strategy)
+            execution = await WorkflowExecutionRepository(self._session).create_queued(
+                workflow_type, run_id
+            )
+            execution_id = execution.id
+
+        from redis.exceptions import ResponseError
+        from taskiq import SendTaskError
+
+        from virtual_company.task_queue.tasks import execute_workflow
+
+        try:
+            await execute_workflow.kiq(workflow_type, str(run_id))
+        except Exception as error:  # noqa: BLE001 - preserve queue ambiguity semantics
+            if isinstance(error, SendTaskError) and isinstance(
+                error.__cause__, ResponseError
+            ):
+                try:
+                    async with self._session.begin():
+                        await WorkflowExecutionRepository(self._session).fail_queued(
+                            workflow_type, run_id
+                        )
+                except Exception as transition_error:  # noqa: BLE001
+                    logger.error(
+                        "engagement_contact_discovery_enqueue_compensation_failed",
+                        extra={
+                            "context": {
+                                "run_id": str(run_id),
+                                "error_type": type(transition_error).__name__,
+                            }
+                        },
+                    )
+            raise RuntimeError("Contact Discovery execution dispatch failed") from None
+        get_observability().event(
+            "engagement_contact_discovery_scheduled",
+            engagement_contact_discovery_run_id=str(run_id),
+            workflow_execution_id=str(execution_id),
+        )
+        return execution_id
 
     async def get_discovery_run(
         self, run_id: UUID
@@ -217,7 +297,9 @@ class EngagementContactService:
                 raise EngagementOwnershipError(
                     "Contact does not belong to the requested Contact Discovery Run"
                 )
-            draft = await self._contacts.get_draft(draft_id, contact_id, for_update=True)
+            draft = await self._contacts.get_draft(
+                draft_id, contact_id, for_update=True
+            )
             if draft is None:
                 return None
             updated = await self._contacts.update_draft(draft, data)
@@ -236,7 +318,9 @@ class EngagementContactService:
                 raise EngagementOwnershipError(
                     "Contact does not belong to the requested Contact Discovery Run"
                 )
-            draft = await self._contacts.get_draft(draft_id, contact_id, for_update=True)
+            draft = await self._contacts.get_draft(
+                draft_id, contact_id, for_update=True
+            )
             if draft is None:
                 return False
             await self._contacts.delete_draft(draft)

@@ -57,9 +57,11 @@ class EngagementContactRepository:
         return await self._session.scalar(statement)
 
     async def has_contacts(self, run_id: UUID) -> bool:
-        return bool(await self._session.scalar(
-            select(exists().where(EngagementContact.discovery_run_id == run_id))
-        ))
+        return bool(
+            await self._session.scalar(
+                select(exists().where(EngagementContact.discovery_run_id == run_id))
+            )
+        )
 
     async def list_discovery_runs(
         self, strategy_id: UUID
@@ -85,6 +87,19 @@ class EngagementContactRepository:
         )
         return bool(await self._session.scalar(statement))
 
+    async def has_execution(self, run_id: UUID) -> bool:
+        return bool(
+            await self._session.scalar(
+                select(
+                    exists().where(
+                        WorkflowExecution.workflow_type
+                        == "engagement_contact_discovery",
+                        WorkflowExecution.run_id == run_id,
+                    )
+                )
+            )
+        )
+
     async def has_drafts_for_discovery_run(self, run_id: UUID) -> bool:
         statement = select(
             exists(
@@ -104,7 +119,9 @@ class EngagementContactRepository:
         self, run: EngagementContactDiscoveryRun
     ) -> None:
         await self._session.execute(
-            delete(EngagementContact).where(EngagementContact.discovery_run_id == run.id)
+            delete(EngagementContact).where(
+                EngagementContact.discovery_run_id == run.id
+            )
         )
         await self._session.delete(run)
         await self._session.flush()
@@ -171,9 +188,7 @@ class EngagementContactRepository:
 
     async def has_drafts_for_contact(self, contact_id: UUID) -> bool:
         statement = select(
-            exists().where(
-                EngagementOutreachDraft.engagement_contact_id == contact_id
-            )
+            exists().where(EngagementOutreachDraft.engagement_contact_id == contact_id)
         )
         return bool(await self._session.scalar(statement))
 
@@ -196,7 +211,11 @@ class EngagementContactRepository:
         return draft
 
     async def get_draft(
-        self, draft_id: UUID, contact_id: UUID | None = None, *, for_update: bool = False
+        self,
+        draft_id: UUID,
+        contact_id: UUID | None = None,
+        *,
+        for_update: bool = False,
     ) -> EngagementOutreachDraft | None:
         statement = select(EngagementOutreachDraft).where(
             EngagementOutreachDraft.id == draft_id
@@ -215,7 +234,10 @@ class EngagementContactRepository:
         statement = (
             select(EngagementOutreachDraft)
             .where(EngagementOutreachDraft.engagement_contact_id == contact_id)
-            .order_by(EngagementOutreachDraft.created_at.asc(), EngagementOutreachDraft.id.asc())
+            .order_by(
+                EngagementOutreachDraft.created_at.asc(),
+                EngagementOutreachDraft.id.asc(),
+            )
         )
         return list(await self._session.scalars(statement))
 

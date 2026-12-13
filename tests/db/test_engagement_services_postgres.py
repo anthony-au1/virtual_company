@@ -1281,6 +1281,47 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             first, second, third, fourth = [
                 (await discovery_runs.create_discovery_run(data)).id for _ in range(4)
             ]
+            scheduled_run = (await discovery_runs.create_discovery_run(data)).id
+
+            async def assert_committed_before_publish(workflow_type, published_run_id):
+                assert workflow_type == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value
+                assert published_run_id == str(scheduled_run)
+                async with sessions() as observer:
+                    discovery = await observer.get(
+                        EngagementContactDiscoveryRun, scheduled_run
+                    )
+                    execution = await observer.scalar(select(WorkflowExecution).where(
+                        WorkflowExecution.workflow_type == workflow_type,
+                        WorkflowExecution.run_id == scheduled_run,
+                    ))
+                    assert discovery is not None and discovery.status == "QUEUED"
+                    assert execution is not None and execution.status == "QUEUED"
+
+            monkeypatch.setattr(execute_workflow, "kiq", assert_committed_before_publish)
+            await discovery_runs.schedule_discovery_run(scheduled_run, strategy_id)
+            claim = await claim_workflow_run(
+                sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, scheduled_run
+            )
+            assert claim.outcome is WorkflowExecutionClaimOutcome.CLAIMED
+            assert claim.execution_id is not None
+            async with sessions() as observer:
+                discovery = await observer.get(
+                    EngagementContactDiscoveryRun, scheduled_run
+                )
+                execution = await observer.scalar(select(WorkflowExecution).where(
+                    WorkflowExecution.workflow_type
+                    == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value,
+                    WorkflowExecution.run_id == scheduled_run,
+                ))
+                assert discovery is not None and discovery.status == "RUNNING"
+                assert execution is not None and execution.status == "RUNNING"
+                assert discovery.started_at == execution.started_at
+            assert await transition_workflow_run(
+                sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY,
+                scheduled_run, claim.execution_id, "COMPLETED",
+            )
+            with pytest.raises(EngagementConflictError, match="not eligible"):
+                await discovery_runs.schedule_discovery_run(scheduled_run, strategy_id)
             empty_role_data = ContactDiscoveryRunCreate(
                 engagement_strategy_id=second_strategy_id
             )

@@ -70,6 +70,11 @@ constraints are defined in `config.py` and `.env.example`):
   deduplication. Each extraction receives at most 15,000 source characters.
   The engine uses a 30-second search timeout and a 60-second extraction
   timeout per call.
+- Contact Discovery execution uses the shared TaskIQ worker, heartbeat, and
+  stale-execution reconciliation settings. It has no automatic workflow retry
+  or graph resume. A batch committed before worker loss remains persisted;
+  reconciliation marks that run failed, and a deliberate repeat uses a new
+  Discovery Run.
 - Frontend backend origin: `BACKEND_API_URL` (server-side only).
 
 Do not copy values from environment files into docs. The frontend package name
