@@ -22,6 +22,7 @@ from virtual_company.services import (
     ResearchService,
     create_configured_obligation_generator,
 )
+from virtual_company.services.engagement_contact import EngagementContactService
 from virtual_company.tools import (
     WebFetchTool,
     WebSearchTool,
@@ -41,6 +42,13 @@ def get_campaign_service(session: SessionDependency) -> CampaignService:
 def get_engagement_service(session: SessionDependency) -> EngagementService:
     """Build the Engagement Campaign service for the current request."""
     return EngagementService(session)
+
+
+def get_engagement_contact_service(
+    session: SessionDependency,
+) -> EngagementContactService:
+    """Build the Contact Discovery application service for this request."""
+    return EngagementContactService(session)
 
 
 def get_exploration_service(session: SessionDependency) -> ExplorationService:

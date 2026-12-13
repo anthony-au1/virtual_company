@@ -10,7 +10,11 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from virtual_company.domain.engagement.contracts import DEFAULT_ENGAGEMENT_STRATEGIES
+from virtual_company.domain.engagement.contracts import (
+    DEFAULT_ENGAGEMENT_STRATEGIES,
+    ContactDiscoveryRunStatus,
+    VerificationStatus,
+)
 from virtual_company.domain.engagement.dtos import (
     EngagementCreate,
     EngagementRunTargetCreate,
@@ -195,6 +199,53 @@ class EngagementStrategyResponse(BaseModel):
     target_roles: list[EngagementStrategyTargetRoleResponse]
     reasoning: str | None
     hypotheses: list[EngagementStrategyHypothesisResponse]
+    created_at: datetime
+    updated_at: datetime
+
+
+class ContactDiscoveryRunResponse(BaseModel):
+    """Public Contact Discovery Run status and lifecycle fields."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    engagement_strategy_id: UUID
+    status: ContactDiscoveryRunStatus
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+
+
+class ContactDiscoveryExecutionResponse(ContactDiscoveryRunResponse):
+    """Queued Discovery Run with its durable WorkflowExecution identifier."""
+
+    workflow_execution_id: UUID
+
+
+class ContactSourceResponse(BaseModel):
+    """One public evidence locator and its supported contribution."""
+
+    url: str
+    description: str
+
+
+class EngagementContactResponse(BaseModel):
+    """Persisted contact fields exposed to Engagement API clients."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    discovery_run_id: UUID
+    full_name: str
+    job_title: str | None
+    company_name: str | None
+    email: str | None
+    linkedin_url: str | None
+    source_urls: list[ContactSourceResponse]
+    discovery_reason: str | None
+    verification_status: VerificationStatus
     created_at: datetime
     updated_at: datetime
 

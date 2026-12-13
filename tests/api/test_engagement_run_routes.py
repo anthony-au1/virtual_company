@@ -355,6 +355,8 @@ def test_run_endpoints_are_registered_in_openapi_without_execution_route() -> No
     assert "404" in paths[item_path]["get"]["responses"]
     assert "409" in paths[item_path]["delete"]["responses"]
     assert not any(
-        path.startswith("/api/v1/engagements/") and path.endswith("/execute")
+        path.startswith("/api/v1/engagements/")
+        and path.endswith("/execute")
+        and "/contact-discovery-runs/" not in path
         for path in paths
     )

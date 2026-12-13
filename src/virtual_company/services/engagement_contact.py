@@ -40,6 +40,19 @@ from virtual_company.services.engagement_contact_roles import (
 logger = logging.getLogger(__name__)
 
 
+class EngagementContactDiscoveryDispatchError(RuntimeError):
+    """Task publication failed; queued-state certainty is recorded explicitly."""
+
+    def __init__(self, *, outcome_unknown: bool) -> None:
+        self.outcome_unknown = outcome_unknown
+        message = (
+            "Execution publish outcome is unknown"
+            if outcome_unknown
+            else "Execution could not be scheduled"
+        )
+        super().__init__(message)
+
+
 class EngagementContactService:
     """Coordinate ownership validation for discovery results and drafts."""
 
@@ -51,6 +64,10 @@ class EngagementContactService:
     async def create_discovery_run(
         self, data: ContactDiscoveryRunCreate
     ) -> EngagementContactDiscoveryRun:
+        from virtual_company.services.engagement_contact_discovery import (
+            _project_context,
+        )
+
         async with self._session.begin():
             strategy = await self._strategies.get_by_id_for_update(
                 data.engagement_strategy_id
@@ -62,6 +79,12 @@ class EngagementContactService:
                     "Contact Discovery requires an approved strategy"
                 )
             require_usable_target_roles(strategy.target_roles)
+            context = await self._strategies.get_discovery_context(
+                data.engagement_strategy_id
+            )
+            if context is None:
+                raise EngagementNotFoundError("Engagement strategy not found")
+            _project_context(context)
             run = await self._contacts.create_discovery_run(data)
         get_observability().event(
             "engagement_contact_discovery_run_created",
@@ -106,7 +129,6 @@ class EngagementContactService:
                 raise EngagementConflictError(
                     "Contact Discovery requires an approved Strategy"
                 )
-            require_usable_target_roles(strategy.target_roles)
             _project_context(strategy)
             execution = await WorkflowExecutionRepository(self._session).create_queued(
                 workflow_type, run_id
@@ -139,7 +161,12 @@ class EngagementContactService:
                             }
                         },
                     )
-            raise RuntimeError("Contact Discovery execution dispatch failed") from None
+            raise EngagementContactDiscoveryDispatchError(
+                outcome_unknown=not (
+                    isinstance(error, SendTaskError)
+                    and isinstance(error.__cause__, ResponseError)
+                )
+            ) from None
         get_observability().event(
             "engagement_contact_discovery_scheduled",
             engagement_contact_discovery_run_id=str(run_id),
@@ -151,6 +178,14 @@ class EngagementContactService:
         self, run_id: UUID
     ) -> EngagementContactDiscoveryRun | None:
         return await self._contacts.get_discovery_run(run_id)
+
+    async def get_discovery_run_for_strategy(
+        self, run_id: UUID, strategy_id: UUID
+    ) -> EngagementContactDiscoveryRun | None:
+        run = await self._contacts.get_discovery_run(run_id)
+        if run is None or run.engagement_strategy_id != strategy_id:
+            return None
+        return run
 
     async def list_discovery_runs(
         self, strategy_id: UUID
@@ -194,6 +229,13 @@ class EngagementContactService:
     async def list_contacts(self, run_id: UUID) -> list[EngagementContact]:
         if await self._contacts.get_discovery_run(run_id) is None:
             raise EngagementNotFoundError("Contact Discovery Run not found")
+        return await self._contacts.list_contacts(run_id)
+
+    async def list_contacts_for_strategy(
+        self, run_id: UUID, strategy_id: UUID
+    ) -> list[EngagementContact] | None:
+        if await self.get_discovery_run_for_strategy(run_id, strategy_id) is None:
+            return None
         return await self._contacts.list_contacts(run_id)
 
     async def get_contact(

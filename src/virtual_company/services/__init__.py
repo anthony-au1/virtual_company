@@ -13,6 +13,7 @@ _EXPORT_MODULES = {
     "ActiveResearchRunError": "virtual_company.services.research_results",
     "CampaignService": "virtual_company.services.campaign",
     "EngagementContactService": "virtual_company.services.engagement_contact",
+    "EngagementContactDiscoveryDispatchError": "virtual_company.services.engagement_contact",
     "EngagementService": "virtual_company.services.engagement",
     "EngagementStrategyGenerationOutput": "virtual_company.workflows.engagement.schemas",
     "EngagementStrategyGenerationService": "virtual_company.services.engagement_strategy_generation",

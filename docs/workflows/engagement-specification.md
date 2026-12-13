@@ -4,8 +4,8 @@
 repositories/domain services, Phase 3 Campaign and Run APIs, Phase 4A Strategy
 generation and persistence, Phase 4B Strategy management APIs, and Phase 5
 asynchronous Strategy generation are implemented. Phase 6A implements the
-application-level Contact Discovery engine. Discovery API and worker integration,
-Outreach Generation, and the Engagement frontend remain planned.
+Contact Discovery engine, Phase 6B its TaskIQ/LangGraph execution, and Phase 6C
+its REST API. Outreach Generation and the Engagement frontend remain planned.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -340,10 +340,48 @@ existing Contacts rejects another batch, and a separate Discovery Run
 preserves prior history. A valid empty result returns an empty list and
 keeps the existing Run with no Contacts. Provider failures and malformed
 extraction propagate as failures. Phase 6B schedules an existing Discovery Run
-through the shared TaskIQ and LangGraph worker. Phase 6C may add REST endpoints
-around the scheduling service. This successful zero-contact result applies only
+through the shared TaskIQ and LangGraph worker. Phase 6C exposes creation,
+execution scheduling, run history/status, and persisted contacts through the
+REST API described below. This successful zero-contact result applies only
 to eligible Strategies with at least one usable role; it is distinct from the
 validation error raised for Strategies without usable roles.
+
+#### Phase 6C Contact Discovery API
+
+Contact Discovery routes are nested under the owning Campaign, Engagement Run,
+and Strategy. The five operations are:
+
+| Method | Path suffix                                           | Success | Behavior                                                |
+|--------|-------------------------------------------------------|--------:|---------------------------------------------------------|
+| `POST` | `/contact-discovery-runs`                             |   `201` | Create a queued history record only                     |
+| `GET`  | `/contact-discovery-runs`                             |   `200` | List runs oldest first, ordered by creation time and ID |
+| `GET`  | `/contact-discovery-runs/{discovery_run_id}`          |   `200` | Retrieve persisted lifecycle status                     |
+| `POST` | `/contact-discovery-runs/{discovery_run_id}/execute`  |   `202` | Schedule the existing run asynchronously                |
+| `GET`  | `/contact-discovery-runs/{discovery_run_id}/contacts` |   `200` | List only persisted contacts for that run               |
+
+The full route prefix is
+`/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`.
+Run creation has no request body and never dispatches a task. Execution has no
+request body; it returns the run lifecycle snapshot and `workflow_execution_id`
+with a `Location` header pointing to the Run detail resource. Clients poll that
+resource for status. Collections are unpaginated, matching the existing
+Engagement API conventions. A new POST creates a distinct Run and preserves
+prior history; the same Run cannot be scheduled twice.
+
+All operations validate Campaign → Run → Strategy ownership, and run detail,
+execution, and contact reads also validate the Discovery Run's Strategy. An
+incorrect or missing nested resource returns `404`. A non-approved Strategy,
+or a Run already scheduled or terminal, returns `409`. Missing or unusable
+roles return `422` with the stable
+`CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED` detail code. Task publication errors
+return `503`; ambiguous publication leaves the durable Run queued and is
+reported as an unknown outcome. Run and contact response bodies expose only
+persisted lifecycle, contact, and source attribution fields. They never infer
+success from contact count or invoke providers while reading.
+
+A completed Run with zero contacts is returned as `COMPLETED` with an empty
+contact collection. If execution fails after its atomic contact batch commits,
+the Run remains `FAILED` and the already persisted contacts remain retrievable.
 
 #### Contact Discovery Run lifecycle timestamps
 

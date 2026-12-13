@@ -149,6 +149,9 @@ class EngagementStrategyRepositoryStub:
     async def get_by_id_for_update(self, strategy_id):
         return next((item for item in self.items if item.id == strategy_id), None)
 
+    async def get_discovery_context(self, strategy_id):
+        return await self.get_by_id_for_update(strategy_id)
+
     async def get_by_id_for_run(self, strategy_id, run_id, engagement_id):
         return await self.get_by_id_for_update(strategy_id)
 
@@ -494,7 +497,13 @@ class ContactRepositoryStub:
 
 
 @pytest.mark.asyncio
-async def test_contact_discovery_requires_approved_strategy_and_starts_without_timestamps():
+async def test_contact_discovery_requires_approved_strategy_and_starts_without_timestamps(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "virtual_company.services.engagement_contact_discovery._project_context",
+        lambda _strategy: None,
+    )
     session = SessionStub()
     service = EngagementContactService(session)  # type: ignore[arg-type]
     service._contacts = ContactRepositoryStub()
@@ -541,7 +550,13 @@ async def test_contact_discovery_run_creation_rejects_missing_usable_roles(roles
 
 
 @pytest.mark.asyncio
-async def test_blank_roles_are_ignored_when_a_usable_role_exists():
+async def test_blank_roles_are_ignored_when_a_usable_role_exists(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.setattr(
+        "virtual_company.services.engagement_contact_discovery._project_context",
+        lambda _strategy: None,
+    )
     service = EngagementContactService(SessionStub())  # type: ignore[arg-type]
     service._contacts = ContactRepositoryStub()
     service._strategies = EngagementStrategyRepositoryStub()

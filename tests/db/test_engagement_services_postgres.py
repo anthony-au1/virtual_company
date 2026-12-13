@@ -19,7 +19,10 @@ from sqlalchemy import func, inspect, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from virtual_company.api.dependencies import get_engagement_service
+from virtual_company.api.dependencies import (
+    get_engagement_contact_service,
+    get_engagement_service,
+)
 from virtual_company.config import Settings
 from virtual_company.db.models import (
     Campaign,
@@ -166,7 +169,9 @@ def migrated_database_url() -> str:
         check=False,
     )
     if result.returncode:
-        safe_stderr = result.stderr.replace(database_url, "<ENGAGEMENT_TEST_DATABASE_URL>")
+        safe_stderr = result.stderr.replace(
+            database_url, "<ENGAGEMENT_TEST_DATABASE_URL>"
+        )
         pytest.fail(f"Fresh-database Alembic upgrade failed:\n{safe_stderr}")
     return database_url
 
@@ -184,7 +189,9 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
             (exploration_id, observation_id), _ = await create_observations(session)
             service = EngagementService(session)
             campaign = await service.create(
-                EngagementCreate(name="Execution preparation", exploration_id=exploration_id)
+                EngagementCreate(
+                    name="Execution preparation", exploration_id=exploration_id
+                )
             )
             campaign_id = campaign.id
             data = EngagementRunCreate(
@@ -195,7 +202,9 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
             rolled_back_run_id: UUID | None = None
 
             async def fail_registration(
-                repository: WorkflowExecutionRepository, workflow_type: str, run_id: UUID
+                repository: WorkflowExecutionRepository,
+                workflow_type: str,
+                run_id: UUID,
             ) -> WorkflowExecution:
                 nonlocal rolled_back_run_id
                 await create_queued(repository, workflow_type, run_id)
@@ -205,7 +214,9 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
                 raise RuntimeError("Injected registration failure")
 
             with monkeypatch.context() as patches:
-                patches.setattr(WorkflowExecutionRepository, "create_queued", fail_registration)
+                patches.setattr(
+                    WorkflowExecutionRepository, "create_queued", fail_registration
+                )
                 with pytest.raises(RuntimeError, match="Injected registration failure"):
                     await service.prepare_queued_run(data)
 
@@ -214,16 +225,22 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
             run_id, target_id = prepared.run.id, prepared.targets[0].id
             async with observer.begin():
                 assert await observer.get(EngagementRun, rolled_back_run_id) is None
-                assert await observer.scalar(
-                    select(EngagementTarget.id).where(
-                        EngagementTarget.engagement_run_id == rolled_back_run_id
+                assert (
+                    await observer.scalar(
+                        select(EngagementTarget.id).where(
+                            EngagementTarget.engagement_run_id == rolled_back_run_id
+                        )
                     )
-                ) is None
-                assert await observer.scalar(
-                    select(WorkflowExecution.id).where(
-                        WorkflowExecution.run_id == rolled_back_run_id
+                    is None
+                )
+                assert (
+                    await observer.scalar(
+                        select(WorkflowExecution.id).where(
+                            WorkflowExecution.run_id == rolled_back_run_id
+                        )
                     )
-                ) is None
+                    is None
+                )
                 run = await observer.get(EngagementRun, run_id)
                 target = await observer.get(EngagementTarget, target_id)
                 execution = await observer.scalar(
@@ -231,7 +248,10 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
                 )
                 assert run is not None and run.status == "QUEUED"
                 assert target is not None and target.engagement_run_id == run_id
-                assert execution is not None and execution.workflow_type == "engagement_strategy"
+                assert (
+                    execution is not None
+                    and execution.workflow_type == "engagement_strategy"
+                )
                 assert execution.status == "QUEUED" and execution.queued_at is not None
                 assert execution.started_at is None and execution.completed_at is None
                 execution_id = execution.id
@@ -239,7 +259,9 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
             with pytest.raises(IntegrityError):
                 async with session.begin():
                     await create_queued(
-                        WorkflowExecutionRepository(session), "engagement_strategy", run_id
+                        WorkflowExecutionRepository(session),
+                        "engagement_strategy",
+                        run_id,
                     )
             with pytest.raises(EngagementConflictError, match="execution is active"):
                 await service.delete_run(campaign_id, run_id)
@@ -252,7 +274,9 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
                 assert run is not None and execution is not None
                 assert target is not None
                 assert run.status == execution.status == target.status == "FAILED"
-                assert run.started_at is execution.started_at is target.started_at is None
+                assert (
+                    run.started_at is execution.started_at is target.started_at is None
+                )
                 assert run.completed_at == execution.completed_at == target.completed_at
                 assert target.completed_at is not None
                 assert run.error_message == "Execution could not be scheduled"
@@ -265,7 +289,17 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "outcome", ["strategy", "zero", "provider", "timeout", "invalid", "rollback", "stale", "cancel"]
+    "outcome",
+    [
+        "strategy",
+        "zero",
+        "provider",
+        "timeout",
+        "invalid",
+        "rollback",
+        "stale",
+        "cancel",
+    ],
 )
 async def test_engagement_api_to_taskiq_strategy_graph_postgres(
     migrated_database_url: str, monkeypatch: pytest.MonkeyPatch, outcome: str
@@ -296,30 +330,41 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
                 raise TimeoutError("private provider timeout")
             if outcome == "invalid":
                 return {"strategies": [{"name": "incomplete"}]}
-            return response_model(strategies=[] if outcome == "zero" else [{
-                "name": "Integration opportunity",
-                "value_proposition": "Connect the expanded platform more easily.",
-                "outreach_angle": "Discuss integration following the expansion.",
-                "hypothesis_refs": ["H1"],
-            }])
+            return response_model(
+                strategies=[]
+                if outcome == "zero"
+                else [
+                    {
+                        "name": "Integration opportunity",
+                        "value_proposition": "Connect the expanded platform more easily.",
+                        "outreach_angle": "Discuss integration following the expansion.",
+                        "hypothesis_refs": ["H1"],
+                    }
+                ]
+            )
 
     def create_generator(session: AsyncSession) -> EngagementStrategyGenerationService:
         return EngagementStrategyGenerationService(session, Provider(session))
 
     monkeypatch.setattr(
-        engagement_graph, "create_configured_engagement_strategy_generation_service",
+        engagement_graph,
+        "create_configured_engagement_strategy_generation_service",
         create_generator,
     )
     if outcome == "rollback":
         create_proposed = EngagementStrategyRepository.create_proposed
 
         async def fail_after_flush(
-            repository: EngagementStrategyRepository, target_id: UUID, items: list[StrategyInput]
+            repository: EngagementStrategyRepository,
+            target_id: UUID,
+            items: list[StrategyInput],
         ) -> list[EngagementStrategy]:
             await create_proposed(repository, target_id, items)
             raise RuntimeError("private persistence detail")
 
-        monkeypatch.setattr(EngagementStrategyRepository, "create_proposed", fail_after_flush)
+        monkeypatch.setattr(
+            EngagementStrategyRepository, "create_proposed", fail_after_flush
+        )
 
     async def dependency():
         async with sessions() as session:
@@ -329,9 +374,12 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
         assert kind == "engagement_strategy"
         async with sessions() as session:
             run = await session.get(EngagementRun, UUID(run_id))
-            execution = await session.scalar(select(WorkflowExecution).where(
-                WorkflowExecution.run_id == UUID(run_id), WorkflowExecution.workflow_type == kind
-            ))
+            execution = await session.scalar(
+                select(WorkflowExecution).where(
+                    WorkflowExecution.run_id == UUID(run_id),
+                    WorkflowExecution.workflow_type == kind,
+                )
+            )
             selected = await session.scalar(
                 select(EngagementTargetHypothesis.exploration_hypothesis_id)
                 .join(EngagementTarget)
@@ -356,19 +404,28 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
                 await session.flush()
                 hypothesis_id = hypothesis.id
             campaign = await EngagementService(session).create(
-                EngagementCreate(name="Engagement worker", exploration_id=exploration_id)
+                EngagementCreate(
+                    name="Engagement worker", exploration_id=exploration_id
+                )
             )
             campaign_id = campaign.id
 
-        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
             path = f"/api/v1/engagements/{campaign_id}/runs"
-            response = await client.post(path, json={
-                "max_strategies": 5,
-                "targets": [{
-                    "exploration_company_id": str(observation_id),
-                    "hypothesis_ids": [str(hypothesis_id)],
-                }],
-            })
+            response = await client.post(
+                path,
+                json={
+                    "max_strategies": 5,
+                    "targets": [
+                        {
+                            "exploration_company_id": str(observation_id),
+                            "hypothesis_ids": [str(hypothesis_id)],
+                        }
+                    ],
+                },
+            )
             assert response.status_code == 201
             payload = response.json()
             run_id, target_id = UUID(payload["id"]), UUID(payload["targets"][0]["id"])
@@ -404,13 +461,17 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
                     if outcome in {"strategy", "zero"}:
                         await worker
                     else:
-                        with pytest.raises(RuntimeError, match="Engagement Strategy workflow failed"):
+                        with pytest.raises(
+                            RuntimeError, match="Engagement Strategy workflow failed"
+                        ):
                             await worker
                 await execute_workflow.original_func(*deliveries[0], context)
                 assert calls == 1
 
             expected = {
-                "strategy": "COMPLETED", "zero": "COMPLETED", "cancel": "CANCELLED"
+                "strategy": "COMPLETED",
+                "zero": "COMPLETED",
+                "cancel": "CANCELLED",
             }.get(outcome, "FAILED")
             details = await client.get(f"{path}/{run_id}")
             assert details.status_code == 200
@@ -419,30 +480,43 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
             async with sessions() as session:
                 run = await session.get(EngagementRun, run_id)
                 target = await session.get(EngagementTarget, target_id)
-                execution = await session.scalar(select(WorkflowExecution).where(
-                    WorkflowExecution.run_id == run_id
-                ))
+                execution = await session.scalar(
+                    select(WorkflowExecution).where(WorkflowExecution.run_id == run_id)
+                )
                 assert run is not None and target is not None and execution is not None
                 assert run.status == target.status == execution.status == expected
-                assert run.started_at == target.started_at == execution.started_at is not None
+                assert (
+                    run.started_at
+                    == target.started_at
+                    == execution.started_at
+                    is not None
+                )
                 assert run.completed_at == target.completed_at == execution.completed_at
-                assert run.completed_at is not None and run.completed_at >= run.started_at
+                assert (
+                    run.completed_at is not None and run.completed_at >= run.started_at
+                )
                 if expected == "FAILED":
-                    assert run.error_message and target.error_message == run.error_message
-                strategies = await EngagementStrategyRepository(session).list_by_target(target_id)
+                    assert (
+                        run.error_message and target.error_message == run.error_message
+                    )
+                strategies = await EngagementStrategyRepository(session).list_by_target(
+                    target_id
+                )
                 if outcome == "strategy":
                     (strategy,) = strategies
                     assert strategy.status == "PROPOSED"
-                    assert await EngagementStrategyRepository(session).hypothesis_ids_for_strategy(
-                        strategy.id
-                    ) == {hypothesis_id}
+                    assert await EngagementStrategyRepository(
+                        session
+                    ).hypothesis_ids_for_strategy(strategy.id) == {hypothesis_id}
                 else:
                     assert strategies == []
                 execution_id = execution.id
             if outcome == "zero":
                 assert (await client.delete(f"{path}/{run_id}")).status_code == 204
                 async with sessions() as session:
-                    assert await session.get(WorkflowExecution, execution_id) is not None
+                    assert (
+                        await session.get(WorkflowExecution, execution_id) is not None
+                    )
             if outcome == "stale":
                 async with sessions() as session:
                     with pytest.raises(ExecutionOwnershipLostError):
@@ -468,26 +542,34 @@ async def test_engagement_strategy_write_holds_ownership_through_commit_postgres
     create_proposed = EngagementStrategyRepository.create_proposed
 
     async def pause_after_flush(
-        repository: EngagementStrategyRepository, target_id: UUID, items: list[StrategyInput]
+        repository: EngagementStrategyRepository,
+        target_id: UUID,
+        items: list[StrategyInput],
     ) -> list[EngagementStrategy]:
         created = await create_proposed(repository, target_id, items)
         flushed.set()
         await release.wait()
         return created
 
-    monkeypatch.setattr(EngagementStrategyRepository, "create_proposed", pause_after_flush)
+    monkeypatch.setattr(
+        EngagementStrategyRepository, "create_proposed", pause_after_flush
+    )
     try:
         async with sessions() as session:
             (exploration_id, observation_id), _ = await create_observations(session)
             service = EngagementService(session)
             campaign = await service.create(
-                EngagementCreate(name="Execution lock test", exploration_id=exploration_id)
+                EngagementCreate(
+                    name="Execution lock test", exploration_id=exploration_id
+                )
             )
             campaign_id = campaign.id
-            prepared = await service.prepare_queued_run(EngagementRunCreate(
-                engagement_id=campaign_id,
-                targets=[{"exploration_company_id": observation_id}],
-            ))
+            prepared = await service.prepare_queued_run(
+                EngagementRunCreate(
+                    engagement_id=campaign_id,
+                    targets=[{"exploration_company_id": observation_id}],
+                )
+            )
             run_id, target_id = prepared.run.id, prepared.targets[0].id
         claim = await claim_workflow_run(sessions, workflow, run_id)
         assert claim.execution_id is not None
@@ -495,14 +577,22 @@ async def test_engagement_strategy_write_holds_ownership_through_commit_postgres
         async def save() -> list[EngagementStrategy]:
             async with sessions() as session:
                 return await EngagementService(session).save_proposed_strategies(
-                    target_id, [StrategyInput(
-                        name="Attempt", value_proposition="Benefit", outreach_angle="Angle"
-                    )], execution_id=claim.execution_id
+                    target_id,
+                    [
+                        StrategyInput(
+                            name="Attempt",
+                            value_proposition="Benefit",
+                            outreach_angle="Angle",
+                        )
+                    ],
+                    execution_id=claim.execution_id,
                 )
 
         async def reconcile() -> tuple[int, int]:
             async with sessions() as session, session.begin():
-                reconcile_pid.set_result(await session.scalar(select(func.pg_backend_pid())))
+                reconcile_pid.set_result(
+                    await session.scalar(select(func.pg_backend_pid()))
+                )
                 future = datetime.now(UTC) + timedelta(days=1)
                 return await WorkflowExecutionRepository(session).fail_stale(
                     queued_before=future, running_before=future
@@ -517,7 +607,9 @@ async def test_engagement_strategy_write_holds_ownership_through_commit_postgres
                 while not await observer.scalar(select(func.pg_blocking_pids(pid))):
                     await asyncio.sleep(0.01)
             async with sessions() as session:
-                with pytest.raises(EngagementConflictError, match="execution is active"):
+                with pytest.raises(
+                    EngagementConflictError, match="execution is active"
+                ):
                     await EngagementService(session).delete_run(campaign_id, run_id)
             release.set()
         (strategy,) = pending_save.result()
@@ -576,13 +668,17 @@ async def test_engagement_shared_lifecycle_fences_claims_and_terminal_updates(
             WorkflowExecutionClaimOutcome.CLAIMED,
             WorkflowExecutionClaimOutcome.NOT_CLAIMABLE,
         }
-        execution_id = next(claim.execution_id for claim in claims if claim.execution_id)
+        execution_id = next(
+            claim.execution_id for claim in claims if claim.execution_id
+        )
         assert await heartbeat_workflow_run(sessions, workflow, run_id, execution_id)
         assert not await transition_workflow_run(
             sessions, workflow, uuid4(), execution_id, "COMPLETED"
         )
         with pytest.raises(ValueError, match="terminal status"):
-            await transition_workflow_run(sessions, workflow, run_id, execution_id, "QUEUED")
+            await transition_workflow_run(
+                sessions, workflow, run_id, execution_id, "QUEUED"
+            )
         async with sessions() as session:
             assert not await EngagementService(session).fail_queued_execution(run_id)
             run = await session.get(EngagementRun, run_id)
@@ -591,7 +687,10 @@ async def test_engagement_shared_lifecycle_fences_claims_and_terminal_updates(
             assert run.status == execution.status == "RUNNING"
             started_at = run.started_at
             assert started_at == execution.started_at is not None
-            assert execution.heartbeat_at is not None and execution.heartbeat_at >= started_at
+            assert (
+                execution.heartbeat_at is not None
+                and execution.heartbeat_at >= started_at
+            )
             assert run.completed_at is execution.completed_at is None
 
         if outcome == "stale":
@@ -601,12 +700,19 @@ async def test_engagement_shared_lifecycle_fences_claims_and_terminal_updates(
             assert result.running_failed == 1
         else:
             assert await transition_workflow_run(
-                sessions, workflow, run_id, execution_id, outcome, error="private provider input"
+                sessions,
+                workflow,
+                run_id,
+                execution_id,
+                outcome,
+                error="private provider input",
             )
         assert not await transition_workflow_run(
             sessions, workflow, run_id, execution_id, "COMPLETED"
         )
-        assert not await heartbeat_workflow_run(sessions, workflow, run_id, execution_id)
+        assert not await heartbeat_workflow_run(
+            sessions, workflow, run_id, execution_id
+        )
         claim = await claim_workflow_run(sessions, workflow, run_id)
         assert claim.outcome is WorkflowExecutionClaimOutcome.NOT_CLAIMABLE
         async with sessions() as session:
@@ -723,11 +829,11 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                                 run_id=uuid4(),
                                 status="QUEUED",
                             )
-                    for workflow_type in (
-                        "research",
-                        "exploration",
-                        "engagement_strategy",
-                    )
+                            for workflow_type in (
+                                "research",
+                                "exploration",
+                                "engagement_strategy",
+                            )
                         ]
                     )
                     await session.flush()
@@ -759,10 +865,12 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             started = await engagement_service.create_run(
                 EngagementRunCreate(
                     engagement_id=engagement_id,
-                    targets=[{
-                        "exploration_company_id": observation_ids[0],
-                        "hypothesis_ids": [hypothesis_ids[0]],
-                    }],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_ids[0],
+                            "hypothesis_ids": [hypothesis_ids[0]],
+                        }
+                    ],
                 )
             )
             assert started.run.status == "QUEUED"
@@ -823,10 +931,12 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await rollback_service.create_run(
                     EngagementRunCreate(
                         engagement_id=engagement_id,
-                        targets=[{
-                            "exploration_company_id": observation_ids[0],
-                            "hypothesis_ids": [hypothesis_ids[0]],
-                        }],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_ids[0],
+                                "hypothesis_ids": [hypothesis_ids[0]],
+                            }
+                        ],
                     )
                 )
             async with session.begin():
@@ -857,9 +967,7 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             assert after_target_row_count == before_target_row_count
             async with session.begin():
                 assert await engagement_service.get_run(engagement_id, run_id)
-                targets = await engagement_service.list_targets(
-                    engagement_id, run_id
-                )
+                targets = await engagement_service.list_targets(engagement_id, run_id)
                 assert targets is not None and len(targets) == 1
                 execution = WorkflowExecution(
                     workflow_type="engagement_strategy", run_id=run_id, status="QUEUED"
@@ -1008,7 +1116,11 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             assert repeat_discovery_id != discovery_id
             (repeat_contact,) = await contact_service.create_contacts(
                 repeat_discovery_id,
-                [ContactCreate(full_name="Example Contact", verification_status="UNVERIFIED")],
+                [
+                    ContactCreate(
+                        full_name="Example Contact", verification_status="UNVERIFIED"
+                    )
+                ],
             )
             assert repeat_contact.created_at.utcoffset() is not None
             async with session.begin():
@@ -1051,7 +1163,9 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await contact_service.create_draft(
                     repeat_discovery_id,
                     contact_id,
-                    OutreachDraftCreate(message_type="INITIAL", channel="EMAIL", body="Cross-run"),
+                    OutreachDraftCreate(
+                        message_type="INITIAL", channel="EMAIL", body="Cross-run"
+                    ),
                 )
             async with session.begin():
                 assert await contact_service.get_contact(discovery_id, contact_id)
@@ -1073,7 +1187,9 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await contact_service.delete_contact(discovery_id, contact_id)
             with pytest.raises(EngagementConflictError):
                 await contact_service.delete_discovery_run(discovery_id)
-            with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+            with pytest.raises(
+                EngagementConflictError, match="Contact Discovery history"
+            ):
                 await engagement_service.delete_run(engagement_id, run_id)
             with pytest.raises(EngagementConflictError):
                 await engagement_service.delete(engagement_id)
@@ -1120,17 +1236,21 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
                     await session.flush()
                 service = EngagementService(session)
                 campaign = await service.create(
-                    EngagementCreate(name="Deletion guard", exploration_id=exploration_id)
+                    EngagementCreate(
+                        name="Deletion guard", exploration_id=exploration_id
+                    )
                 )
                 campaign_id = campaign.id
                 hypothesis_id = hypothesis.id
                 run_with_strategy = await service.create_run(
                     EngagementRunCreate(
                         engagement_id=campaign_id,
-                        targets=[{
-                            "exploration_company_id": observation_id,
-                            "hypothesis_ids": [hypothesis_id],
-                        }],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_id,
+                                "hypothesis_ids": [hypothesis_id],
+                            }
+                        ],
                     )
                 )
                 target_id = run_with_strategy.targets[0].id
@@ -1142,7 +1262,7 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
                             name=f"Proposal {index}",
                             value_proposition="A relevant benefit",
                             outreach_angle="A supported angle",
-                                hypothesis_ids=[hypothesis_id] if index == 0 else [],
+                            hypothesis_ids=[hypothesis_id] if index == 0 else [],
                         )
                         for index in range(2)
                     ],
@@ -1155,24 +1275,35 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
                 async with session.begin():
                     assert await session.get(EngagementRun, run_id)
                     assert await session.get(EngagementTarget, target_id)
-                    assert await session.scalar(
-                        select(func.count()).select_from(EngagementStrategyHypothesis).where(
-                            EngagementStrategyHypothesis.engagement_strategy_id == strategy_ids[0]
+                    assert (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(EngagementStrategyHypothesis)
+                            .where(
+                                EngagementStrategyHypothesis.engagement_strategy_id
+                                == strategy_ids[0]
+                            )
                         )
-                    ) == 1
-                    assert await session.scalar(
-                        select(func.count()).select_from(EngagementStrategy).where(
-                            EngagementStrategy.id.in_(strategy_ids)
+                        == 1
+                    )
+                    assert (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(EngagementStrategy)
+                            .where(EngagementStrategy.id.in_(strategy_ids))
                         )
-                    ) == 2
+                        == 2
+                    )
 
                 empty_run = await service.create_run(
                     EngagementRunCreate(
                         engagement_id=campaign_id,
-                        targets=[{
-                            "exploration_company_id": observation_id,
-                            "hypothesis_ids": [hypothesis_id],
-                        }],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_id,
+                                "hypothesis_ids": [hypothesis_id],
+                            }
+                        ],
                     )
                 )
                 empty_target_id = empty_run.targets[0].id
@@ -1180,11 +1311,17 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
                 async with session.begin():
                     assert await session.get(EngagementRun, empty_run.run.id) is None
                     assert await session.get(EngagementTarget, empty_target_id) is None
-                    assert await session.scalar(
-                        select(func.count()).select_from(EngagementTargetHypothesis).where(
-                            EngagementTargetHypothesis.engagement_target_id == empty_target_id
+                    assert (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(EngagementTargetHypothesis)
+                            .where(
+                                EngagementTargetHypothesis.engagement_target_id
+                                == empty_target_id
+                            )
                         )
-                    ) == 0
+                        == 0
+                    )
 
             await outer_transaction.rollback()
     finally:
@@ -1220,14 +1357,17 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             f"Jo Rivera is CTO at Original. Jo Rivera's LinkedIn profile: {first_profile}."
         ),
     }
-    search, fetch, extraction = (SimpleNamespace(**{method: AsyncMock()}) for method in (
-        "search", "fetch", "generate_structured"
-    ))
+    search, fetch, extraction = (
+        SimpleNamespace(**{method: AsyncMock()})
+        for method in ("search", "fetch", "generate_structured")
+    )
     search.search.return_value = SearchResponse(
         results=[SearchResult(url=source, title="Leadership") for source in excerpts]
     )
     fetch.fetch.side_effect = lambda source: WebPage(
-        url=source, final_url=fetched_url if source == url else source, content=excerpts[source]
+        url=source,
+        final_url=fetched_url if source == url else source,
+        content=excerpts[source],
     )
 
     try:
@@ -1240,26 +1380,34 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 assert company is not None
                 company.domain = "original.example"
                 hypothesis = ExplorationHypothesis(
-                    exploration_company_id=observation_id, statement="The expansion may need integration."
+                    exploration_company_id=observation_id,
+                    statement="The expansion may need integration.",
                 )
                 session.add(hypothesis)
                 await session.flush()
                 hypothesis_id = hypothesis.id
             service = EngagementService(session)
             campaign = await service.create(
-                EngagementCreate(name="Integration campaign", exploration_id=exploration_id)
+                EngagementCreate(
+                    name="Integration campaign", exploration_id=exploration_id
+                )
             )
             campaign_id = campaign.id
-            prepared = await service.create_run(EngagementRunCreate(
-                engagement_id=campaign_id,
-                targets=[{
-                    "exploration_company_id": observation_id,
-                    "hypothesis_ids": [hypothesis_id],
-                }],
-            ))
+            prepared = await service.create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign_id,
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
+                )
+            )
             run_id = prepared.run.id
             proposals = await service.save_proposed_strategies(
-                prepared.targets[0].id, [
+                prepared.targets[0].id,
+                [
                     StrategyInput(
                         name=f"Technology strategy {index}",
                         value_proposition="Simplify platform integration",
@@ -1272,7 +1420,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                         hypothesis_ids=[hypothesis_id],
                     )
                     for index in range(2)
-                ]
+                ],
             )
             strategy_id, second_strategy_id = (item.id for item in proposals)
             await service.approve_strategy(campaign_id, run_id, strategy_id)
@@ -1290,14 +1438,18 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                     discovery = await observer.get(
                         EngagementContactDiscoveryRun, scheduled_run
                     )
-                    execution = await observer.scalar(select(WorkflowExecution).where(
-                        WorkflowExecution.workflow_type == workflow_type,
-                        WorkflowExecution.run_id == scheduled_run,
-                    ))
+                    execution = await observer.scalar(
+                        select(WorkflowExecution).where(
+                            WorkflowExecution.workflow_type == workflow_type,
+                            WorkflowExecution.run_id == scheduled_run,
+                        )
+                    )
                     assert discovery is not None and discovery.status == "QUEUED"
                     assert execution is not None and execution.status == "QUEUED"
 
-            monkeypatch.setattr(execute_workflow, "kiq", assert_committed_before_publish)
+            monkeypatch.setattr(
+                execute_workflow, "kiq", assert_committed_before_publish
+            )
             await discovery_runs.schedule_discovery_run(scheduled_run, strategy_id)
             claim = await claim_workflow_run(
                 sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, scheduled_run
@@ -1308,17 +1460,22 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 discovery = await observer.get(
                     EngagementContactDiscoveryRun, scheduled_run
                 )
-                execution = await observer.scalar(select(WorkflowExecution).where(
-                    WorkflowExecution.workflow_type
-                    == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value,
-                    WorkflowExecution.run_id == scheduled_run,
-                ))
+                execution = await observer.scalar(
+                    select(WorkflowExecution).where(
+                        WorkflowExecution.workflow_type
+                        == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value,
+                        WorkflowExecution.run_id == scheduled_run,
+                    )
+                )
                 assert discovery is not None and discovery.status == "RUNNING"
                 assert execution is not None and execution.status == "RUNNING"
                 assert discovery.started_at == execution.started_at
             assert await transition_workflow_run(
-                sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY,
-                scheduled_run, claim.execution_id, "COMPLETED",
+                sessions,
+                WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY,
+                scheduled_run,
+                claim.execution_id,
+                "COMPLETED",
             )
             with pytest.raises(EngagementConflictError, match="not eligible"):
                 await discovery_runs.schedule_discovery_run(scheduled_run, strategy_id)
@@ -1335,14 +1492,17 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 empty_role_strategy.status = "APPROVED"
             with pytest.raises(ContactDiscoveryTargetRolesRequiredError):
                 await discovery_runs.create_discovery_run(empty_role_data)
-            assert await session.scalar(
-                select(func.count())
-                .select_from(EngagementContactDiscoveryRun)
-                .where(
-                    EngagementContactDiscoveryRun.engagement_strategy_id
-                    == second_strategy_id
+            assert (
+                await session.scalar(
+                    select(func.count())
+                    .select_from(EngagementContactDiscoveryRun)
+                    .where(
+                        EngagementContactDiscoveryRun.engagement_strategy_id
+                        == second_strategy_id
+                    )
                 )
-            ) == 0
+                == 0
+            )
             await session.rollback()
             async with session.begin():
                 empty_role_strategy = await session.get(
@@ -1353,7 +1513,9 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
 
             # A valid relational row can still refer to an ineligible Strategy.
             async with session.begin():
-                ineligible = await EngagementContactRepository(session).create_discovery_run(
+                ineligible = await EngagementContactRepository(
+                    session
+                ).create_discovery_run(
                     ContactDiscoveryRunCreate(engagement_strategy_id=second_strategy_id)
                 )
                 ineligible_id = ineligible.id
@@ -1364,35 +1526,58 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 assert "Simplify platform integration" in kwargs["user_prompt"]
                 assert "The expansion may need integration." in kwargs["user_prompt"]
                 excerpt = json.loads(kwargs["user_prompt"])["public_page"]
-                return {"contacts": [
-                    {"full_name": "Jo Rivera", "job_title": "CTO", "excerpt": excerpt,
-                     "linkedin_url": first_profile if first_profile in excerpt else second_profile,
-                     "email": "jo@original.example" if excerpt == excerpts[url] else "morgan@original.example"},
-                ]}
+                return {
+                    "contacts": [
+                        {
+                            "full_name": "Jo Rivera",
+                            "job_title": "CTO",
+                            "excerpt": excerpt,
+                            "linkedin_url": first_profile
+                            if first_profile in excerpt
+                            else second_profile,
+                            "email": "jo@original.example"
+                            if excerpt == excerpts[url]
+                            else "morgan@original.example",
+                        },
+                    ]
+                }
 
             extraction.generate_structured.side_effect = extract
             discovery = EngagementContactDiscoveryService(
                 session, search=search, fetch=fetch, extraction=extraction
             )
             with pytest.raises(EngagementConflictError, match="approved Strategy"):
-                await discovery.discover_contacts_for_strategy(second_strategy_id, ineligible_id)
+                await discovery.discover_contacts_for_strategy(
+                    second_strategy_id, ineligible_id
+                )
             with pytest.raises(EngagementOwnershipError, match="another Strategy"):
-                await discovery.discover_contacts_for_strategy(second_strategy_id, first)
+                await discovery.discover_contacts_for_strategy(
+                    second_strategy_id, first
+                )
             search.search.assert_not_awaited()
 
-            first_contact, first_namesake = await discovery.discover_contacts_for_strategy(
-                strategy_id, first
-            )
-            second_contact, second_namesake = await discovery.discover_contacts_for_strategy(
-                strategy_id, second
-            )
+            (
+                first_contact,
+                first_namesake,
+            ) = await discovery.discover_contacts_for_strategy(strategy_id, first)
+            (
+                second_contact,
+                second_namesake,
+            ) = await discovery.discover_contacts_for_strategy(strategy_id, second)
             assert first_contact.id != second_contact.id
             assert first_namesake.id != second_namesake.id
             assert first_contact.email == second_contact.email == "jo@original.example"
-            assert first_contact.source_urls == second_contact.source_urls == [
-                {"url": source, "description": "Page lists Jo Rivera as CTO at Original."}
-                for source in (fetched_url, corroborating_url)
-            ]
+            assert (
+                first_contact.source_urls
+                == second_contact.source_urls
+                == [
+                    {
+                        "url": source,
+                        "description": "Page lists Jo Rivera as CTO at Original.",
+                    }
+                    for source in (fetched_url, corroborating_url)
+                ]
+            )
             assert first_namesake.email is second_namesake.email is None
             with pytest.raises(EngagementConflictError, match="already has contacts"):
                 await discovery.discover_contacts_for_strategy(strategy_id, first)
@@ -1405,29 +1590,44 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 raise RuntimeError("Injected contact write failure")
 
             with monkeypatch.context() as patches:
-                patches.setattr(EngagementContactRepository, "create_contacts", fail_after_flush)
-                with pytest.raises(RuntimeError, match="Injected contact write failure"):
+                patches.setattr(
+                    EngagementContactRepository, "create_contacts", fail_after_flush
+                )
+                with pytest.raises(
+                    RuntimeError, match="Injected contact write failure"
+                ):
                     await discovery.discover_contacts_for_strategy(strategy_id, third)
             search.search.return_value = SearchResponse(results=[])
-            assert await discovery.discover_contacts_for_strategy(strategy_id, fourth) == []
+            assert (
+                await discovery.discover_contacts_for_strategy(strategy_id, fourth)
+                == []
+            )
 
         async with sessions() as observer:
-            contacts = list(await observer.scalars(
-                select(EngagementContact).where(EngagementContact.discovery_run_id.in_(
-                    (first, second, third, fourth)
-                ))
-            ))
+            contacts = list(
+                await observer.scalars(
+                    select(EngagementContact).where(
+                        EngagementContact.discovery_run_id.in_(
+                            (first, second, third, fourth)
+                        )
+                    )
+                )
+            )
             assert {item.discovery_run_id for item in contacts} == {first, second}
             assert len(contacts) == 4
             for discovery_run_id in (first, second):
                 run_contacts = {
-                    item.linkedin_url: item for item in contacts
+                    item.linkedin_url: item
+                    for item in contacts
                     if item.discovery_run_id == discovery_run_id
                 }
                 assert set(run_contacts) == {first_profile, second_profile}
                 assert run_contacts[first_profile].email == "jo@original.example"
-                assert [source["url"] for source in run_contacts[first_profile].source_urls] == [
-                    fetched_url, corroborating_url,
+                assert [
+                    source["url"] for source in run_contacts[first_profile].source_urls
+                ] == [
+                    fetched_url,
+                    corroborating_url,
                 ]
                 assert run_contacts[second_profile].email is None
                 assert run_contacts[second_profile].source_urls == [
@@ -1469,10 +1669,12 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
             started = await service.create_run(
                 EngagementRunCreate(
                     engagement_id=campaign_id,
-                    targets=[{
-                        "exploration_company_id": observation_id,
-                        "hypothesis_ids": [hypothesis_id],
-                    }],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
                 )
             )
             target_id, run_id = started.targets[0].id, started.run.id
@@ -1484,7 +1686,11 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
                         value_proposition="A supported benefit",
                         outreach_angle="A relevant approach",
                         target_roles=[
-                            {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
+                            {
+                                "role": "CTO",
+                                "priority": 1,
+                                "reason": "Technical decisions",
+                            }
                         ],
                         hypothesis_ids=[hypothesis_id],
                     )
@@ -1500,7 +1706,10 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
                 assert {item.id for item in listed} == {item.id for item in strategies}
                 detail = await service.get_strategy(campaign_id, run_id, first_id)
                 assert detail is not None
-                assert detail.hypothesis_associations[0].exploration_hypothesis.id == hypothesis_id
+                assert (
+                    detail.hypothesis_associations[0].exploration_hypothesis.id
+                    == hypothesis_id
+                )
                 assert await service.get_strategy(campaign_id, run_id, uuid4()) is None
 
             approved = await service.approve_strategy(campaign_id, run_id, first_id)
@@ -1513,12 +1722,20 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
             assert await service.delete_strategy(campaign_id, run_id, second_id)
             async with session.begin():
                 assert await session.get(EngagementStrategy, second_id) is None
-                assert await session.scalar(
-                    select(func.count()).select_from(EngagementStrategyHypothesis).where(
-                        EngagementStrategyHypothesis.engagement_strategy_id == second_id
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(EngagementStrategyHypothesis)
+                        .where(
+                            EngagementStrategyHypothesis.engagement_strategy_id
+                            == second_id
+                        )
                     )
-                ) == 0
-                assert await session.get(ExplorationHypothesis, hypothesis_id) is not None
+                    == 0
+                )
+                assert (
+                    await session.get(ExplorationHypothesis, hypothesis_id) is not None
+                )
                 assert await session.get(EngagementTarget, target_id) is not None
                 assert await session.get(EngagementRun, run_id) is not None
 
@@ -1530,15 +1747,22 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
             assert discovery.status == "QUEUED"
             async with session.begin():
                 assert await contact_service.list_contacts(discovery_id) == []
-            with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+            with pytest.raises(
+                EngagementConflictError, match="Contact Discovery history"
+            ):
                 await service.delete_strategy(campaign_id, run_id, first_id)
-            with pytest.raises(EngagementConflictError, match="Contact Discovery history"):
+            with pytest.raises(
+                EngagementConflictError, match="Contact Discovery history"
+            ):
                 await service.delete_run(campaign_id, run_id)
             async with session.begin():
                 assert await session.get(EngagementStrategy, first_id) is not None
                 assert await session.get(EngagementTarget, target_id) is not None
                 assert await session.get(EngagementRun, run_id) is not None
-                assert await session.get(EngagementContactDiscoveryRun, discovery_id) is not None
+                assert (
+                    await session.get(EngagementContactDiscoveryRun, discovery_id)
+                    is not None
+                )
 
             empty_run = await service.create_run(
                 EngagementRunCreate(
@@ -1548,17 +1772,281 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
             )
             (unblocked_strategy,) = await service.save_proposed_strategies(
                 empty_run.targets[0].id,
-                [StrategyInput(
-                    name="Removable",
-                    value_proposition="Benefit",
-                    outreach_angle="Angle",
-                )],
+                [
+                    StrategyInput(
+                        name="Removable",
+                        value_proposition="Benefit",
+                        outreach_angle="Angle",
+                    )
+                ],
             )
             assert await service.delete_strategy(
                 campaign_id, empty_run.run.id, unblocked_strategy.id
             )
             assert await service.delete_run(campaign_id, empty_run.run.id)
     finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
+    migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    dispatch_entered = asyncio.Event()
+    allow_dispatch_return = asyncio.Event()
+    deliveries: list[tuple[str, str]] = []
+
+    async def engagement_dependency():
+        async with sessions() as session:
+            yield EngagementService(session)
+
+    async def contact_dependency():
+        async with sessions() as session:
+            yield EngagementContactService(session)
+
+    async def publish(workflow_type: str, discovery_run_id: str) -> None:
+        assert workflow_type == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value
+        async with sessions() as observer:
+            discovery = await observer.get(
+                EngagementContactDiscoveryRun, UUID(discovery_run_id)
+            )
+            execution = await observer.scalar(
+                select(WorkflowExecution).where(
+                    WorkflowExecution.workflow_type == workflow_type,
+                    WorkflowExecution.run_id == UUID(discovery_run_id),
+                )
+            )
+            assert discovery is not None and discovery.status == "QUEUED"
+            assert execution is not None and execution.status == "QUEUED"
+        deliveries.append((workflow_type, discovery_run_id))
+        dispatch_entered.set()
+        await allow_dispatch_return.wait()
+
+    app.dependency_overrides[get_engagement_service] = engagement_dependency
+    app.dependency_overrides[get_engagement_contact_service] = contact_dependency
+    monkeypatch.setattr(execute_workflow, "kiq", publish)
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            async with session.begin():
+                hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id,
+                    statement="A supported Contact Discovery opportunity",
+                )
+                session.add(hypothesis)
+                await session.flush()
+                hypothesis_id = hypothesis.id
+            engagement = await EngagementService(session).create(
+                EngagementCreate(
+                    name="Contact Discovery API",
+                    exploration_id=exploration_id,
+                )
+            )
+            campaign_id = engagement.id
+            started = await EngagementService(session).create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign_id,
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
+                )
+            )
+            engagement_run_id = started.run.id
+            strategies = await EngagementService(session).save_proposed_strategies(
+                started.targets[0].id,
+                [
+                    StrategyInput(
+                        name=f"Technical outreach {index}",
+                        value_proposition="A relevant benefit",
+                        outreach_angle="Discuss the technical plan",
+                        target_roles=(
+                            [
+                                {
+                                    "role": "CTO",
+                                    "priority": 1,
+                                    "reason": "Technical ownership",
+                                }
+                            ]
+                            if index in {0, 1, 3}
+                            else []
+                        ),
+                        hypothesis_ids=[hypothesis_id],
+                    )
+                    for index in range(4)
+                ],
+            )
+            (
+                strategy_id,
+                discarded_strategy_id,
+                roleless_strategy_id,
+                proposed_strategy_id,
+            ) = (item.id for item in strategies)
+            await EngagementService(session).approve_strategy(
+                campaign_id, engagement_run_id, strategy_id
+            )
+            await EngagementService(session).discard_strategy(
+                campaign_id, engagement_run_id, discarded_strategy_id
+            )
+            await EngagementService(session).approve_strategy(
+                campaign_id, engagement_run_id, roleless_strategy_id
+            )
+
+        base = (
+            f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
+            f"/strategies/{strategy_id}/contact-discovery-runs"
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            discarded_path = (
+                f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
+                f"/strategies/{discarded_strategy_id}/contact-discovery-runs"
+            )
+            assert (await client.post(discarded_path)).status_code == 409
+            proposed_path = (
+                f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
+                f"/strategies/{proposed_strategy_id}/contact-discovery-runs"
+            )
+            assert (await client.post(proposed_path)).status_code == 409
+            roleless_path = (
+                f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
+                f"/strategies/{roleless_strategy_id}/contact-discovery-runs"
+            )
+            role_error = await client.post(roleless_path)
+            assert role_error.status_code == 422
+            assert role_error.json()["detail"]["code"] == (
+                "CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED"
+            )
+            async with sessions() as session, session.begin():
+                observation = await session.get(
+                    ExplorationCompany, observation_id
+                )
+                assert observation is not None
+                company = await session.get(
+                    ResearchCompany, observation.company_id
+                )
+                assert company is not None
+                company.name = "   "
+            invalid_context = await client.post(base)
+            assert invalid_context.status_code == 422
+            async with sessions() as session, session.begin():
+                company = await session.get(ResearchCompany, observation.company_id)
+                assert company is not None
+                company.name = "Original"
+            created = await client.post(base)
+            assert created.status_code == 201
+            discovery_run_id = UUID(created.json()["id"])
+            assert created.json()["status"] == "QUEUED"
+            assert deliveries == []
+
+            first_execute = asyncio.create_task(
+                client.post(f"{base}/{discovery_run_id}/execute")
+            )
+            await asyncio.wait_for(dispatch_entered.wait(), timeout=5)
+            duplicate = await client.post(f"{base}/{discovery_run_id}/execute")
+            assert duplicate.status_code == 409
+            allow_dispatch_return.set()
+            scheduled = await first_execute
+            assert scheduled.status_code == 202
+            execution_id = UUID(scheduled.json()["workflow_execution_id"])
+            assert scheduled.headers["location"] == f"{base}/{discovery_run_id}"
+            assert len(deliveries) == 1
+            async with sessions() as observer:
+                execution = await observer.get(WorkflowExecution, execution_id)
+                discovery = await observer.get(
+                    EngagementContactDiscoveryRun, discovery_run_id
+                )
+                assert execution is not None and discovery is not None
+                assert execution.status == discovery.status == "QUEUED"
+
+            claim = await claim_workflow_run(
+                sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, discovery_run_id
+            )
+            assert claim.execution_id == execution_id
+            assert await transition_workflow_run(
+                sessions,
+                WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY,
+                discovery_run_id,
+                execution_id,
+                "COMPLETED",
+            )
+            run_detail = await client.get(f"{base}/{discovery_run_id}")
+            assert run_detail.status_code == 200
+            assert run_detail.json()["status"] == "COMPLETED"
+            assert run_detail.json()["started_at"] is not None
+            assert run_detail.json()["completed_at"] is not None
+            assert (
+                await client.get(f"{base}/{discovery_run_id}/contacts")
+            ).json() == []
+
+            wrong_campaign = await client.get(
+                f"/api/v1/engagements/{uuid4()}/runs/{engagement_run_id}"
+                f"/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}"
+            )
+            assert wrong_campaign.status_code == 404
+
+            repeated = await client.post(base)
+            assert repeated.status_code == 201
+            failed_run_id = UUID(repeated.json()["id"])
+            queued_again = await client.post(f"{base}/{failed_run_id}/execute")
+            assert queued_again.status_code == 202
+            failed_execution_id = UUID(queued_again.json()["workflow_execution_id"])
+            claim_failed = await claim_workflow_run(
+                sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, failed_run_id
+            )
+            assert claim_failed.execution_id == failed_execution_id
+            async with sessions() as session:
+                await EngagementContactService(session).create_contacts(
+                    failed_run_id,
+                    [
+                        ContactCreate(
+                            full_name="Alex Chen",
+                            job_title="CTO",
+                            company_name="Example",
+                            email="alex@example.test",
+                            source_urls=[
+                                {
+                                    "url": "https://example.test/team",
+                                    "description": "Current CTO listing",
+                                }
+                            ],
+                            verification_status="PARTIALLY_VERIFIED",
+                        )
+                    ],
+                )
+            assert await transition_workflow_run(
+                sessions,
+                WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY,
+                failed_run_id,
+                failed_execution_id,
+                "FAILED",
+            )
+            failed_detail = await client.get(f"{base}/{failed_run_id}")
+            assert failed_detail.json()["status"] == "FAILED"
+            saved = await client.get(f"{base}/{failed_run_id}/contacts")
+            assert saved.status_code == 200
+            assert saved.json()[0]["full_name"] == "Alex Chen"
+            assert (
+                saved.json()[0]["source_urls"][0]["description"]
+                == "Current CTO listing"
+            )
+            assert (
+                await client.get(f"{base}/{discovery_run_id}/contacts")
+            ).json() == []
+            history = await client.get(base)
+            assert history.status_code == 200
+            assert [item["id"] for item in history.json()] == [
+                str(discovery_run_id),
+                str(failed_run_id),
+            ]
+    finally:
+        allow_dispatch_return.set()
+        app.dependency_overrides.clear()
         await engine.dispose()
 
 
@@ -1585,12 +2073,20 @@ async def test_strategy_delete_serializes_with_discovery_creation_postgres(
             )
             (strategy,) = await service.save_proposed_strategies(
                 started.targets[0].id,
-                [StrategyInput(
-                    name="Concurrency", value_proposition="Benefit", outreach_angle="Angle",
-                    target_roles=[
-                        {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
-                    ],
-                )],
+                [
+                    StrategyInput(
+                        name="Concurrency",
+                        value_proposition="Benefit",
+                        outreach_angle="Angle",
+                        target_roles=[
+                            {
+                                "role": "CTO",
+                                "priority": 1,
+                                "reason": "Technical decisions",
+                            }
+                        ],
+                    )
+                ],
             )
             run_id, strategy_id = started.run.id, strategy.id
             approved = await service.approve_strategy(campaign_id, run_id, strategy_id)
@@ -1631,12 +2127,17 @@ async def test_strategy_delete_serializes_with_discovery_creation_postgres(
             persisted_strategy = await session.get(EngagementStrategy, strategy_id)
             assert (persisted_strategy is None) == (deletion_result is True)
             if persisted_strategy is not None:
-                assert await session.scalar(
-                    select(func.count()).select_from(EngagementContactDiscoveryRun).where(
-                        EngagementContactDiscoveryRun.engagement_strategy_id
-                        == strategy_id
+                assert (
+                    await session.scalar(
+                        select(func.count())
+                        .select_from(EngagementContactDiscoveryRun)
+                        .where(
+                            EngagementContactDiscoveryRun.engagement_strategy_id
+                            == strategy_id
+                        )
                     )
-                ) == 1
+                    == 1
+                )
     finally:
         await engine.dispose()
 
@@ -1698,16 +2199,20 @@ async def test_strategy_generation_persists_proposed_strategy_and_selected_hypot
 
                 engagement_service = EngagementService(session)
                 campaign = await engagement_service.create(
-                    EngagementCreate(name="Generation test", exploration_id=exploration_id)
+                    EngagementCreate(
+                        name="Generation test", exploration_id=exploration_id
+                    )
                 )
                 campaign_id = campaign.id
                 started = await engagement_service.create_run(
                     EngagementRunCreate(
                         engagement_id=campaign_id,
-                        targets=[{
-                            "exploration_company_id": observation_id,
-                            "hypothesis_ids": [hypothesis_id],
-                        }],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_id,
+                                "hypothesis_ids": [hypothesis_id],
+                            }
+                        ],
                         max_strategies=1,
                     )
                 )
@@ -1740,25 +2245,39 @@ async def test_strategy_generation_persists_proposed_strategy_and_selected_hypot
                 with pytest.raises(EngagementConflictError, match="Strategies exist"):
                     await engagement_service.delete_run(campaign_id, run_id)
                 async with session.begin():
-                    assert await session.scalar(
-                        select(EngagementStrategyHypothesis.exploration_hypothesis_id).where(
-                            EngagementStrategyHypothesis.engagement_strategy_id == strategy_id
+                    assert (
+                        await session.scalar(
+                            select(
+                                EngagementStrategyHypothesis.exploration_hypothesis_id
+                            ).where(
+                                EngagementStrategyHypothesis.engagement_strategy_id
+                                == strategy_id
+                            )
                         )
-                    ) == hypothesis_id
-                    assert await session.scalar(
-                        select(func.count()).select_from(EngagementStrategy).where(
-                            EngagementStrategy.engagement_target_id == target_id
+                        == hypothesis_id
+                    )
+                    assert (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(EngagementStrategy)
+                            .where(EngagementStrategy.engagement_target_id == target_id)
                         )
-                    ) == 1
-                    persisted_strategy = await session.get(EngagementStrategy, strategy_id)
+                        == 1
+                    )
+                    persisted_strategy = await session.get(
+                        EngagementStrategy, strategy_id
+                    )
                     assert persisted_strategy is not None
                     assert persisted_strategy.name == "Integration opportunity"
                     assert persisted_strategy.status == "PROPOSED"
-                    assert await session.scalar(
-                        select(func.count()).select_from(WorkflowExecution).where(
-                            WorkflowExecution.run_id == run_id
+                    assert (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(WorkflowExecution)
+                            .where(WorkflowExecution.run_id == run_id)
                         )
-                    ) == 0
+                        == 0
+                    )
                     run = await session.get(EngagementRun, run_id)
                     target = await session.get(EngagementTarget, target_id)
                     assert run is not None and run.status == "QUEUED"
@@ -1767,10 +2286,12 @@ async def test_strategy_generation_persists_proposed_strategy_and_selected_hypot
                 second_run = await engagement_service.create_run(
                     EngagementRunCreate(
                         engagement_id=campaign_id,
-                        targets=[{
-                            "exploration_company_id": observation_id,
-                            "hypothesis_ids": [hypothesis_id],
-                        }],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_id,
+                                "hypothesis_ids": [hypothesis_id],
+                            }
+                        ],
                         max_strategies=1,
                     )
                 )
@@ -1778,7 +2299,9 @@ async def test_strategy_generation_persists_proposed_strategy_and_selected_hypot
                 failing_generation = EngagementStrategyGenerationService(
                     session, ProviderStub()
                 )
-                create_proposed = failing_generation._engagement._strategies.create_proposed
+                create_proposed = (
+                    failing_generation._engagement._strategies.create_proposed
+                )
 
                 async def fail_after_insert(target_id, inputs):
                     await create_proposed(target_id, inputs)
@@ -1789,14 +2312,22 @@ async def test_strategy_generation_persists_proposed_strategy_and_selected_hypot
                     "create_proposed",
                     fail_after_insert,
                 )
-                with pytest.raises(RuntimeError, match="Injected Strategy persistence failure"):
+                with pytest.raises(
+                    RuntimeError, match="Injected Strategy persistence failure"
+                ):
                     await failing_generation.generate_for_target(failing_target_id)
                 async with session.begin():
-                    assert await session.scalar(
-                        select(func.count()).select_from(EngagementStrategy).where(
-                            EngagementStrategy.engagement_target_id == failing_target_id
+                    assert (
+                        await session.scalar(
+                            select(func.count())
+                            .select_from(EngagementStrategy)
+                            .where(
+                                EngagementStrategy.engagement_target_id
+                                == failing_target_id
+                            )
                         )
-                    ) == 0
+                        == 0
+                    )
 
             await outer_transaction.rollback()
     finally:
@@ -1853,15 +2384,19 @@ async def test_concurrent_strategy_generations_only_persist_once(
                 hypothesis_id = hypothesis.id
             engagement_service = EngagementService(setup)
             campaign = await engagement_service.create(
-                EngagementCreate(name="Concurrent generation", exploration_id=exploration_id)
+                EngagementCreate(
+                    name="Concurrent generation", exploration_id=exploration_id
+                )
             )
             started = await engagement_service.create_run(
                 EngagementRunCreate(
                     engagement_id=campaign.id,
-                    targets=[{
-                        "exploration_company_id": observation_id,
-                        "hypothesis_ids": [hypothesis_id],
-                    }],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
                     max_strategies=5,
                 )
             )
@@ -1886,11 +2421,14 @@ async def test_concurrent_strategy_generations_only_persist_once(
         successful = [item for item in outcomes if isinstance(item, list)]
         assert len(successful) == 1 and len(successful[0]) == 1
         async with AsyncSession(engine) as verify, verify.begin():
-            assert await verify.scalar(
-                select(func.count()).select_from(EngagementStrategy).where(
-                    EngagementStrategy.engagement_target_id == target_id
+            assert (
+                await verify.scalar(
+                    select(func.count())
+                    .select_from(EngagementStrategy)
+                    .where(EngagementStrategy.engagement_target_id == target_id)
                 )
-            ) == 1
+                == 1
+            )
     finally:
         await engine.dispose()
 
@@ -1906,14 +2444,17 @@ async def test_engagement_writes_use_current_state_across_sessions(
             AsyncSession(engine, expire_on_commit=False) as second,
             AsyncSession(engine, expire_on_commit=False) as third,
         ):
-            (old_source_id, old_observation_id), (new_source_id, new_observation_id) = (
-                await create_observations(first)
-            )
+            (
+                (old_source_id, old_observation_id),
+                (new_source_id, new_observation_id),
+            ) = await create_observations(first)
 
             service = EngagementService(first)
             other = EngagementService(second)
             engagement = await service.create(
-                EngagementCreate(name="Cross-session campaign", exploration_id=old_source_id)
+                EngagementCreate(
+                    name="Cross-session campaign", exploration_id=old_source_id
+                )
             )
             engagement_id = engagement.id
             moved = await other.update(
@@ -1936,7 +2477,9 @@ async def test_engagement_writes_use_current_state_across_sessions(
             )
             target_id, run_id = started.targets[0].id, started.run.id
             proposal = StrategyInput(
-                name="Proposal", value_proposition="Benefit", outreach_angle="Angle",
+                name="Proposal",
+                value_proposition="Benefit",
+                outreach_angle="Angle",
                 target_roles=[
                     {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
                 ],
@@ -1953,16 +2496,22 @@ async def test_engagement_writes_use_current_state_across_sessions(
                 run = await second.get(EngagementRun, run_id)
                 assert run is not None
                 run.status = "COMPLETED"
-                cached_selection = await other.list_strategies(engagement_id, run_id, target_id)
+                cached_selection = await other.list_strategies(
+                    engagement_id, run_id, target_id
+                )
                 assert cached_selection and cached_selection[0].status == "PROPOSED"
-            (approved,) = await service.finalize_strategy_selection(target_id, [strategy_id])
+            (approved,) = await service.finalize_strategy_selection(
+                target_id, [strategy_id]
+            )
             assert approved.status == "APPROVED"
             with pytest.raises(EngagementConflictError, match="already exist"):
                 await competing.save_proposed_strategies(target_id, [proposal])
             with pytest.raises(EngagementConflictError, match="already been finalized"):
                 await other.finalize_strategy_selection(target_id, [])
             async with third.begin():
-                persisted = await competing.list_strategies(engagement_id, run_id, target_id)
+                persisted = await competing.list_strategies(
+                    engagement_id, run_id, target_id
+                )
             assert persisted and [(item.id, item.status) for item in persisted] == [
                 (strategy_id, "APPROVED")
             ]
@@ -1972,15 +2521,21 @@ async def test_engagement_writes_use_current_state_across_sessions(
                 ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
             )
             contact = await contacts.create_contact(
-                discovery.id, ContactCreate(full_name="Example", verification_status="UNVERIFIED")
+                discovery.id,
+                ContactCreate(full_name="Example", verification_status="UNVERIFIED"),
             )
             draft = await contacts.create_draft(
                 discovery.id,
                 contact.id,
-                OutreachDraftCreate(message_type="INITIAL", channel="EMAIL", body="Original"),
+                OutreachDraftCreate(
+                    message_type="INITIAL", channel="EMAIL", body="Original"
+                ),
             )
             edited = await EngagementContactService(second).update_draft(
-                discovery.id, contact.id, draft.id, OutreachDraftUpdate(body="Replacement")
+                discovery.id,
+                contact.id,
+                draft.id,
+                OutreachDraftUpdate(body="Replacement"),
             )
             assert edited is not None and edited.body == "Replacement"
             assert draft.body == "Original"
@@ -2010,22 +2565,30 @@ async def test_campaign_reparenting_tracks_current_run_count(
             (source_a, _), (source_b, observation_id) = await create_observations(first)
             service = EngagementService(first, settings=configured)
             other = EngagementService(second, settings=defaults)
-            campaign = await service.create(EngagementCreate(name="Reparent", exploration_id=source_a))
+            campaign = await service.create(
+                EngagementCreate(name="Reparent", exploration_id=source_a)
+            )
             campaign_id = campaign.id
             assert not hasattr(campaign, "sealed_at")
             assert "sealed_at" not in Engagement.__table__.c
-            moved = await other.update(campaign_id, EngagementUpdate(exploration_id=source_b))
+            moved = await other.update(
+                campaign_id, EngagementUpdate(exploration_id=source_b)
+            )
             assert moved and moved.exploration_id == source_b
             run_data = EngagementRunCreate(
                 engagement_id=campaign_id,
                 targets=[{"exploration_company_id": observation_id}],
             )
 
-            async def fail_after_insert(target_id: UUID, hypothesis_ids: list[UUID]) -> None:
+            async def fail_after_insert(
+                target_id: UUID, hypothesis_ids: list[UUID]
+            ) -> None:
                 raise RuntimeError("Injected first Run failure")
 
             with monkeypatch.context() as patches:
-                patches.setattr(service._runs, "create_target_hypotheses", fail_after_insert)
+                patches.setattr(
+                    service._runs, "create_target_hypotheses", fail_after_insert
+                )
                 with pytest.raises(RuntimeError, match="Injected first Run failure"):
                     await service.create_run(run_data)
             async with observer.begin():
@@ -2042,23 +2605,31 @@ async def test_campaign_reparenting_tracks_current_run_count(
                 await release.wait()
 
             async def capture_lock(engagement_id: UUID) -> Engagement | None:
-                update_pid.set_result(await second.scalar(select(func.pg_backend_pid())))
+                update_pid.set_result(
+                    await second.scalar(select(func.pg_backend_pid()))
+                )
                 return await lock_campaign(engagement_id)
 
             async def expect_conflict() -> None:
                 with pytest.raises(EngagementConflictError, match="Runs exist"):
-                    await other.update(campaign_id, EngagementUpdate(exploration_id=source_a))
+                    await other.update(
+                        campaign_id, EngagementUpdate(exploration_id=source_a)
+                    )
 
             with monkeypatch.context() as patches:
                 patches.setattr(service._runs, "create_target_hypotheses", pause_run)
-                patches.setattr(other._engagements, "get_by_id_for_update", capture_lock)
+                patches.setattr(
+                    other._engagements, "get_by_id_for_update", capture_lock
+                )
                 async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
                     run_task = tasks.create_task(service.create_run(run_data))
                     await ready.wait()
                     tasks.create_task(expect_conflict())
                     pid = await update_pid
                     async with observer.begin():
-                        while not await observer.scalar(select(func.pg_blocking_pids(pid))):
+                        while not await observer.scalar(
+                            select(func.pg_blocking_pids(pid))
+                        ):
                             await asyncio.sleep(0.01)
                     release.set()
             first_run = run_task.result().run
@@ -2066,8 +2637,12 @@ async def test_campaign_reparenting_tracks_current_run_count(
 
             second_run = await service.create_run(run_data)
             with pytest.raises(EngagementConflictError, match="Runs exist"):
-                await other.update(campaign_id, EngagementUpdate(exploration_id=source_a))
-            noop = await other.update(campaign_id, EngagementUpdate(exploration_id=source_b, name="Renamed"))
+                await other.update(
+                    campaign_id, EngagementUpdate(exploration_id=source_a)
+                )
+            noop = await other.update(
+                campaign_id, EngagementUpdate(exploration_id=source_b, name="Renamed")
+            )
             assert noop and noop.name == "Renamed"
             explicit = await service.create_run(
                 EngagementRunCreate(
@@ -2077,18 +2652,31 @@ async def test_campaign_reparenting_tracks_current_run_count(
                 )
             )
             assert explicit.run.max_strategies == 3
-            default_run = await EngagementService(second, settings=defaults).create_run(run_data)
+            default_run = await EngagementService(second, settings=defaults).create_run(
+                run_data
+            )
             assert default_run.run.max_strategies == 5
-            for run_id in (first_run.id, second_run.run.id, explicit.run.id, default_run.run.id):
+            for run_id in (
+                first_run.id,
+                second_run.run.id,
+                explicit.run.id,
+                default_run.run.id,
+            ):
                 assert await service.delete_run(campaign_id, run_id)
                 if run_id == first_run.id:
                     with pytest.raises(EngagementConflictError, match="Runs exist"):
-                        await other.update(campaign_id, EngagementUpdate(exploration_id=source_a))
-            reparented = await other.update(campaign_id, EngagementUpdate(exploration_id=source_a, description="Updated"))
+                        await other.update(
+                            campaign_id, EngagementUpdate(exploration_id=source_a)
+                        )
+            reparented = await other.update(
+                campaign_id,
+                EngagementUpdate(exploration_id=source_a, description="Updated"),
+            )
             assert reparented and reparented.exploration_id == source_a
             assert reparented.description == "Updated"
     finally:
         await engine.dispose()
+
 
 @pytest.mark.asyncio
 async def test_exploration_deletion_conflicts_with_engagement_without_runs(
@@ -2098,17 +2686,25 @@ async def test_exploration_deletion_conflicts_with_engagement_without_runs(
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
             async with session.begin():
-                exploration = Exploration(name="Pre-run source", business_context="Context")
+                exploration = Exploration(
+                    name="Pre-run source", business_context="Context"
+                )
                 session.add(exploration)
                 await session.flush()
                 exploration_id = exploration.id
             engagements = EngagementService(session)
             engagement = await engagements.create(
-                EngagementCreate(name="References source", exploration_id=exploration_id)
+                EngagementCreate(
+                    name="References source", exploration_id=exploration_id
+                )
             )
             engagement_id = engagement.id
-            explorations = ExplorationService(session, MagicMock(spec=ObligationGenerator))
-            with pytest.raises(ExplorationLifecycleConflictError, match="Engagement Campaigns"):
+            explorations = ExplorationService(
+                session, MagicMock(spec=ObligationGenerator)
+            )
+            with pytest.raises(
+                ExplorationLifecycleConflictError, match="Engagement Campaigns"
+            ):
                 await explorations.delete(exploration_id)
             assert await engagements.delete(engagement_id)
             assert await explorations.delete(exploration_id)

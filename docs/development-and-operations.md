@@ -75,6 +75,10 @@ constraints are defined in `config.py` and `.env.example`):
   or graph resume. A batch committed before worker loss remains persisted;
   reconciliation marks that run failed, and a deliberate repeat uses a new
   Discovery Run.
+- Contact Discovery API creation and execution are separate operations. Run
+  status is read from the persisted Discovery Run; clients poll its nested
+  detail endpoint after receiving HTTP `202` from execution scheduling. API
+  reads do not call search, fetch, or LLM providers.
 - Frontend backend origin: `BACKEND_API_URL` (server-side only).
 
 Do not copy values from environment files into docs. The frontend package name
