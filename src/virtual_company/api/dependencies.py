@@ -23,6 +23,10 @@ from virtual_company.services import (
     create_configured_obligation_generator,
 )
 from virtual_company.services.engagement_contact import EngagementContactService
+from virtual_company.services.engagement_outreach_generation import (
+    EngagementOutreachGenerationService,
+    create_configured_engagement_outreach_generation_service,
+)
 from virtual_company.tools import (
     WebFetchTool,
     WebSearchTool,
@@ -49,6 +53,13 @@ def get_engagement_contact_service(
 ) -> EngagementContactService:
     """Build the Contact Discovery application service for this request."""
     return EngagementContactService(session)
+
+
+def get_engagement_outreach_generation_service(
+    session: SessionDependency,
+) -> EngagementOutreachGenerationService:
+    """Build the configured synchronous Outreach Generation service."""
+    return create_configured_engagement_outreach_generation_service(session)
 
 
 def get_exploration_service(session: SessionDependency) -> ExplorationService:

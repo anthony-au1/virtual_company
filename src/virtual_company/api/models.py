@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from virtual_company.domain.engagement.contracts import (
     DEFAULT_ENGAGEMENT_STRATEGIES,
     ContactDiscoveryRunStatus,
+    OutreachChannel,
+    OutreachMessageType,
     VerificationStatus,
 )
 from virtual_company.domain.engagement.dtos import (
@@ -248,6 +250,92 @@ class EngagementContactResponse(BaseModel):
     verification_status: VerificationStatus
     created_at: datetime
     updated_at: datetime
+
+
+class OutreachDraftGenerationRequest(BaseModel):
+    """Request to generate independent drafts for selected run contacts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    contact_ids: list[UUID] = Field(min_length=1, max_length=10)
+    message_type: OutreachMessageType
+    channel: OutreachChannel
+
+    @model_validator(mode="after")
+    def reject_duplicate_contacts(self) -> OutreachDraftGenerationRequest:
+        if len(self.contact_ids) != len(set(self.contact_ids)):
+            raise ValueError("contact_ids must not contain duplicates")
+        return self
+
+
+class OutreachDraftResponse(BaseModel):
+    """Persisted outreach draft and owning contact/run identifiers."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    contact_id: UUID
+    contact_discovery_run_id: UUID
+    message_type: OutreachMessageType
+    channel: OutreachChannel
+    subject: str | None
+    body: str
+    reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OutreachDraftFailureResponse(BaseModel):
+    """Safe per-contact failure returned for partial generation results."""
+
+    contact_id: UUID
+    error_category: str
+    error: str
+
+
+class OutreachDraftGenerationResponse(BaseModel):
+    """Persisted successful drafts and safe failures from one generation batch."""
+
+    contact_discovery_run_id: UUID
+    requested_count: int
+    successful_count: int
+    failed_count: int
+    drafts: list[OutreachDraftResponse]
+    failures: list[OutreachDraftFailureResponse]
+
+
+class OutreachDraftListResponse(BaseModel):
+    """Paginated persisted drafts for a Contact Discovery Run."""
+
+    items: list[OutreachDraftResponse]
+    total: int
+    limit: int
+    offset: int
+
+
+class OutreachDraftUpdateRequest(BaseModel):
+    """Editable fields for a persisted outreach draft."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject: str | None = Field(default=None, max_length=200)
+    body: str | None = Field(default=None, max_length=4000)
+    reason: str | None = Field(default=None, max_length=600)
+
+    @model_validator(mode="after")
+    def validate_patch_fields(self) -> OutreachDraftUpdateRequest:
+        if not self.model_fields_set:
+            raise ValueError("at least one draft field must be provided")
+        for field_name in {"subject", "body", "reason"} & self.model_fields_set:
+            value = getattr(self, field_name)
+            if isinstance(value, str):
+                value = value.strip()
+                if not value and field_name != "reason":
+                    raise ValueError(f"{field_name} must not be empty")
+                setattr(self, field_name, value or None)
+        if "body" in self.model_fields_set and self.body is None:
+            raise ValueError("body cannot be null")
+        return self
 
 
 class ExplorationRunStartRequest(BaseModel):

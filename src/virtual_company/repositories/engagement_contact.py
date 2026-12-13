@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from virtual_company.db.models import (
@@ -254,6 +254,57 @@ class EngagementContactRepository:
                 EngagementOutreachDraft.created_at.asc(),
                 EngagementOutreachDraft.id.asc(),
             )
+        )
+        return list(await self._session.scalars(statement))
+
+    async def list_drafts_for_run(
+        self, run_id: UUID, *, limit: int, offset: int
+    ) -> tuple[list[EngagementOutreachDraft], int]:
+        base = select(EngagementOutreachDraft).join(EngagementContact).where(
+            EngagementContact.discovery_run_id == run_id
+        )
+        total = int(
+            await self._session.scalar(
+                select(func.count()).select_from(base.subquery())
+            )
+            or 0
+        )
+        statement = base.order_by(
+            EngagementOutreachDraft.created_at.desc(),
+            EngagementOutreachDraft.id.desc(),
+        ).limit(limit).offset(offset)
+        return list(await self._session.scalars(statement)), total
+
+    async def get_draft_for_run(
+        self, draft_id: UUID, run_id: UUID, *, for_update: bool = False
+    ) -> EngagementOutreachDraft | None:
+        statement = (
+            select(EngagementOutreachDraft)
+            .join(EngagementContact)
+            .where(
+                EngagementOutreachDraft.id == draft_id,
+                EngagementContact.discovery_run_id == run_id,
+            )
+        )
+        if for_update:
+            statement = statement.with_for_update().execution_options(
+                populate_existing=True
+            )
+        return await self._session.scalar(statement)
+
+    async def get_drafts_for_run_ids(
+        self, run_id: UUID, draft_ids: list[UUID]
+    ) -> list[EngagementOutreachDraft]:
+        if not draft_ids:
+            return []
+        statement = (
+            select(EngagementOutreachDraft)
+            .join(EngagementContact)
+            .where(
+                EngagementContact.discovery_run_id == run_id,
+                EngagementOutreachDraft.id.in_(draft_ids),
+            )
+            .order_by(EngagementOutreachDraft.created_at.desc(), EngagementOutreachDraft.id.desc())
         )
         return list(await self._session.scalars(statement))
 

@@ -1233,6 +1233,37 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                     len(await contact_service.list_drafts(discovery_id, contact_id))
                     == 2
                 )
+            run_drafts, run_draft_count = await contact_service.list_drafts_for_run(
+                discovery_id, limit=1, offset=0
+            )
+            all_contact_drafts = await contact_service.list_drafts(
+                discovery_id, contact_id
+            )
+            assert run_draft_count == 2
+            assert len(run_drafts) == 1
+            assert run_drafts[0].id == max(
+                all_contact_drafts,
+                key=lambda item: (item.created_at, str(item.id)),
+            ).id
+            assert await contact_service.get_draft_for_run(
+                discovery_id, generated_draft_id
+            )
+            batch_loaded_drafts = await contact_service.get_drafts_for_run_ids(
+                discovery_id, [generated_draft_id]
+            )
+            assert [item.id for item in batch_loaded_drafts] == [generated_draft_id]
+            assert await contact_service.list_drafts_for_run(
+                repeat_discovery_id, limit=10, offset=0
+            ) == ([], 0)
+
+            await session.commit()
+            edited_generated_draft = await contact_service.update_draft_for_run(
+                discovery_id,
+                generated_draft_id,
+                OutreachDraftUpdate(reason="Edited user-facing explanation"),
+            )
+            assert edited_generated_draft is not None
+            assert edited_generated_draft.reason == "Edited user-facing explanation"
 
             with pytest.raises(EngagementConflictError):
                 await contact_service.delete_contact(discovery_id, contact_id)

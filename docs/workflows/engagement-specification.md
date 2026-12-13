@@ -464,10 +464,59 @@ result is saved as a new draft row. `reason` is nullable for manual drafts and
 contains a concise, user-facing explanation for generated drafts; it describes
 the selected angle and its relation to the recipient role and approved Strategy
 or Evidence. It is not private chain-of-thought and is not a claim of additional
-evidence. Existing edits continue to change subject/body, not the generated
-reason. The generation role uses dedicated provider/model settings, defaults
-to OpenAI `gpt-6.1-terra`, and uses low reasoning effort for OpenAI only.
+evidence. The Phase 7B API permits editing subject, body, and reason while
+preserving message type, channel, and ownership. The generation role uses
+dedicated provider/model settings, defaults to OpenAI `gpt-6.1-terra`, and
+uses low reasoning effort for OpenAI only.
 Anthropic uses the same role with its configured Anthropic model.
+
+#### Phase 7B Outreach Draft API
+
+The Phase 7B API is nested beneath the owning Campaign, Engagement Run,
+Strategy, and Contact Discovery Run. It exposes:
+
+| Method   | Path suffix                                                             | Success | Behavior                                                       |
+|----------|-------------------------------------------------------------------------|--------:|----------------------------------------------------------------|
+| `POST`   | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/generate`   |   `200` | Synchronously generate drafts for selected contacts            |
+| `GET`    | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts`            |   `200` | List persisted drafts, newest first, with `limit` and `offset` |
+| `GET`    | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `200` | Retrieve one draft                                             |
+| `PATCH`  | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `200` | Edit subject, body, or reason                                  |
+| `DELETE` | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `204` | Delete only that draft                                         |
+
+Generation reuses the synchronous Phase 7A service. The request supplies
+`contact_ids`, `message_type` (`INITIAL` or `FOLLOW_UP`), and `channel`
+(`EMAIL` or `LINKEDIN`). The response includes persisted draft records,
+aggregate counts, and safe per-contact failures; a failed contact does not
+discard successful drafts. Generation remains bounded by the existing batch
+limit and provider controls. CRUD reads and edits never invoke an LLM.
+
+Draft listing returns `{items, total, limit, offset}` with stable newest-first
+ordering. PATCH is partial: omitted fields remain unchanged, body cannot be
+empty or null, and explicit null is accepted for nullable reason and LinkedIn
+subject. Email drafts require a nonempty subject; LinkedIn drafts must have no
+subject. Subject, body, and reason are limited to 200, 4,000, and 600
+characters. Message type, channel, contact, and run ownership are immutable.
+These endpoints manage drafts only; they do not send email or LinkedIn messages.
+
+Example generation request:
+
+```json
+{
+  "contact_ids": [
+    "<contact-uuid>"
+  ],
+  "message_type": "INITIAL",
+  "channel": "EMAIL"
+}
+```
+
+The response includes `drafts` containing persisted draft fields and `failures`
+containing the contact ID, safe error category, and safe message for each
+failed contact, plus requested/successful/failed counts. Unknown nested
+resources or drafts return `404`; ineligible generation returns `409`; invalid
+requests or edits return `422`. Listing validates `limit` from 1 to 100 and
+nonnegative `offset`. PATCH rejects immutable fields and follows ordinary
+FastAPI request validation for malformed values.
 
 On the Contact Discovery Details page, show drafts in a table and allow users
 to open and edit subject/body in a simple text field or textarea, save, copy,

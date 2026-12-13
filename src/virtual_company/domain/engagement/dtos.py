@@ -191,8 +191,9 @@ class OutreachGenerationBatchResult(_EngagementInput):
 
 
 class OutreachDraftUpdate(_EngagementInput):
-    subject: str | None = None
-    body: str | None = None
+    subject: str | None = Field(default=None, max_length=200)
+    body: str | None = Field(default=None, max_length=4000)
+    reason: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
     def require_body_and_prevent_null_body(self) -> OutreachDraftUpdate:

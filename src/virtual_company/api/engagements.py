@@ -12,7 +12,9 @@ from redis.exceptions import ResponseError
 from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import (
+    SessionDependency,
     get_engagement_contact_service,
+    get_engagement_outreach_generation_service,
     get_engagement_service,
 )
 from virtual_company.api.models import (
@@ -29,8 +31,14 @@ from virtual_company.api.models import (
     EngagementStrategyResponse,
     EngagementStrategyTargetRoleResponse,
     EngagementUpdateRequest,
+    OutreachDraftFailureResponse,
+    OutreachDraftGenerationRequest,
+    OutreachDraftGenerationResponse,
+    OutreachDraftListResponse,
+    OutreachDraftResponse,
+    OutreachDraftUpdateRequest,
 )
-from virtual_company.db.models import EngagementStrategy
+from virtual_company.db.models import EngagementOutreachDraft, EngagementStrategy
 from virtual_company.domain.engagement.contracts import (
     ContactDiscoveryTargetRolesRequiredError,
     EngagementConflictError,
@@ -43,11 +51,16 @@ from virtual_company.domain.engagement.dtos import (
     EngagementCreate,
     EngagementRunCreate,
     EngagementUpdate,
+    OutreachDraftUpdate,
+    OutreachGenerationRequest,
 )
 from virtual_company.services import EngagementService
 from virtual_company.services.engagement_contact import (
     EngagementContactDiscoveryDispatchError,
     EngagementContactService,
+)
+from virtual_company.services.engagement_outreach_generation import (
+    EngagementOutreachGenerationService,
 )
 from virtual_company.task_queue.tasks import execute_workflow
 from virtual_company.task_queue.workflow_types import WorkflowType
@@ -59,6 +72,10 @@ EngagementServiceDependency = Annotated[
 ]
 EngagementContactServiceDependency = Annotated[
     EngagementContactService, Depends(get_engagement_contact_service)
+]
+EngagementOutreachGenerationServiceDependency = Annotated[
+    EngagementOutreachGenerationService,
+    Depends(get_engagement_outreach_generation_service),
 ]
 
 
@@ -725,3 +742,219 @@ async def list_contact_discovery_contacts(
     return [
         EngagementContactResponse.model_validate(item) for item in discovery_contacts
     ]
+
+
+async def _require_nested_discovery_run(
+    service: EngagementContactService,
+    strategy_id: UUID,
+    discovery_run_id: UUID,
+) -> None:
+    if (
+        await service.get_discovery_run_for_strategy(discovery_run_id, strategy_id)
+        is None
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Contact Discovery Run not found",
+        )
+
+
+def _outreach_draft_response(
+    draft: EngagementOutreachDraft, discovery_run_id: UUID
+) -> OutreachDraftResponse:
+    return OutreachDraftResponse(
+        id=draft.id,
+        contact_id=draft.engagement_contact_id,
+        contact_discovery_run_id=discovery_run_id,
+        message_type=draft.message_type,
+        channel=draft.channel,
+        subject=draft.subject,
+        body=draft.body,
+        reason=draft.reason,
+        created_at=draft.created_at,
+        updated_at=draft.updated_at,
+    )
+
+
+@router.post(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/generate",
+    response_model=OutreachDraftGenerationResponse,
+    status_code=status.HTTP_200_OK,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Nested resource not found"},
+        status.HTTP_409_CONFLICT: {"description": "Run or Strategy is not eligible"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid generation request"},
+    },
+    summary="Generate Outreach Drafts",
+    description=(
+        "Synchronously generate independent drafts for selected contacts. Each "
+        "successful draft is persisted; contact-level failures are returned in "
+        "the response. This operation does not send messages."
+    ),
+)
+async def generate_outreach_drafts(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    discovery_run_id: UUID,
+    payload: OutreachDraftGenerationRequest,
+    service: EngagementServiceDependency,
+    contacts: EngagementContactServiceDependency,
+    generator: EngagementOutreachGenerationServiceDependency,
+    session: SessionDependency,
+) -> OutreachDraftGenerationResponse:
+    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
+    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
+    request = OutreachGenerationRequest(
+        contact_discovery_run_id=discovery_run_id,
+        **payload.model_dump(),
+    )
+    # Nested ownership reads autobegin a read-only transaction on the request
+    # session. End it before Phase 7A opens its validation transaction and calls
+    # external providers.
+    await session.commit()
+    try:
+        result = await generator.generate(request)
+    except EngagementNotFoundError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except EngagementOwnershipError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except EngagementConflictError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except EngagementValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    draft_ids = [item.draft_id for item in result.results if item.draft_id is not None]
+    persisted = await contacts.get_drafts_for_run_ids(discovery_run_id, draft_ids)
+    by_id = {draft.id: draft for draft in persisted}
+    if len(by_id) != len(draft_ids):
+        raise RuntimeError("A generated Outreach Draft could not be reloaded")
+    drafts = [
+        _outreach_draft_response(by_id[item.draft_id], discovery_run_id)
+        for item in result.results
+        if item.draft_id in by_id
+    ]
+    failures = [
+        OutreachDraftFailureResponse(
+            contact_id=item.contact_id,
+            error_category=item.error_category or "generation_error",
+            error=item.error_message or "Draft generation could not be completed.",
+        )
+        for item in result.results
+        if item.draft_id is None
+    ]
+    return OutreachDraftGenerationResponse(
+        contact_discovery_run_id=discovery_run_id,
+        requested_count=result.requested_count,
+        successful_count=len(drafts),
+        failed_count=len(failures),
+        drafts=drafts,
+        failures=failures,
+    )
+
+
+@router.get(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts",
+    response_model=OutreachDraftListResponse,
+    summary="List Outreach Drafts for a Contact Discovery Run",
+)
+async def list_outreach_drafts(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    discovery_run_id: UUID,
+    contacts: EngagementContactServiceDependency,
+    service: EngagementServiceDependency,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> OutreachDraftListResponse:
+    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
+    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
+    drafts, total = await contacts.list_drafts_for_run(
+        discovery_run_id, limit=limit, offset=offset
+    )
+    return OutreachDraftListResponse(
+        items=[_outreach_draft_response(item, discovery_run_id) for item in drafts],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}",
+    response_model=OutreachDraftResponse,
+    responses={status.HTTP_404_NOT_FOUND: {"description": "Outreach Draft not found"}},
+)
+async def get_outreach_draft(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    discovery_run_id: UUID,
+    draft_id: UUID,
+    service: EngagementServiceDependency,
+    contacts: EngagementContactServiceDependency,
+) -> OutreachDraftResponse:
+    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
+    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
+    draft = await contacts.get_draft_for_run(discovery_run_id, draft_id)
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Outreach Draft not found")
+    return _outreach_draft_response(draft, discovery_run_id)
+
+
+@router.patch(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}",
+    response_model=OutreachDraftResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Outreach Draft not found"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid draft content"},
+    },
+)
+async def update_outreach_draft(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    discovery_run_id: UUID,
+    draft_id: UUID,
+    payload: OutreachDraftUpdateRequest,
+    service: EngagementServiceDependency,
+    contacts: EngagementContactServiceDependency,
+    session: SessionDependency,
+) -> OutreachDraftResponse:
+    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
+    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
+    await session.commit()
+    try:
+        draft = await contacts.update_draft_for_run(
+            discovery_run_id,
+            draft_id,
+            OutreachDraftUpdate(**payload.model_dump(exclude_unset=True)),
+        )
+    except EngagementValidationError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    if draft is None:
+        raise HTTPException(status_code=404, detail="Outreach Draft not found")
+    return _outreach_draft_response(draft, discovery_run_id)
+
+
+@router.delete(
+    "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    responses={status.HTTP_404_NOT_FOUND: {"description": "Outreach Draft not found"}},
+)
+async def delete_outreach_draft(
+    engagement_id: UUID,
+    run_id: UUID,
+    strategy_id: UUID,
+    discovery_run_id: UUID,
+    draft_id: UUID,
+    service: EngagementServiceDependency,
+    contacts: EngagementContactServiceDependency,
+    session: SessionDependency,
+) -> None:
+    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
+    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
+    await session.commit()
+    if not await contacts.delete_draft_for_run(discovery_run_id, draft_id):
+        raise HTTPException(status_code=404, detail="Outreach Draft not found")

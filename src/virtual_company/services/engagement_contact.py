@@ -18,6 +18,8 @@ from virtual_company.domain.engagement.contracts import (
     EngagementNotFoundError,
     EngagementOwnershipError,
     EngagementStrategyStatus,
+    EngagementValidationError,
+    OutreachChannel,
 )
 from virtual_company.domain.engagement.dtos import (
     ContactCreate,
@@ -316,6 +318,69 @@ class EngagementContactService:
                 "Contact does not belong to the requested Contact Discovery Run"
             )
         return await self._contacts.list_drafts(contact_id)
+
+    async def list_drafts_for_run(
+        self, run_id: UUID, *, limit: int, offset: int
+    ) -> tuple[list[EngagementOutreachDraft], int]:
+        if await self._contacts.get_discovery_run(run_id) is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        return await self._contacts.list_drafts_for_run(
+            run_id, limit=limit, offset=offset
+        )
+
+    async def get_drafts_for_run_ids(
+        self, run_id: UUID, draft_ids: list[UUID]
+    ) -> list[EngagementOutreachDraft]:
+        return await self._contacts.get_drafts_for_run_ids(run_id, draft_ids)
+
+    async def get_draft_for_run(
+        self, run_id: UUID, draft_id: UUID
+    ) -> EngagementOutreachDraft | None:
+        if await self._contacts.get_discovery_run(run_id) is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        return await self._contacts.get_draft_for_run(draft_id, run_id)
+
+    async def update_draft_for_run(
+        self, run_id: UUID, draft_id: UUID, data: OutreachDraftUpdate
+    ) -> EngagementOutreachDraft | None:
+        async with self._session.begin():
+            if await self._contacts.get_discovery_run_for_update(run_id) is None:
+                raise EngagementNotFoundError("Contact Discovery Run not found")
+            draft = await self._contacts.get_draft_for_run(
+                draft_id, run_id, for_update=True
+            )
+            if draft is None:
+                return None
+            subject = data.subject if "subject" in data.model_fields_set else draft.subject
+            channel = OutreachChannel(draft.channel)
+            if channel is OutreachChannel.EMAIL and not subject:
+                raise EngagementValidationError("EMAIL drafts require a subject")
+            if channel is OutreachChannel.LINKEDIN and subject is not None:
+                raise EngagementValidationError("LINKEDIN drafts must not have a subject")
+            updated = await self._contacts.update_draft(draft, data)
+        get_observability().event(
+            "engagement_outreach_draft_updated",
+            engagement_contact_id=str(updated.engagement_contact_id),
+            engagement_outreach_draft_id=str(draft_id),
+        )
+        return updated
+
+    async def delete_draft_for_run(self, run_id: UUID, draft_id: UUID) -> bool:
+        async with self._session.begin():
+            if await self._contacts.get_discovery_run_for_update(run_id) is None:
+                raise EngagementNotFoundError("Contact Discovery Run not found")
+            draft = await self._contacts.get_draft_for_run(
+                draft_id, run_id, for_update=True
+            )
+            if draft is None:
+                return False
+            await self._contacts.delete_draft(draft)
+        get_observability().event(
+            "engagement_outreach_draft_deleted",
+            engagement_contact_id=str(draft.engagement_contact_id),
+            engagement_outreach_draft_id=str(draft_id),
+        )
+        return True
 
     async def get_draft(
         self, run_id: UUID, contact_id: UUID, draft_id: UUID

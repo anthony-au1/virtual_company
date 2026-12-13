@@ -7,7 +7,21 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from virtual_company.config import Settings
+from virtual_company.config import Settings as _Settings
+
+
+class Settings(_Settings):
+    """Settings test wrapper that ignores the developer's dotenv file."""
+
+    def __init__(self, **values: object) -> None:
+        values.setdefault("_env_file", None)
+        super().__init__(**values)
+
+
+@pytest.fixture(autouse=True)
+def isolate_settings_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for field_name in Settings.model_fields:
+        monkeypatch.delenv(field_name.upper(), raising=False)
 
 
 def test_json_logging_is_default_for_machine_readable_research_reports(
@@ -106,7 +120,7 @@ def test_qualification_fact_extraction_model_reads_environment_override(
     assert Settings().openai_qualification_fact_extraction_model == "gpt-6.1-terra"
 
 
-def test_engagement_contact_discovery_settings_are_optional_and_read_environment(
+def test_engagement_contact_discovery_settings_have_dedicated_defaults_and_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     env_names = (
@@ -119,8 +133,8 @@ def test_engagement_contact_discovery_settings_are_optional_and_read_environment
 
     defaults = Settings()
     assert defaults.llm_engagement_contact_discovery_provider is None
-    assert defaults.openai_engagement_contact_discovery_model is None
-    assert defaults.anthropic_engagement_contact_discovery_model is None
+    assert defaults.openai_engagement_contact_discovery_model == "gpt-6-luna"
+    assert defaults.anthropic_engagement_contact_discovery_model == "claude-sonnet-5"
 
     monkeypatch.setenv("LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER", "anthropic")
     monkeypatch.setenv(

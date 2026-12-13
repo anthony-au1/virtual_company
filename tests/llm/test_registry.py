@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from pydantic import SecretStr
 
-from virtual_company.config import Settings
+from virtual_company.config import Settings as _Settings
 from virtual_company.llm import (
     AnthropicProvider,
     LLMConfigurationError,
@@ -13,6 +13,24 @@ from virtual_company.llm import (
     LLMRole,
     OpenAIProvider,
 )
+
+
+class Settings(_Settings):
+    """Settings test wrapper that ignores the developer's dotenv file."""
+
+    def __init__(self, **values: object) -> None:
+        values.setdefault("_env_file", None)
+        super().__init__(**values)
+
+
+@pytest.fixture(autouse=True)
+def isolate_settings_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    for field_name in Settings.model_fields:
+        monkeypatch.delenv(field_name.upper(), raising=False)
+    monkeypatch.setattr(
+        "virtual_company.llm.openai_provider.get_settings",
+        lambda: Settings(),
+    )
 
 
 def test_default_roles_resolve_to_openai_terra_and_luna() -> None:
@@ -44,7 +62,7 @@ def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles(
     assert strategy_generation.model == "gpt-6.1-terra"
 
 
-def test_outreach_generation_has_dedicated_terra_role_and_low_reasoning() -> None:
+def test_outreach_generation_uses_global_reasoning_effort() -> None:
     registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
     outreach = registry.for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)
     strategy = registry.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
@@ -52,8 +70,23 @@ def test_outreach_generation_has_dedicated_terra_role_and_low_reasoning() -> Non
     assert isinstance(outreach, OpenAIProvider)
     assert outreach.role == "engagement_outreach_generation"
     assert outreach.model == "gpt-6.1-terra"
-    assert outreach._reasoning_effort == "low"
+    assert outreach._reasoning_effort is None
     assert strategy._reasoning_effort is None
+
+    configured = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_reasoning_effort="low",
+            openai_research_reasoning_effort="high",
+        )
+    )
+    assert configured.for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)._reasoning_effort == (
+        "low"
+    )
+    assert configured.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)._reasoning_effort == (
+        "low"
+    )
+    assert configured.for_role(LLMRole.RESEARCH)._reasoning_effort == "high"
 
 
 def test_outreach_generation_supports_anthropic_provider_and_model_override() -> None:
@@ -141,7 +174,7 @@ def test_contact_discovery_provider_override_is_independent_of_extraction() -> N
     assert extraction.model == "gpt-6-luna"
 
 
-def test_contact_discovery_openai_model_override_and_extraction_fallback() -> None:
+def test_contact_discovery_openai_model_is_independent_of_extraction_model() -> None:
     dedicated = LLMRegistry(
         Settings(
             openai_api_key=SecretStr("test-key"),
@@ -159,10 +192,10 @@ def test_contact_discovery_openai_model_override_and_extraction_fallback() -> No
     assert isinstance(dedicated, OpenAIProvider)
     assert dedicated.model == "custom-contact-model"
     assert isinstance(fallback, OpenAIProvider)
-    assert fallback.model == "custom-extraction-model"
+    assert fallback.model == "gpt-6-luna"
 
 
-def test_contact_discovery_anthropic_model_override_and_shared_fallback() -> None:
+def test_contact_discovery_anthropic_model_is_independent_of_shared_model() -> None:
     dedicated = LLMRegistry(
         Settings(
             anthropic_api_key=SecretStr("test-key"),
@@ -182,7 +215,7 @@ def test_contact_discovery_anthropic_model_override_and_shared_fallback() -> Non
     assert isinstance(dedicated, AnthropicProvider)
     assert dedicated.model == "contact-anthropic-model"
     assert isinstance(fallback, AnthropicProvider)
-    assert fallback.model == "shared-anthropic-model"
+    assert fallback.model == "claude-sonnet-5"
 
 
 def test_qualification_fact_extraction_has_an_independent_model() -> None:
@@ -203,22 +236,34 @@ def test_qualification_fact_extraction_has_an_independent_model() -> None:
     assert extraction._model == "gpt-6-luna"
 
 
-@pytest.mark.parametrize("dedicated_model", [None, ""])
-def test_qualification_fact_extraction_falls_back_to_shared_extraction_model(
-    dedicated_model: str | None,
-) -> None:
+def test_qualification_fact_extraction_keeps_its_dedicated_model() -> None:
     registry = LLMRegistry(
         Settings(
             openai_api_key=SecretStr("test-key"),
             openai_extraction_model="custom-extraction-model",
-            openai_qualification_fact_extraction_model=dedicated_model,
         )
     )
 
     provider = registry.for_role(LLMRole.QUALIFICATION_FACT_EXTRACTION)
 
     assert isinstance(provider, OpenAIProvider)
-    assert provider._model == "custom-extraction-model"
+    assert provider._model == "gpt-6.1-terra"
+
+
+def test_qualification_fact_extraction_rejects_missing_or_blank_dedicated_model() -> None:
+    from pydantic import ValidationError
+
+    with pytest.raises(ValidationError):
+        Settings(openai_qualification_fact_extraction_model=None)
+
+    registry = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_qualification_fact_extraction_model="",
+        )
+    )
+    with pytest.raises(LLMConfigurationError, match="OPENAI_API_KEY and an OpenAI model"):
+        registry.for_role(LLMRole.QUALIFICATION_FACT_EXTRACTION)
 
 
 def test_qualification_fact_extraction_keeps_shared_anthropic_provider_override() -> None:
