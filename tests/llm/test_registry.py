@@ -44,6 +44,49 @@ def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles(
     assert strategy_generation.model == "gpt-6.1-terra"
 
 
+def test_outreach_generation_has_dedicated_terra_role_and_low_reasoning() -> None:
+    registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
+    outreach = registry.for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)
+    strategy = registry.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
+
+    assert isinstance(outreach, OpenAIProvider)
+    assert outreach.role == "engagement_outreach_generation"
+    assert outreach.model == "gpt-6.1-terra"
+    assert outreach._reasoning_effort == "low"
+    assert strategy._reasoning_effort is None
+
+
+def test_outreach_generation_supports_anthropic_provider_and_model_override() -> None:
+    provider = LLMRegistry(
+        Settings(
+            anthropic_api_key=SecretStr("test-key"),
+            llm_engagement_outreach_generation_provider="anthropic",
+            anthropic_engagement_outreach_generation_model="outreach-model",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)
+
+    assert isinstance(provider, AnthropicProvider)
+    assert provider.role == "engagement_outreach_generation"
+    assert provider.model == "outreach-model"
+
+
+def test_outreach_generation_openai_model_override_is_role_specific() -> None:
+    registry = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_engagement_outreach_generation_model="custom-outreach-model",
+            openai_engagement_strategy_generation_model="strategy-model",
+        )
+    )
+    outreach = registry.for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)
+    strategy = registry.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
+    extraction = registry.for_role(LLMRole.EXTRACTION)
+
+    assert outreach.model == "custom-outreach-model"
+    assert strategy.model == "strategy-model"
+    assert extraction.model == "gpt-6-luna"
+
+
 def test_contact_discovery_provider_falls_back_to_extraction_then_global() -> None:
     extraction_override = LLMRegistry(
         Settings(

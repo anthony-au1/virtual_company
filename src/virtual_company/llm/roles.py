@@ -16,3 +16,4 @@ class LLMRole(StrEnum):
     EXPLORATION_HYPOTHESIS_GENERATION = "exploration_hypothesis_generation"
     ENGAGEMENT_STRATEGY_GENERATION = "engagement_strategy_generation"
     ENGAGEMENT_CONTACT_DISCOVERY = "engagement_contact_discovery"
+    ENGAGEMENT_OUTREACH_GENERATION = "engagement_outreach_generation"

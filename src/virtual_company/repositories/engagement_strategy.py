@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from virtual_company.db.models import (
+    Engagement,
     EngagementContactDiscoveryRun,
     EngagementRun,
     EngagementStrategy,
@@ -63,7 +64,8 @@ class EngagementStrategyRepository:
             .options(
                 selectinload(EngagementStrategy.engagement_target)
                 .selectinload(EngagementTarget.engagement_run)
-                .selectinload(EngagementRun.engagement),
+                .selectinload(EngagementRun.engagement)
+                .selectinload(Engagement.exploration),
                 selectinload(EngagementStrategy.engagement_target)
                 .selectinload(EngagementTarget.exploration_company)
                 .selectinload(ExplorationCompany.company),

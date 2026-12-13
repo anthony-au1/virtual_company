@@ -1,0 +1,375 @@
+"""Generate evidence-grounded Outreach Drafts for selected discovered contacts."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from uuid import UUID
+
+from pydantic import ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from virtual_company.config import Settings, get_settings
+from virtual_company.db.models import (
+    EngagementContact,
+    EngagementStrategy,
+    ExplorationEvidence,
+    ExplorationFact,
+    ExplorationHypothesis,
+)
+from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryRunStatus,
+    EngagementConflictError,
+    EngagementNotFoundError,
+    EngagementOwnershipError,
+    EngagementStrategyStatus,
+    EngagementValidationError,
+    OutreachChannel,
+    OutreachMessageType,
+)
+from virtual_company.domain.engagement.dtos import (
+    OutreachDraftCreate,
+    OutreachGenerationBatchResult,
+    OutreachGenerationContactResult,
+    OutreachGenerationRequest,
+)
+from virtual_company.llm import (
+    InstrumentedLLMProvider,
+    LLMProvider,
+    LLMRegistry,
+    LLMRole,
+)
+from virtual_company.observability import get_observability
+from virtual_company.repositories.engagement_contact import EngagementContactRepository
+from virtual_company.repositories.engagement_strategy import (
+    EngagementStrategyRepository,
+)
+from virtual_company.services.engagement_contact import EngagementContactService
+from virtual_company.workflows.engagement.prompts import (
+    GENERATE_ENGAGEMENT_OUTREACH_DRAFT_PROMPT,
+    generate_engagement_outreach_draft_system_prompt,
+    generate_engagement_outreach_draft_user_prompt,
+)
+from virtual_company.workflows.engagement.schemas import (
+    EngagementOutreachDraftOutput,
+)
+
+_MAX_CONTEXT_CHARS = 24_000
+_MAX_STRING_CHARS = 2_000
+
+
+def _short(value: str | None, limit: int = _MAX_STRING_CHARS) -> str | None:
+    if value is None:
+        return None
+    return value[:limit]
+
+
+def _evidence_context(evidence: ExplorationEvidence) -> dict[str, str | None]:
+    return {
+        "claim": _short(evidence.claim),
+        "excerpt": _short(evidence.supporting_excerpt),
+        "source_title": _short(evidence.source_title, 300),
+        "source_url": _short(evidence.source_url, 1_000),
+    }
+
+
+def _fact_context(fact: ExplorationFact) -> dict[str, object]:
+    evidence = sorted(fact.evidence, key=lambda item: str(item.id))[:3]
+    return {
+        "statement": _short(fact.statement),
+        "evidence": [_evidence_context(item) for item in evidence],
+    }
+
+
+def _hypothesis_context(hypothesis: ExplorationHypothesis) -> dict[str, object]:
+    facts = sorted(hypothesis.facts, key=lambda item: str(item.id))[:5]
+    return {
+        "statement": _short(hypothesis.statement),
+        "supporting_facts": [_fact_context(fact) for fact in facts],
+    }
+
+
+def _strategy_context(strategy: EngagementStrategy) -> dict[str, object]:
+    target = strategy.engagement_target
+    observation = target.exploration_company
+    company = observation.company
+    run = target.engagement_run
+    engagement = run.engagement
+    exploration = engagement.exploration
+    hypotheses = sorted(
+        (
+            association.exploration_hypothesis
+            for association in strategy.hypothesis_associations
+        ),
+        key=lambda item: str(item.id),
+    )[:8]
+    return {
+        "approved_strategy": {
+            "name": _short(strategy.name, 255),
+            "value_proposition": _short(strategy.value_proposition),
+            "outreach_angle": _short(strategy.outreach_angle),
+            "target_roles": strategy.target_roles[:10],
+            "reasoning": _short(strategy.reasoning),
+        },
+        "engagement": {
+            "campaign_name": _short(engagement.name, 255),
+            "campaign_description": _short(engagement.description),
+        },
+        "exploration": {
+            "name": _short(exploration.name, 255),
+            "business_context": _short(exploration.business_context),
+        },
+        "company": {
+            "name": _short(company.name, 255),
+            "website": _short(company.website, 1_000),
+            "domain": _short(company.domain, 300),
+            "industry": _short(company.industry, 300),
+            "country": _short(company.country, 100),
+            "state": _short(company.state, 100),
+            "city": _short(company.city, 100),
+            "employee_number": company.employee_number,
+        },
+        "selected_hypotheses": [_hypothesis_context(item) for item in hypotheses],
+    }
+
+
+def _contact_context(contact: EngagementContact) -> dict[str, object]:
+    sources = [
+        {
+            "url": _short(str(source.get("url", "")), 1_000),
+            "description": _short(str(source.get("description", "")), 500),
+        }
+        for source in (contact.source_urls or [])[:5]
+    ]
+    return {
+        "full_name": contact.full_name,
+        "job_title": contact.job_title,
+        "company_name": contact.company_name,
+        "email": contact.email,
+        "linkedin_url": contact.linkedin_url,
+        "verification_status": contact.verification_status,
+        "discovery_relevance": _short(contact.discovery_reason),
+        "source_attributions": sources,
+    }
+
+
+def _bounded_prompt_context(
+    strategy: EngagementStrategy,
+    contact: EngagementContact,
+    message_type: OutreachMessageType,
+    channel: OutreachChannel,
+) -> dict[str, object]:
+    context: dict[str, object] = {
+        "contact": _contact_context(contact),
+        **_strategy_context(strategy),
+        "request": {"message_type": message_type.value, "channel": channel.value},
+    }
+    hypotheses = context["selected_hypotheses"]
+    assert isinstance(hypotheses, list)
+
+    def context_size() -> int:
+        return len(json.dumps(context, ensure_ascii=False))
+
+    if context_size() > _MAX_CONTEXT_CHARS:
+        for hypothesis in reversed(hypotheses):
+            if not isinstance(hypothesis, dict):
+                continue
+            facts = hypothesis.get("supporting_facts")
+            if not isinstance(facts, list):
+                continue
+            while facts and context_size() > _MAX_CONTEXT_CHARS:
+                facts.pop()
+            if context_size() <= _MAX_CONTEXT_CHARS:
+                return context
+
+    while hypotheses and context_size() > _MAX_CONTEXT_CHARS:
+        hypotheses.pop()
+    if context_size() > _MAX_CONTEXT_CHARS:
+        raise ValueError("Outreach context exceeds the configured size bound")
+    return context
+
+
+class EngagementOutreachGenerationService:
+    """Generate independent drafts with bounded provider concurrency."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        provider: LLMProvider,
+        *,
+        settings: Settings | None = None,
+    ) -> None:
+        self._session = session
+        self._provider = provider
+        self._settings = settings or get_settings()
+        self._contacts = EngagementContactRepository(session)
+        self._strategies = EngagementStrategyRepository(session)
+        self._contact_service = EngagementContactService(session)
+
+    async def generate(
+        self, request: OutreachGenerationRequest
+    ) -> OutreachGenerationBatchResult:
+        """Validate the complete batch, generate independently, and persist successes."""
+        if (
+            len(request.contact_ids)
+            > self._settings.engagement_outreach_generation_max_contacts
+        ):
+            raise EngagementValidationError(
+                "Contact selection exceeds the configured batch limit"
+            )
+
+        async with self._session.begin():
+            discovery_run = await self._contacts.get_discovery_run(
+                request.contact_discovery_run_id
+            )
+            if discovery_run is None:
+                raise EngagementNotFoundError("Contact Discovery Run not found")
+            if discovery_run.status != ContactDiscoveryRunStatus.COMPLETED.value:
+                raise EngagementConflictError(
+                    "Outreach generation requires a completed Contact Discovery Run"
+                )
+            strategy = await self._strategies.get_discovery_context(
+                discovery_run.engagement_strategy_id
+            )
+            if strategy is None:
+                raise EngagementNotFoundError("Engagement Strategy not found")
+            if strategy.status != EngagementStrategyStatus.APPROVED.value:
+                raise EngagementConflictError(
+                    "Outreach generation requires an approved Strategy"
+                )
+            contacts = await self._contacts.get_contacts_for_run_ids(
+                request.contact_discovery_run_id, request.contact_ids
+            )
+            by_id = {contact.id: contact for contact in contacts}
+            if set(by_id) != set(request.contact_ids):
+                raise EngagementOwnershipError(
+                    "Every selected contact must belong to the specified Contact Discovery Run"
+                )
+            prepared = {
+                contact_id: _bounded_prompt_context(
+                    strategy,
+                    by_id[contact_id],
+                    request.message_type,
+                    request.channel,
+                )
+                for contact_id in request.contact_ids
+            }
+
+        semaphore = asyncio.Semaphore(
+            self._settings.engagement_outreach_generation_concurrency
+        )
+
+        async def generate_one(
+            contact_id: UUID,
+        ) -> EngagementOutreachDraftOutput | OutreachGenerationContactResult:
+            async with semaphore:
+                try:
+                    async with asyncio.timeout(
+                        self._settings.engagement_outreach_generation_timeout_seconds
+                    ):
+                        response = await self._provider.generate_structured(
+                            system_prompt=generate_engagement_outreach_draft_system_prompt(),
+                            user_prompt=generate_engagement_outreach_draft_user_prompt(
+                                prepared[contact_id]
+                            ),
+                            response_model=EngagementOutreachDraftOutput,
+                        )
+                except asyncio.CancelledError:
+                    raise
+                except TimeoutError:
+                    return _failure(contact_id, "timeout")
+                except Exception:  # noqa: BLE001 - provider details are intentionally private
+                    return _failure(contact_id, "provider_error")
+                try:
+                    output = EngagementOutreachDraftOutput.model_validate(response)
+                    if request.channel is OutreachChannel.EMAIL and not output.subject:
+                        raise ValueError("EMAIL output requires a subject")
+                    if (
+                        request.channel is OutreachChannel.LINKEDIN
+                        and output.subject is not None
+                    ):
+                        raise ValueError("LINKEDIN output must not contain a subject")
+                    return output
+                except asyncio.CancelledError:
+                    raise
+                except (ValidationError, ValueError, TypeError):
+                    return _failure(contact_id, "invalid_output")
+
+        generated = await asyncio.gather(
+            *(generate_one(contact_id) for contact_id in request.contact_ids)
+        )
+        results: list[OutreachGenerationContactResult] = []
+        for contact_id, item in zip(request.contact_ids, generated, strict=True):
+            if isinstance(item, OutreachGenerationContactResult):
+                results.append(item)
+                continue
+            try:
+                draft = await self._contact_service.create_draft(
+                    request.contact_discovery_run_id,
+                    contact_id,
+                    OutreachDraftCreate(
+                        message_type=request.message_type,
+                        channel=request.channel,
+                        subject=item.subject,
+                        body=item.body,
+                        reason=item.reason,
+                    ),
+                )
+                results.append(
+                    OutreachGenerationContactResult(
+                        contact_id=contact_id, draft_id=draft.id
+                    )
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - persistence errors are summarized safely
+                results.append(_failure(contact_id, "persistence_error"))
+
+        successful = sum(result.draft_id is not None for result in results)
+        get_observability().event(
+            "engagement_outreach_generation_completed",
+            contact_discovery_run_id=str(request.contact_discovery_run_id),
+            requested_count=len(request.contact_ids),
+            successful_count=successful,
+            failed_count=len(results) - successful,
+            prompt_name=GENERATE_ENGAGEMENT_OUTREACH_DRAFT_PROMPT.name,
+            prompt_version=GENERATE_ENGAGEMENT_OUTREACH_DRAFT_PROMPT.version,
+            capability=LLMRole.ENGAGEMENT_OUTREACH_GENERATION.value,
+        )
+        return OutreachGenerationBatchResult(
+            contact_discovery_run_id=request.contact_discovery_run_id,
+            requested_count=len(request.contact_ids),
+            successful_count=successful,
+            failed_count=len(results) - successful,
+            results=results,
+        )
+
+
+def _failure(contact_id: UUID, category: str) -> OutreachGenerationContactResult:
+    messages = {
+        "timeout": "Draft generation timed out.",
+        "invalid_output": "The generated draft did not meet the required format.",
+        "provider_error": "Draft generation could not be completed.",
+        "persistence_error": "The generated draft could not be saved.",
+    }
+    return OutreachGenerationContactResult(
+        contact_id=contact_id,
+        error_category=category,
+        error_message=messages[category],
+    )
+
+
+def create_configured_engagement_outreach_generation_service(
+    session: AsyncSession,
+    settings: Settings | None = None,
+) -> EngagementOutreachGenerationService:
+    """Build Outreach Generation with the dedicated provider-neutral LLM role."""
+    resolved_settings = settings if settings is not None else get_settings()
+    provider = LLMRegistry(resolved_settings).for_role(
+        LLMRole.ENGAGEMENT_OUTREACH_GENERATION
+    )
+    return EngagementOutreachGenerationService(
+        session,
+        InstrumentedLLMProvider(provider, capture_io=False, sanitize_errors=True),
+        settings=resolved_settings,
+    )

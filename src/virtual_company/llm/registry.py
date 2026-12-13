@@ -10,13 +10,13 @@ from virtual_company.llm.roles import LLMRole
 
 
 def create_llm_provider(
-    *,
-    provider: str,
-    model: str,
-    api_key: object,
-    role: LLMRole,
-    max_output_tokens: int | None = None,
-    reasoning_effort: str | None = None,
+        *,
+        provider: str,
+        model: str,
+        api_key: object,
+        role: LLMRole,
+        max_output_tokens: int | None = None,
+        reasoning_effort: str | None = None,
 ) -> LLMProvider:
     """Construct one provider without exposing provider selection to workflows."""
     normalized_provider = provider.lower()
@@ -67,49 +67,54 @@ class LLMRegistry:
     def _provider_for_role(self, role: LLMRole) -> str:
         if role is LLMRole.RESEARCH:
             return (
-                self._settings.llm_research_provider or self._settings.llm_provider
+                    self._settings.llm_research_provider or self._settings.llm_provider
             ).lower()
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return (
-                self._settings.llm_engagement_contact_discovery_provider
-                or self._settings.llm_extraction_provider
-                or self._settings.llm_provider
+                    self._settings.llm_engagement_contact_discovery_provider
+                    or self._settings.llm_extraction_provider
+                    or self._settings.llm_provider
+            ).lower()
+        if role is LLMRole.ENGAGEMENT_OUTREACH_GENERATION:
+            return (
+                    self._settings.llm_engagement_outreach_generation_provider
+                    or self._settings.llm_provider
             ).lower()
         if role in {
             LLMRole.EXTRACTION,
             LLMRole.QUALIFICATION_FACT_EXTRACTION,
         }:
             return (
-                self._settings.llm_extraction_provider or self._settings.llm_provider
+                    self._settings.llm_extraction_provider or self._settings.llm_provider
             ).lower()
         if role is LLMRole.OBLIGATION_GENERATION:
             return (
-                self._settings.llm_obligation_generation_provider
-                or self._settings.llm_provider
+                    self._settings.llm_obligation_generation_provider
+                    or self._settings.llm_provider
             ).lower()
         if role is LLMRole.EXPLORATION_EVIDENCE_EXTRACTION:
             return (
-                self._settings.llm_exploration_evidence_extraction_provider
-                or self._settings.llm_provider
+                    self._settings.llm_exploration_evidence_extraction_provider
+                    or self._settings.llm_provider
             ).lower()
         if role is LLMRole.EXPLORATION_FACT_EXTRACTION:
             return (
-                self._settings.llm_exploration_fact_extraction_provider
-                or self._settings.llm_provider
+                    self._settings.llm_exploration_fact_extraction_provider
+                    or self._settings.llm_provider
             ).lower()
         if role is LLMRole.EXPLORATION_HYPOTHESIS_GENERATION:
             return (
-                self._settings.llm_exploration_hypothesis_generation_provider
-                or self._settings.llm_provider
+                    self._settings.llm_exploration_hypothesis_generation_provider
+                    or self._settings.llm_provider
             ).lower()
         if role is LLMRole.ENGAGEMENT_STRATEGY_GENERATION:
             return (
-                self._settings.llm_engagement_strategy_generation_provider
-                or self._settings.llm_provider
+                    self._settings.llm_engagement_strategy_generation_provider
+                    or self._settings.llm_provider
             ).lower()
         return (
-            self._settings.llm_exploration_query_generation_provider
-            or self._settings.llm_provider
+                self._settings.llm_exploration_query_generation_provider
+                or self._settings.llm_provider
         ).lower()
 
     def _openai_model_for_role(self, role: LLMRole) -> str:
@@ -131,20 +136,22 @@ class LLMRegistry:
             return self._settings.openai_engagement_strategy_generation_model
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return self._settings.openai_engagement_contact_discovery_model
+        if role is LLMRole.ENGAGEMENT_OUTREACH_GENERATION:
+            return self._settings.openai_engagement_outreach_generation_model
         return self._settings.openai_exploration_query_generation_model
 
     def _openai_max_output_tokens_for_role(self, role: LLMRole) -> int:
         if (
-            role is LLMRole.RESEARCH
-            and self._settings.openai_research_max_output_tokens is not None
+                role is LLMRole.RESEARCH
+                and self._settings.openai_research_max_output_tokens is not None
         ):
             return self._settings.openai_research_max_output_tokens
         return self._settings.openai_max_output_tokens
 
     def _openai_reasoning_effort_for_role(self, role: LLMRole) -> str | None:
         if (
-            role is LLMRole.RESEARCH
-            and self._settings.openai_research_reasoning_effort is not None
+                role is LLMRole.RESEARCH
+                and self._settings.openai_research_reasoning_effort is not None
         ):
             return self._settings.openai_research_reasoning_effort
         return self._settings.openai_reasoning_effort
@@ -164,4 +171,6 @@ class LLMRegistry:
             return self._settings.anthropic_engagement_strategy_generation_model
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return self._settings.anthropic_engagement_contact_discovery_model
+        if role is LLMRole.ENGAGEMENT_OUTREACH_GENERATION:
+            return self._settings.anthropic_engagement_outreach_generation_model
         return self._settings.anthropic_model

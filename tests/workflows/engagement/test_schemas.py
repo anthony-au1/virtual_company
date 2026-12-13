@@ -7,6 +7,7 @@ from virtual_company.workflows.engagement.schemas import (
     MAX_CANDIDATES_PER_PAGE,
     ContactFinding,
     ContactFindings,
+    EngagementOutreachDraftOutput,
     EngagementStrategyGenerationOutput,
     GeneratedEngagementStrategy,
 )
@@ -103,3 +104,17 @@ def test_strategy_output_schema_and_defaults_are_preserved() -> None:
             outreach_angle="Discuss the expansion.",
             hypothesis_refs=[],
         )
+
+
+def test_outreach_output_requires_bounded_body_and_user_facing_reason() -> None:
+    output = EngagementOutreachDraftOutput(
+        subject="  A relevant subject  ",
+        body="  A concise grounded message.  ",
+        reason="  Strategy angle matches the contact's role.  ",
+    )
+    assert output.subject == "A relevant subject"
+    assert output.body == "A concise grounded message."
+    assert output.reason == "Strategy angle matches the contact's role."
+
+    with pytest.raises(ValidationError):
+        EngagementOutreachDraftOutput(subject=None, body="  ", reason="Reason")

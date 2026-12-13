@@ -186,6 +186,21 @@ class EngagementContactRepository:
         )
         return list(await self._session.scalars(statement))
 
+    async def get_contacts_for_run_ids(
+        self, run_id: UUID, contact_ids: list[UUID]
+    ) -> list[EngagementContact]:
+        if not contact_ids:
+            return []
+        statement = (
+            select(EngagementContact)
+            .where(
+                EngagementContact.discovery_run_id == run_id,
+                EngagementContact.id.in_(contact_ids),
+            )
+            .order_by(EngagementContact.id.asc())
+        )
+        return list(await self._session.scalars(statement))
+
     async def has_drafts_for_contact(self, contact_id: UUID) -> bool:
         statement = select(
             exists().where(EngagementOutreachDraft.engagement_contact_id == contact_id)
@@ -205,6 +220,7 @@ class EngagementContactRepository:
             channel=data.channel.value,
             subject=data.subject,
             body=data.body,
+            reason=data.reason,
         )
         self._session.add(draft)
         await self._session.flush()

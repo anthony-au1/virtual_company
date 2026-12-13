@@ -58,6 +58,7 @@ class Settings(BaseSettings):
     llm_exploration_hypothesis_generation_provider: str | None = None
     llm_engagement_strategy_generation_provider: str | None = None
     llm_engagement_contact_discovery_provider: str | None = None
+    llm_engagement_outreach_generation_provider: str | None = None
     openai_api_key: SecretStr | None = None
     openai_connect_timeout_seconds: float = Field(default=5, gt=0)
     openai_read_timeout_seconds: float = Field(default=120, gt=0)
@@ -76,6 +77,7 @@ class Settings(BaseSettings):
     openai_exploration_hypothesis_generation_model: str = "gpt-6.1-terra"
     openai_engagement_strategy_generation_model: str = "gpt-6.1-terra"
     openai_engagement_contact_discovery_model: str = "gpt-6-luna"
+    openai_engagement_outreach_generation_model: str = "gpt-6.1-terra"
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-sonnet-5"
     anthropic_obligation_generation_model: str = "claude-sonnet-5"
@@ -85,6 +87,7 @@ class Settings(BaseSettings):
     anthropic_exploration_hypothesis_generation_model: str = "claude-sonnet-5"
     anthropic_engagement_strategy_generation_model: str = "claude-sonnet-5"
     anthropic_engagement_contact_discovery_model: str = "claude-sonnet-5"
+    anthropic_engagement_outreach_generation_model: str = "claude-sonnet-5"
     web_search_provider: Literal["tavily", "exa"] = "tavily"
     web_search_max_results: int = Field(default=10, ge=1, le=10)
     web_search_max_total_results: int = Field(default=30, ge=1)
@@ -137,6 +140,11 @@ class Settings(BaseSettings):
     contact_discovery_results_per_query: int = Field(default=5, ge=1, le=10)
     contact_discovery_max_candidates: int = Field(default=20, ge=1, le=60)
     contact_discovery_max_contacts: int = Field(default=10, ge=1, le=30)
+    engagement_outreach_generation_max_contacts: int = Field(default=10, ge=1, le=10)
+    engagement_outreach_generation_concurrency: int = Field(default=3, ge=1, le=10)
+    engagement_outreach_generation_timeout_seconds: float = Field(
+        default=60, gt=0, le=300
+    )
     tavily_api_key: SecretStr | None = None
     tavily_search_depth: Literal["basic", "advanced"] = "basic"
     exa_api_key: SecretStr | None = None

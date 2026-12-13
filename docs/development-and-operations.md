@@ -77,6 +77,17 @@ constraints are defined in `config.py` and `.env.example`):
   deduplication. Each extraction receives at most 15,000 source characters.
   The engine uses a 30-second search timeout and a 60-second extraction
   timeout per call.
+- Outreach Generation uses the dedicated `ENGAGEMENT_OUTREACH_GENERATION` LLM
+  role. Provider selection uses `LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER`
+  and falls back to `LLM_PROVIDER`. OpenAI model selection uses
+  `OPENAI_ENGAGEMENT_OUTREACH_GENERATION_MODEL` (default `gpt-6.1-terra`);
+  Anthropic uses `ANTHROPIC_ENGAGEMENT_OUTREACH_GENERATION_MODEL` (default
+  `claude-sonnet-5`). OpenAI calls use low reasoning effort; Anthropic calls do
+  not receive OpenAI reasoning settings. Batch maximum defaults to 10
+  (`ENGAGEMENT_OUTREACH_GENERATION_MAX_CONTACTS`, range 1–10), concurrency to 3
+  (`ENGAGEMENT_OUTREACH_GENERATION_CONCURRENCY`, range 1–10), and per-contact
+  timeout to 60 seconds (`ENGAGEMENT_OUTREACH_GENERATION_TIMEOUT_SECONDS`, up
+  to 300). Calls are instrumented with input/output capture disabled.
 - Contact Discovery execution uses the shared TaskIQ worker, heartbeat, and
   stale-execution reconciliation settings. It has no automatic workflow retry
   or graph resume. A batch committed before worker loss remains persisted;

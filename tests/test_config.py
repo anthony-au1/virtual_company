@@ -139,6 +139,46 @@ def test_engagement_contact_discovery_settings_are_optional_and_read_environment
     )
 
 
+def test_outreach_generation_settings_have_bounded_defaults_and_overrides() -> None:
+    defaults = Settings()
+    assert defaults.llm_engagement_outreach_generation_provider is None
+    assert defaults.openai_engagement_outreach_generation_model == "gpt-6.1-terra"
+    assert defaults.anthropic_engagement_outreach_generation_model == "claude-sonnet-5"
+    assert defaults.engagement_outreach_generation_max_contacts == 10
+    assert defaults.engagement_outreach_generation_concurrency == 3
+    assert defaults.engagement_outreach_generation_timeout_seconds == 60
+
+    configured = Settings(
+        engagement_outreach_generation_max_contacts=5,
+        engagement_outreach_generation_concurrency=2,
+        engagement_outreach_generation_timeout_seconds=90,
+    )
+    assert configured.engagement_outreach_generation_max_contacts == 5
+    assert configured.engagement_outreach_generation_concurrency == 2
+    assert configured.engagement_outreach_generation_timeout_seconds == 90
+
+
+def test_outreach_generation_llm_settings_read_dedicated_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for name in (
+        "LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER",
+        "OPENAI_ENGAGEMENT_OUTREACH_GENERATION_MODEL",
+        "ANTHROPIC_ENGAGEMENT_OUTREACH_GENERATION_MODEL",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER", "anthropic")
+    monkeypatch.setenv("OPENAI_ENGAGEMENT_OUTREACH_GENERATION_MODEL", "terra-custom")
+    monkeypatch.setenv(
+        "ANTHROPIC_ENGAGEMENT_OUTREACH_GENERATION_MODEL", "anthropic-custom"
+    )
+
+    settings = Settings()
+    assert settings.llm_engagement_outreach_generation_provider == "anthropic"
+    assert settings.openai_engagement_outreach_generation_model == "terra-custom"
+    assert settings.anthropic_engagement_outreach_generation_model == "anthropic-custom"
+
+
 def test_empty_qualification_fact_model_environment_value_is_preserved_for_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

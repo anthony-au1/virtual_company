@@ -57,6 +57,7 @@ from virtual_company.domain.engagement.dtos import (
     EngagementUpdate,
     OutreachDraftCreate,
     OutreachDraftUpdate,
+    OutreachGenerationRequest,
     StrategyInput,
 )
 from virtual_company.main import app
@@ -72,6 +73,9 @@ from virtual_company.services.engagement import EngagementService
 from virtual_company.services.engagement_contact import EngagementContactService
 from virtual_company.services.engagement_contact_discovery import (
     EngagementContactDiscoveryService,
+)
+from virtual_company.services.engagement_outreach_generation import (
+    EngagementOutreachGenerationService,
 )
 from virtual_company.services.engagement_strategy_generation import (
     EngagementStrategyGenerationService,
@@ -1182,6 +1186,53 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             )
             assert updated_draft is not None
             assert updated_draft.body == "Edited message body."
+            assert updated_draft.reason is None
+
+            async with session.begin():
+                saved_discovery = await session.get(
+                    EngagementContactDiscoveryRun, discovery_id
+                )
+                assert saved_discovery is not None
+                saved_discovery.status = "COMPLETED"
+                await session.flush()
+
+            class FakeOutreachProvider:
+                async def generate_structured(
+                    self, *, response_model, **_kwargs
+                ):
+                    assert not session.in_transaction()
+                    return response_model(
+                        subject="A supported introduction",
+                        body="Would a short conversation be useful?",
+                        reason="The approved integration angle is relevant to this role.",
+                    )
+
+            outreach_service = EngagementOutreachGenerationService(
+                session, FakeOutreachProvider()
+            )
+            generated = await outreach_service.generate(
+                OutreachGenerationRequest(
+                    contact_discovery_run_id=discovery_id,
+                    contact_ids=[contact_id],
+                    message_type="INITIAL",
+                    channel="EMAIL",
+                )
+            )
+            assert generated.successful_count == 1
+            generated_draft_id = generated.results[0].draft_id
+            assert generated_draft_id is not None
+            async with session.begin():
+                saved_generated_draft = await contact_service.get_draft(
+                    discovery_id, contact_id, generated_draft_id
+                )
+                assert saved_generated_draft is not None
+                assert saved_generated_draft.reason == (
+                    "The approved integration angle is relevant to this role."
+                )
+                assert (
+                    len(await contact_service.list_drafts(discovery_id, contact_id))
+                    == 2
+                )
 
             with pytest.raises(EngagementConflictError):
                 await contact_service.delete_contact(discovery_id, contact_id)
@@ -1196,6 +1247,10 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
 
             assert await contact_service.delete_draft(
                 discovery_id, contact_id, draft_id
+            )
+            assert generated_draft_id is not None
+            assert await contact_service.delete_draft(
+                discovery_id, contact_id, generated_draft_id
             )
             assert await contact_service.delete_contact(discovery_id, contact_id)
             assert await contact_service.delete_discovery_run(discovery_id)

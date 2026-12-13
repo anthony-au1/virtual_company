@@ -1,6 +1,6 @@
 """Pydantic structured-output contracts for Engagement LLM calls."""
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from virtual_company.domain.engagement.dtos import TargetRoleInput
 
@@ -42,3 +42,23 @@ class EngagementStrategyGenerationOutput(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     strategies: list[GeneratedEngagementStrategy] = Field(strict=True)
+
+
+class EngagementOutreachDraftOutput(BaseModel):
+    """One bounded, structured outreach draft and its user-facing rationale."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    subject: str | None = Field(max_length=200)
+    body: str = Field(min_length=1, max_length=4000)
+    reason: str = Field(min_length=1, max_length=600)
+
+    @field_validator("subject", "body", "reason")
+    @classmethod
+    def normalize_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError("text must not be empty")
+        return value

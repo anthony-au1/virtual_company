@@ -1113,6 +1113,7 @@ class EngagementOutreachDraft(Base):
     channel: Mapped[str] = mapped_column(String(32), nullable=False)
     subject: Mapped[str | None] = mapped_column(Text)
     body: Mapped[str] = mapped_column(Text, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

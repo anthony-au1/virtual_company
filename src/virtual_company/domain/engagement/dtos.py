@@ -148,6 +148,46 @@ class OutreachDraftCreate(_EngagementInput):
     channel: OutreachChannel
     subject: str | None = None
     body: str
+    reason: str | None = None
+
+
+class OutreachGenerationRequest(_EngagementInput):
+    contact_discovery_run_id: UUID
+    contact_ids: list[UUID] = Field(min_length=1, max_length=10)
+    message_type: OutreachMessageType
+    channel: OutreachChannel
+
+    @field_validator("contact_ids")
+    @classmethod
+    def reject_duplicate_contacts(cls, value: list[UUID]) -> list[UUID]:
+        if len(value) != len(set(value)):
+            raise ValueError("contact_ids must not contain duplicates")
+        return value
+
+
+class OutreachGenerationContactResult(_EngagementInput):
+    contact_id: UUID
+    draft_id: UUID | None = None
+    error_category: str | None = None
+    error_message: str | None = None
+
+    @model_validator(mode="after")
+    def require_success_or_failure(self) -> OutreachGenerationContactResult:
+        succeeded = self.draft_id is not None
+        failed = self.error_category is not None and self.error_message is not None
+        if succeeded and (self.error_category is not None or self.error_message is not None):
+            raise ValueError("successful result cannot contain failure details")
+        if not succeeded and not failed:
+            raise ValueError("result must contain either a draft or a failure")
+        return self
+
+
+class OutreachGenerationBatchResult(_EngagementInput):
+    contact_discovery_run_id: UUID
+    requested_count: int
+    successful_count: int
+    failed_count: int
+    results: list[OutreachGenerationContactResult]
 
 
 class OutreachDraftUpdate(_EngagementInput):

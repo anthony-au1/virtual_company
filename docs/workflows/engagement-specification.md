@@ -5,7 +5,8 @@ repositories/domain services, Phase 3 Campaign and Run APIs, Phase 4A Strategy
 generation and persistence, Phase 4B Strategy management APIs, and Phase 5
 asynchronous Strategy generation are implemented. Phase 6A implements the
 Contact Discovery engine, Phase 6B its TaskIQ/LangGraph execution, and Phase 6C
-its REST API. Outreach Generation and the Engagement frontend remain planned.
+its REST API. Phase 7A implements the Outreach Generation service. The
+Engagement frontend remains planned.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -446,6 +447,27 @@ failure must not discard successful drafts for other contacts. The response
 reports successful draft and contact identifiers, failed contact identifiers
 with safe error information, and aggregate success/failure counts. Do not
 create failed draft records.
+
+The Phase 7A backend service is callable with a batch request containing a
+Discovery Run ID, unique contact IDs, message type, and channel. It validates
+the completed Run, approved Strategy, and contact ownership before any LLM
+call. The default maximum is 10 contacts, default concurrency is 3, and each
+provider call has a 60-second timeout; these limits are configurable. Context
+comes only from persisted contact fields, the approved Strategy, and its
+selected Exploration Hypotheses with linked Facts and Evidence. Contact source
+descriptions are summaries, not verbatim excerpts. Hypotheses remain labeled
+as uncertain, Facts as factual statements, and Evidence as supporting excerpts.
+No searches or page fetches occur during generation.
+
+Each contact gets an independent structured LLM result and each successful
+result is saved as a new draft row. `reason` is nullable for manual drafts and
+contains a concise, user-facing explanation for generated drafts; it describes
+the selected angle and its relation to the recipient role and approved Strategy
+or Evidence. It is not private chain-of-thought and is not a claim of additional
+evidence. Existing edits continue to change subject/body, not the generated
+reason. The generation role uses dedicated provider/model settings, defaults
+to OpenAI `gpt-6.1-terra`, and uses low reasoning effort for OpenAI only.
+Anthropic uses the same role with its configured Anthropic model.
 
 On the Contact Discovery Details page, show drafts in a table and allow users
 to open and edit subject/body in a simple text field or textarea, save, copy,
