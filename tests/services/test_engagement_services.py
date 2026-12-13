@@ -10,6 +10,7 @@ import pytest
 
 from virtual_company.config import Settings
 from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryTargetRolesRequiredError,
     EngagementConflictError,
     EngagementNotFoundError,
     EngagementOwnershipError,
@@ -476,8 +477,10 @@ class ContactRepositoryStub:
         self.run = SimpleNamespace(id=uuid4(), started_at=None, completed_at=None)
         self.active = False
         self.has_drafts = False
+        self.created = 0
 
     async def create_discovery_run(self, data):
+        self.created += 1
         return self.run
 
     async def get_discovery_run_for_update(self, run_id):
@@ -496,7 +499,7 @@ async def test_contact_discovery_requires_approved_strategy_and_starts_without_t
     service = EngagementContactService(session)  # type: ignore[arg-type]
     service._contacts = ContactRepositoryStub()
     service._strategies = EngagementStrategyRepositoryStub()
-    strategy = SimpleNamespace(id=uuid4(), status="PROPOSED")
+    strategy = SimpleNamespace(id=uuid4(), status="PROPOSED", target_roles=[])
     service._strategies.items.append(strategy)
 
     with pytest.raises(EngagementConflictError, match="approved strategy"):
@@ -505,11 +508,57 @@ async def test_contact_discovery_requires_approved_strategy_and_starts_without_t
         )
 
     strategy.status = "APPROVED"
+    strategy.target_roles = [
+        {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
+    ]
     run = await service.create_discovery_run(
         ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
     )
     assert run.started_at is None
     assert run.completed_at is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "roles",
+    [None, [], [{"role": "  ", "priority": 1, "reason": "   "}]],
+)
+async def test_contact_discovery_run_creation_rejects_missing_usable_roles(roles):
+    service = EngagementContactService(SessionStub())  # type: ignore[arg-type]
+    service._contacts = ContactRepositoryStub()
+    service._strategies = EngagementStrategyRepositoryStub()
+    strategy = SimpleNamespace(id=uuid4(), status="APPROVED", target_roles=roles)
+    service._strategies.items.append(strategy)
+
+    with pytest.raises(ContactDiscoveryTargetRolesRequiredError) as error:
+        await service.create_discovery_run(
+            ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
+        )
+
+    assert error.value.code == "CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED"
+    assert service._contacts.created == 0
+    assert strategy.status == "APPROVED"
+
+
+@pytest.mark.asyncio
+async def test_blank_roles_are_ignored_when_a_usable_role_exists():
+    service = EngagementContactService(SessionStub())  # type: ignore[arg-type]
+    service._contacts = ContactRepositoryStub()
+    service._strategies = EngagementStrategyRepositoryStub()
+    strategy = SimpleNamespace(
+        id=uuid4(),
+        status="APPROVED",
+        target_roles=[
+            {"role": "  ", "priority": 2, "reason": " "},
+            {"role": "CTO", "priority": 1, "reason": "Technical decisions"},
+        ],
+    )
+    service._strategies.items.append(strategy)
+
+    await service.create_discovery_run(
+        ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
+    )
+    assert service._contacts.created == 1
 
 
 @pytest.mark.asyncio

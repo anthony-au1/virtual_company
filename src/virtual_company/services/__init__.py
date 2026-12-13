@@ -14,7 +14,7 @@ _EXPORT_MODULES = {
     "CampaignService": "virtual_company.services.campaign",
     "EngagementContactService": "virtual_company.services.engagement_contact",
     "EngagementService": "virtual_company.services.engagement",
-    "EngagementStrategyGenerationOutput": "virtual_company.services.engagement_strategy_generation",
+    "EngagementStrategyGenerationOutput": "virtual_company.workflows.engagement.schemas",
     "EngagementStrategyGenerationService": "virtual_company.services.engagement_strategy_generation",
     "EngagementStrategyGenerationValidationError": "virtual_company.services.engagement_strategy_generation",
     "ExplorationQueryCompanyContext": "virtual_company.services.exploration_query_generator",

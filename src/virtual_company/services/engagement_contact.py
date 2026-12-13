@@ -31,6 +31,9 @@ from virtual_company.repositories.engagement_contact import (
 from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
+from virtual_company.services.engagement_contact_roles import (
+    require_usable_target_roles,
+)
 
 
 class EngagementContactService:
@@ -54,6 +57,7 @@ class EngagementContactService:
                 raise EngagementConflictError(
                     "Contact Discovery requires an approved strategy"
                 )
+            require_usable_target_roles(strategy.target_roles)
             run = await self._contacts.create_discovery_run(data)
         get_observability().event(
             "engagement_contact_discovery_run_created",

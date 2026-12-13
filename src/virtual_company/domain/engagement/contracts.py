@@ -17,6 +17,20 @@ class EngagementValidationError(ValueError):
     """Engagement input violates an application-level business rule."""
 
 
+class ContactDiscoveryTargetRolesRequiredError(EngagementValidationError):
+    """Contact Discovery cannot start when a Strategy has no usable target roles."""
+
+    code = "CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED"
+    message = (
+        "Contact discovery is unavailable for this strategy because no target roles "
+        "were specified. The strategy remains valid and can still be used for other "
+        "purposes."
+    )
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
+
+
 class EngagementOwnershipError(EngagementValidationError):
     """A referenced resource is outside the requested Engagement context."""
 

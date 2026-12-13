@@ -3,8 +3,9 @@
 **Status:** Approved business contract; Phase 1 persistence, Phase 2
 repositories/domain services, Phase 3 Campaign and Run APIs, Phase 4A Strategy
 generation and persistence, Phase 4B Strategy management APIs, and Phase 5
-asynchronous Strategy generation are implemented. Contact Discovery execution,
-Outreach Generation, and Engagement frontend behavior remain planned.
+asynchronous Strategy generation are implemented. Phase 6A implements the
+application-level Contact Discovery engine. Discovery API and worker integration,
+Outreach Generation, and the Engagement frontend remain planned.
 This document is authoritative for Engagement business behavior.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
@@ -275,6 +276,60 @@ contacts. The same person may appear in multiple runs, and contacts remain
 owned by their individual discovery run. Each contact may carry multiple
 evidence sources. `discovery_reason` explains relevance to the selected
 strategy. Discovery does not modify Exploration facts or hypotheses.
+
+#### Phase 6A discovery engine
+
+`EngagementContactDiscoveryService.discover_contacts_for_strategy()` takes
+an approved Strategy ID and an existing Discovery Run ID owned by that
+Strategy. The engine uses the Target company and prioritized roles for
+bounded public search. Associated Hypotheses, Facts, and supporting Evidence
+provide relevance context for extraction. An empty role list produces an
+eligibility error before searching. `target_roles` remains optional for
+Strategy generation and approval, but Contact Discovery requires at least one
+usable nonblank role. Starting a Discovery Run for an approved Strategy with
+no usable roles is rejected before a Discovery Run is persisted; no execution
+or provider call is started, and the Strategy remains approved and unchanged.
+The API error contract is HTTP 422 with code
+`CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED` and a user-facing explanation.
+The structured response is:
+
+```json
+{
+  "detail": {
+    "code": "CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED",
+    "message": "Contact discovery is unavailable for this strategy because no target roles were specified. The strategy remains valid and can still be used for other purposes."
+  }
+}
+```
+
+The configured web search provider supplies candidate URLs. The public fetch
+tool retrieves those sources and the configured extraction LLM proposes
+contacts with short verbatim excerpts. The engine checks that the excerpt
+appears in the fetched page and contains the name, title, and company.
+Former roles and explicitly old material are excluded. An optional email
+must appear in the excerpt on the company's domain, and a LinkedIn URL needs
+source support. Saved Contacts are `PARTIALLY_VERIFIED`: the page supports
+the attribution, and employment and email deliverability have no separate
+verification step.
+
+Candidates rank by Strategy role priority, company domain, and visible
+freshness signals. The engine combines duplicate profiles and explicitly
+sourced email matches for the same name, and retains their distinct source
+URLs. A name alone never joins separate records. Source descriptions identify
+the supporting claim without copying page excerpts into the database.
+See [configuration](../development-and-operations.md#configuration-and-migrations) for limits.
+
+Search, fetching, and extraction run outside database transactions. Validated
+results are written as one batch under a lock on the Discovery Run. A Run with
+existing Contacts rejects another batch, and a separate Discovery Run
+preserves prior history. A valid empty result returns an empty list and
+keeps the existing Run with no Contacts. Provider failures and malformed
+extraction propagate as failures. Phase 6B will expose the API, and Phase 6C
+will record lifecycle transitions and zero-result completion through shared
+execution. Phase 6A leaves status and lifecycle timestamps to its caller's
+future execution integration. This successful zero-contact result applies only
+to eligible Strategies with at least one usable role; it is distinct from the
+validation error raised for Strategies without usable roles.
 
 #### Contact Discovery Run lifecycle timestamps
 

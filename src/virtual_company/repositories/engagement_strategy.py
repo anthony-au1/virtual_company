@@ -14,6 +14,9 @@ from virtual_company.db.models import (
     EngagementStrategy,
     EngagementStrategyHypothesis,
     EngagementTarget,
+    ExplorationCompany,
+    ExplorationFact,
+    ExplorationHypothesis,
 )
 from virtual_company.domain.engagement.contracts import EngagementStrategyStatus
 from virtual_company.domain.engagement.dtos import StrategyInput
@@ -52,6 +55,32 @@ class EngagementStrategyRepository:
 
     async def get_by_id(self, strategy_id: UUID) -> EngagementStrategy | None:
         return await self._session.get(EngagementStrategy, strategy_id)
+
+    async def get_discovery_context(self, strategy_id: UUID) -> EngagementStrategy | None:
+        statement = (
+            select(EngagementStrategy)
+            .where(EngagementStrategy.id == strategy_id)
+            .options(
+                selectinload(EngagementStrategy.engagement_target)
+                .selectinload(EngagementTarget.engagement_run)
+                .selectinload(EngagementRun.engagement),
+                selectinload(EngagementStrategy.engagement_target)
+                .selectinload(EngagementTarget.exploration_company)
+                .selectinload(ExplorationCompany.company),
+                selectinload(EngagementStrategy.engagement_target)
+                .selectinload(EngagementTarget.exploration_company)
+                .selectinload(ExplorationCompany.run),
+                selectinload(EngagementStrategy.engagement_target).selectinload(
+                    EngagementTarget.hypothesis_associations
+                ),
+                selectinload(EngagementStrategy.hypothesis_associations)
+                .selectinload(EngagementStrategyHypothesis.exploration_hypothesis)
+                .selectinload(ExplorationHypothesis.facts)
+                .selectinload(ExplorationFact.evidence),
+            )
+            .execution_options(populate_existing=True)
+        )
+        return await self._session.scalar(statement)
 
     async def get_by_id_for_update(self, strategy_id: UUID) -> EngagementStrategy | None:
         statement = (

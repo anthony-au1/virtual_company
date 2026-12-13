@@ -7,7 +7,7 @@ from time import perf_counter
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from virtual_company.config import Settings, get_settings
@@ -19,7 +19,7 @@ from virtual_company.domain.engagement.contracts import (
     EngagementNotFoundError,
     EngagementValidationError,
 )
-from virtual_company.domain.engagement.dtos import StrategyInput, TargetRoleInput
+from virtual_company.domain.engagement.dtos import StrategyInput
 from virtual_company.llm import (
     InstrumentedLLMProvider,
     LLMProvider,
@@ -38,29 +38,11 @@ from virtual_company.workflows.engagement.prompts import (
     generate_engagement_strategies_system_prompt,
     generate_engagement_strategies_user_prompt,
 )
+from virtual_company.workflows.engagement.schemas import (
+    EngagementStrategyGenerationOutput,
+)
 
 ENGAGEMENT_STRATEGY_GENERATION_TIMEOUT_SECONDS = 60
-
-
-class GeneratedEngagementStrategy(BaseModel):
-    """One unpersisted Strategy returned by structured generation."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    name: str
-    value_proposition: str
-    outreach_angle: str
-    target_roles: list[TargetRoleInput] = Field(default_factory=list, strict=True)
-    reasoning: str | None = None
-    hypothesis_refs: list[str] = Field(strict=True, min_length=1)
-
-
-class EngagementStrategyGenerationOutput(BaseModel):
-    """Structured Strategy collection; fewer than the maximum is valid."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    strategies: list[GeneratedEngagementStrategy] = Field(strict=True)
 
 
 class EngagementStrategyGenerationValidationError(EngagementValidationError):

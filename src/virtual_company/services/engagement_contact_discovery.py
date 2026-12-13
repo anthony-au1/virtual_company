@@ -1,0 +1,367 @@
+"""Discover and persist public contacts for an approved Engagement Strategy."""
+
+import asyncio
+import re
+from dataclasses import dataclass
+from uuid import UUID
+
+from pydantic import BaseModel, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from virtual_company.config import Settings, get_settings
+from virtual_company.db.models import (
+    EngagementContact,
+    EngagementContactDiscoveryRun,
+    EngagementStrategy,
+)
+from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryRunStatus,
+    ContactDiscoveryTargetRolesRequiredError,
+    EngagementConflictError,
+    EngagementNotFoundError,
+    EngagementOwnershipError,
+    EngagementStrategyStatus,
+    EngagementValidationError,
+)
+from virtual_company.domain.engagement.dtos import ContactCreate, TargetRoleInput
+from virtual_company.llm import (
+    InstrumentedLLMProvider,
+    LLMProvider,
+    LLMRegistry,
+    LLMRole,
+)
+from virtual_company.observability import get_observability
+from virtual_company.repositories.engagement_contact import EngagementContactRepository
+from virtual_company.repositories.engagement_strategy import (
+    EngagementStrategyRepository,
+)
+from virtual_company.services.engagement_contact_matching import (
+    RankedContact,
+    compact,
+    ground_contact,
+    public_source_url,
+    rank_and_deduplicate,
+)
+from virtual_company.services.engagement_contact_roles import (
+    require_usable_target_roles,
+)
+from virtual_company.tools.registry import create_web_fetch_tool, create_web_search_tool
+from virtual_company.tools.web_fetch import (
+    WebFetchEmptyContentError,
+    WebFetchHttpError,
+    WebFetchInvalidUrlError,
+    WebFetchResponseTooLargeError,
+    WebFetchSsrfError,
+    WebFetchTool,
+    WebFetchUnsupportedContentError,
+)
+from virtual_company.tools.web_search import WebSearchTimeoutError, WebSearchTool
+from virtual_company.utils.url_normalization import normalize_domain
+from virtual_company.workflows.engagement.prompts import (
+    CONTACT_EXTRACTION_PROMPT,
+    contact_extraction_system_prompt,
+    contact_extraction_user_prompt,
+)
+from virtual_company.workflows.engagement.schemas import (
+    MAX_CANDIDATES_PER_PAGE,
+    ContactFindings,
+)
+
+_SEARCH_TIMEOUT_SECONDS = 30
+_EXTRACTION_TIMEOUT_SECONDS = 60
+_MAX_PAGE_CHARS = 15_000
+_SOURCE_UNAVAILABLE = (
+    WebFetchEmptyContentError,
+    WebFetchInvalidUrlError,
+    WebFetchResponseTooLargeError,
+    WebFetchSsrfError,
+    WebFetchUnsupportedContentError,
+)
+
+
+@dataclass(frozen=True)
+class _Context:
+    company_name: str
+    domain: str | None
+    roles: list[TargetRoleInput]
+    prompt_context: dict[str, object]
+
+
+class EngagementContactDiscoveryService:
+    """Engine for one existing Discovery Run, independent of its worker lifecycle."""
+
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        search: WebSearchTool,
+        fetch: WebFetchTool,
+        extraction: LLMProvider,
+        settings: Settings | None = None,
+    ) -> None:
+        self._session = session
+        self._contacts = EngagementContactRepository(session)
+        self._strategies = EngagementStrategyRepository(session)
+        self._search = search
+        self._fetch = fetch
+        self._extraction = extraction
+        self._settings = settings or get_settings()
+
+    async def discover_contacts_for_strategy(
+        self, strategy_id: UUID, discovery_run_id: UUID
+    ) -> list[EngagementContact]:
+        observability = get_observability()
+        with observability.context(
+            engagement_strategy_id=str(strategy_id),
+            engagement_contact_discovery_run_id=str(discovery_run_id),
+        ):
+            observability.event("engagement_contact_discovery_started")
+            try:
+                context = await self._load_context(strategy_id, discovery_run_id)
+                ranked = await self._discover(context)
+                batch = rank_and_deduplicate(
+                    ranked, self._settings.contact_discovery_max_contacts
+                )
+                contacts = await self._persist(strategy_id, discovery_run_id, batch)
+            except Exception as error:
+                observability.event(
+                    "engagement_contact_discovery_failed",
+                    error_type=type(error).__name__,
+                )
+                raise
+            observability.event(
+                "engagement_contact_discovery_finished", contact_count=len(contacts)
+            )
+            return contacts
+
+    async def _load_context(self, strategy_id: UUID, run_id: UUID) -> _Context:
+        async with self._session.begin():
+            await self._require_discovery_run(
+                await self._contacts.get_discovery_run(run_id), strategy_id, run_id
+            )
+            strategy = await self._strategies.get_discovery_context(strategy_id)
+            if strategy is None:
+                raise EngagementNotFoundError("Engagement Strategy not found")
+            if strategy.status != EngagementStrategyStatus.APPROVED:
+                raise EngagementConflictError(
+                    "Contact Discovery requires an approved Strategy"
+                )
+            return _project_context(strategy)
+
+    async def _require_discovery_run(
+        self, run: EngagementContactDiscoveryRun | None, strategy_id: UUID, run_id: UUID
+    ) -> None:
+        if run is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        if run.engagement_strategy_id != strategy_id:
+            raise EngagementOwnershipError(
+                "Contact Discovery Run belongs to another Strategy"
+            )
+        if run.status not in {
+            ContactDiscoveryRunStatus.QUEUED,
+            ContactDiscoveryRunStatus.RUNNING,
+        }:
+            raise EngagementConflictError("Contact Discovery Run is terminal")
+        if await self._contacts.has_contacts(run_id):
+            raise EngagementConflictError("Contact Discovery Run already has contacts")
+
+    async def _persist(
+        self, strategy_id: UUID, run_id: UUID, batch: list[ContactCreate]
+    ) -> list[EngagementContact]:
+        async with self._session.begin():
+            await self._require_discovery_run(
+                await self._contacts.get_discovery_run_for_update(run_id),
+                strategy_id,
+                run_id,
+            )
+            return await self._contacts.create_contacts(run_id, batch) if batch else []
+
+    async def _search_sources(self, context: _Context) -> list[str]:
+        sources: dict[str, str] = {}
+        settings = self._settings
+        limit = min(
+            settings.contact_discovery_results_per_query,
+            settings.web_search_max_results,
+        )
+        roles = dict.fromkeys(role.role for role in context.roles)
+        for role in list(roles)[: settings.contact_discovery_max_queries]:
+            company = context.company_name.replace('"', "")[:255]
+            title = compact(role).replace('"', "")[:120]
+            query = f'"{company}" "{title}" {context.domain or ""} leadership'.strip()
+            try:
+                async with asyncio.timeout(_SEARCH_TIMEOUT_SECONDS):
+                    response = await self._search.search(query, limit=limit)
+            except TimeoutError as error:
+                raise WebSearchTimeoutError(
+                    "Contact Discovery search timed out"
+                ) from error
+            for result in response.results[:limit]:
+                if url := public_source_url(result.url):
+                    sources.setdefault(url, result.url.strip())
+        return list(sources.values())[
+            : min(
+                settings.contact_discovery_max_candidates,
+                settings.web_search_max_total_results,
+            )
+        ]
+
+    async def _discover(self, context: _Context) -> list[RankedContact]:
+        accepted: list[RankedContact] = []
+        seen_urls = set()
+        remaining = self._settings.contact_discovery_max_candidates
+        for url in await self._search_sources(context):
+            try:
+                page = await self._fetch.fetch(url)
+            except _SOURCE_UNAVAILABLE:
+                continue
+            except WebFetchHttpError as error:
+                if error.status_code in {401, 403, 404, 410, 451}:
+                    continue
+                raise
+            final_url = public_source_url(page.final_url or page.url)
+            content = compact(page.content[:_MAX_PAGE_CHARS])
+            if not final_url or final_url in seen_urls or not content:
+                continue
+            seen_urls.add(final_url)
+            findings = await self._extract(
+                context, content, min(remaining, MAX_CANDIDATES_PER_PAGE)
+            )
+            remaining -= len(findings.contacts)
+            for finding in findings.contacts:
+                candidate = ground_contact(
+                    finding,
+                    company_name=context.company_name,
+                    domain=context.domain,
+                    roles=context.roles,
+                    source_url=final_url,
+                    content=content,
+                    page_title=page.title,
+                )
+                if candidate:
+                    accepted.append(candidate)
+            if remaining == 0:
+                break
+        return accepted
+
+    async def _extract(
+        self, context: _Context, content: str, limit: int
+    ) -> ContactFindings:
+        with get_observability().context(
+            prompt_name=CONTACT_EXTRACTION_PROMPT.name,
+            prompt_version=CONTACT_EXTRACTION_PROMPT.version,
+        ):
+            async with asyncio.timeout(_EXTRACTION_TIMEOUT_SECONDS):
+                response = await self._extraction.generate_structured(
+                    system_prompt=contact_extraction_system_prompt(),
+                    user_prompt=contact_extraction_user_prompt(
+                        context.prompt_context,
+                        content=content,
+                        limit=limit,
+                    ),
+                    response_model=ContactFindings,
+                )
+        try:
+            findings = ContactFindings.model_validate(
+                response.model_dump() if isinstance(response, BaseModel) else response
+            )
+        except ValidationError:
+            raise EngagementValidationError(
+                "Invalid Contact Discovery extraction output"
+            ) from None
+        if len(findings.contacts) > limit:
+            raise EngagementValidationError(
+                "Contact Discovery extraction exceeded the candidate limit"
+            )
+        return findings
+
+
+def _project_context(strategy: EngagementStrategy) -> _Context:
+    target = strategy.engagement_target
+    observation = target.exploration_company
+    campaign = target.engagement_run.engagement
+    company = observation.company
+    if observation.run.exploration_id != campaign.exploration_id:
+        raise EngagementOwnershipError(
+            "Contact Discovery company belongs to another Exploration"
+        )
+    hypotheses = sorted(
+        (link.exploration_hypothesis for link in strategy.hypothesis_associations),
+        key=lambda item: item.id,
+    )
+    if any(item.exploration_company_id != observation.id for item in hypotheses):
+        raise EngagementOwnershipError("Strategy Hypotheses belong to another company")
+    selected_ids = {
+        link.exploration_hypothesis_id for link in target.hypothesis_associations
+    }
+    if any(item.id not in selected_ids for item in hypotheses):
+        raise EngagementOwnershipError(
+            "Strategy Hypotheses are not selected for this Target"
+        )
+    name = compact(company.name or "")
+    try:
+        domain = normalize_domain(company.domain or company.website)
+        roles = require_usable_target_roles(strategy.target_roles)
+    except ContactDiscoveryTargetRolesRequiredError:
+        raise
+    except ValueError:
+        raise EngagementValidationError(
+            "Invalid Contact Discovery company or role context"
+        ) from None
+    if (
+        not name
+        or len(name) > 255
+        or (domain and not re.fullmatch(r"[a-z0-9-]+(?:\.[a-z0-9-]+)+", domain))
+    ):
+        raise EngagementValidationError("Invalid Contact Discovery company identity")
+    hypothesis_context = [
+        {
+            "statement": hypothesis.statement[:500],
+            "facts": [
+                {
+                    "statement": fact.statement[:500],
+                    "supporting_claims": [
+                        evidence.claim[:300]
+                        for evidence in sorted(fact.evidence, key=lambda item: item.id)[
+                            :2
+                        ]
+                    ],
+                }
+                for fact in sorted(hypothesis.facts, key=lambda item: item.id)[:3]
+            ],
+        }
+        for hypothesis in hypotheses[:5]
+    ]
+    return _Context(
+        name,
+        domain,
+        roles,
+        {
+            "campaign": campaign.name,
+            "company": {"name": name, "domain": domain, "industry": company.industry},
+            "strategy": {
+                "name": strategy.name,
+                "value_proposition": strategy.value_proposition[:1000],
+                "outreach_angle": strategy.outreach_angle[:1000],
+                "target_roles": [
+                    {"role": role.role[:120], "reason": role.reason[:300]}
+                    for role in roles[:10]
+                ],
+                "hypotheses": hypothesis_context,
+            },
+        },
+    )
+
+
+def create_configured_engagement_contact_discovery_service(
+    session: AsyncSession, settings: Settings | None = None
+) -> EngagementContactDiscoveryService:
+    settings = settings or get_settings()
+    return EngagementContactDiscoveryService(
+        session,
+        search=create_web_search_tool(settings, capture_results=False),
+        fetch=create_web_fetch_tool(settings, capture_urls=False),
+        extraction=InstrumentedLLMProvider(
+            LLMRegistry(settings).for_role(LLMRole.EXTRACTION), capture_io=False
+        ),
+        settings=settings,
+    )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from virtual_company.workflows.engagement.prompts import (
+    CONTACT_EXTRACTION_PROMPT,
     GENERATE_ENGAGEMENT_STRATEGIES_PROMPT,
     EngagementStrategyPromptInput,
     generate_engagement_strategies_system_prompt,
@@ -17,6 +18,8 @@ def test_strategy_prompt_identity_and_system_contract_are_preserved() -> None:
         "generate_engagement_strategies"
     )
     assert GENERATE_ENGAGEMENT_STRATEGIES_PROMPT.version == "v1"
+    assert CONTACT_EXTRACTION_PROMPT.name == "engagement_contact_extraction"
+    assert CONTACT_EXTRACTION_PROMPT.version == "v1"
 
     system_prompt = generate_engagement_strategies_system_prompt().casefold()
     for phrase in (

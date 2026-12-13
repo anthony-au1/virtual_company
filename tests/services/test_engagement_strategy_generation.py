@@ -17,9 +17,11 @@ from virtual_company.domain.engagement.contracts import (
     EngagementValidationError,
 )
 from virtual_company.services.engagement_strategy_generation import (
-    EngagementStrategyGenerationOutput,
     EngagementStrategyGenerationService,
     EngagementStrategyGenerationValidationError,
+)
+from virtual_company.workflows.engagement.schemas import (
+    EngagementStrategyGenerationOutput,
 )
 
 T = TypeVar("T", bound=BaseModel)

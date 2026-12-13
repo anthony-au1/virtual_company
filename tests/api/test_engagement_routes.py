@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 from virtual_company.api.dependencies import get_engagement_service
+from virtual_company.api.exception_handlers import (
+    contact_discovery_target_roles_required_handler,
+)
 from virtual_company.db.models import Engagement
 from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryTargetRolesRequiredError,
     EngagementConflictError,
     EngagementNotFoundError,
     EngagementValidationError,
@@ -238,3 +244,32 @@ def test_engagement_campaign_routes_are_registered_in_openapi() -> None:
     }
     assert "409" in item["patch"]["responses"]
     assert "409" in item["delete"]["responses"]
+
+
+@pytest.mark.asyncio
+async def test_contact_discovery_target_roles_error_maps_to_structured_422() -> None:
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/future-contact-discovery-route",
+        "raw_path": b"/future-contact-discovery-route",
+        "query_string": b"",
+        "headers": [],
+        "server": ("test", 80),
+        "client": ("test", 1234),
+    }
+    error = ContactDiscoveryTargetRolesRequiredError()
+    response = await contact_discovery_target_roles_required_handler(
+        Request(scope), error
+    )
+
+    assert app.exception_handlers[ContactDiscoveryTargetRolesRequiredError] is (
+        contact_discovery_target_roles_required_handler
+    )
+    assert response.status_code == 422
+    assert json.loads(response.body) == {
+        "detail": {"code": error.code, "message": error.message}
+    }

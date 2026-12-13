@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import nullcontext
 from time import perf_counter
 
 from virtual_company.observability import Observability, get_observability
@@ -42,10 +43,15 @@ class InstrumentedWebSearchTool:
     """Record one correlated span and bounded metrics per provider request."""
 
     def __init__(
-        self, tool: WebSearchTool, observability: Observability | None = None
+        self,
+        tool: WebSearchTool,
+        observability: Observability | None = None,
+        *,
+        capture_results: bool = True,
     ) -> None:
         self._tool = tool
         self._observability = observability or get_observability()
+        self._capture_results = capture_results
         self.provider = getattr(tool, "provider", "unknown")
         self._search_depth = getattr(tool, "search_depth", None)
 
@@ -58,17 +64,23 @@ class InstrumentedWebSearchTool:
         self._observability.event("web_search_started", **metadata)
         started = perf_counter()
         try:
-            with self._observability.span("web_search", **span_metadata) as span:
+            trace = (
+                self._observability.span("web_search", **span_metadata)
+                if self._capture_results
+                else nullcontext()
+            )
+            with trace as span:
                 response = await self._tool.search(query, limit)
                 search_response = (
                     response
                     if isinstance(response, SearchResponse)
                     else SearchResponse(results=response)  # type: ignore[arg-type]
                 )
-                _update_span_metadata(
-                    span,
-                    {"search_results_json": _trace_search_results(search_response)},
-                )
+                if self._capture_results:
+                    _update_span_metadata(
+                        span,
+                        {"search_results_json": _trace_search_results(search_response)},
+                    )
         except Exception as error:
             duration = perf_counter() - started
             self._observability.record(

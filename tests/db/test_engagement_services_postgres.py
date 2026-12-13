@@ -9,7 +9,7 @@ import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -23,6 +23,7 @@ from virtual_company.config import Settings
 from virtual_company.db.models import (
     Campaign,
     Engagement,
+    EngagementContact,
     EngagementContactDiscoveryRun,
     EngagementRun,
     EngagementStrategy,
@@ -39,6 +40,7 @@ from virtual_company.db.models import (
     WorkflowExecution,
 )
 from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryTargetRolesRequiredError,
     EngagementConflictError,
     EngagementNotFoundError,
     EngagementOwnershipError,
@@ -64,8 +66,10 @@ from virtual_company.repositories.workflow_execution import (
 )
 from virtual_company.services.engagement import EngagementService
 from virtual_company.services.engagement_contact import EngagementContactService
+from virtual_company.services.engagement_contact_discovery import (
+    EngagementContactDiscoveryService,
+)
 from virtual_company.services.engagement_strategy_generation import (
-    EngagementStrategyGenerationOutput,
     EngagementStrategyGenerationService,
 )
 from virtual_company.services.exploration import (
@@ -81,7 +85,12 @@ from virtual_company.task_queue.lifecycle import (
 from virtual_company.task_queue.reconciliation import reconcile_taskiq_runs_once
 from virtual_company.task_queue.tasks import execute_workflow
 from virtual_company.task_queue.workflow_types import WorkflowType
+from virtual_company.tools.web_fetch import WebPage
+from virtual_company.tools.web_search import SearchResponse, SearchResult
 from virtual_company.workflows.engagement import graph as engagement_graph
+from virtual_company.workflows.engagement.schemas import (
+    EngagementStrategyGenerationOutput,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -1182,6 +1191,171 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
 
 
 @pytest.mark.asyncio
+async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batch(
+    migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from virtual_company.repositories.engagement_contact import (
+        EngagementContactRepository,
+    )
+
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    url = "https://original.example/leadership"
+    excerpt = "Jo Rivera is CTO at Original. Business contact: jo@original.example."
+    search, fetch, extraction = (SimpleNamespace(**{method: AsyncMock()}) for method in (
+        "search", "fetch", "generate_structured"
+    ))
+    search.search.return_value = SearchResponse(
+        results=[SearchResult(url=url, title="Leadership")]
+    )
+    fetch.fetch.return_value = WebPage(url=url, content=excerpt)
+
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            async with session.begin():
+                observation = await session.get(ExplorationCompany, observation_id)
+                assert observation is not None
+                company = await session.get(ResearchCompany, observation.company_id)
+                assert company is not None
+                company.domain = "original.example"
+                hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id, statement="The expansion may need integration."
+                )
+                session.add(hypothesis)
+                await session.flush()
+                hypothesis_id = hypothesis.id
+            service = EngagementService(session)
+            campaign = await service.create(
+                EngagementCreate(name="Integration campaign", exploration_id=exploration_id)
+            )
+            campaign_id = campaign.id
+            prepared = await service.create_run(EngagementRunCreate(
+                engagement_id=campaign_id,
+                targets=[{
+                    "exploration_company_id": observation_id,
+                    "hypothesis_ids": [hypothesis_id],
+                }],
+            ))
+            run_id = prepared.run.id
+            proposals = await service.save_proposed_strategies(
+                prepared.targets[0].id, [
+                    StrategyInput(
+                        name=f"Technology strategy {index}",
+                        value_proposition="Simplify platform integration",
+                        outreach_angle="Discuss the expansion",
+                        target_roles=(
+                            [{"role": "CTO", "priority": 1, "reason": "Architecture"}]
+                            if index == 0
+                            else []
+                        ),
+                        hypothesis_ids=[hypothesis_id],
+                    )
+                    for index in range(2)
+                ]
+            )
+            strategy_id, second_strategy_id = (item.id for item in proposals)
+            await service.approve_strategy(campaign_id, run_id, strategy_id)
+            discovery_runs = EngagementContactService(session)
+            data = ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
+            first, second, third, fourth = [
+                (await discovery_runs.create_discovery_run(data)).id for _ in range(4)
+            ]
+            empty_role_data = ContactDiscoveryRunCreate(
+                engagement_strategy_id=second_strategy_id
+            )
+            with pytest.raises(EngagementConflictError, match="approved strategy"):
+                await discovery_runs.create_discovery_run(empty_role_data)
+            async with session.begin():
+                empty_role_strategy = await session.get(
+                    EngagementStrategy, second_strategy_id
+                )
+                assert empty_role_strategy is not None
+                empty_role_strategy.status = "APPROVED"
+            with pytest.raises(ContactDiscoveryTargetRolesRequiredError):
+                await discovery_runs.create_discovery_run(empty_role_data)
+            assert await session.scalar(
+                select(func.count())
+                .select_from(EngagementContactDiscoveryRun)
+                .where(
+                    EngagementContactDiscoveryRun.engagement_strategy_id
+                    == second_strategy_id
+                )
+            ) == 0
+            await session.rollback()
+            async with session.begin():
+                empty_role_strategy = await session.get(
+                    EngagementStrategy, second_strategy_id
+                )
+                assert empty_role_strategy is not None
+                empty_role_strategy.status = "PROPOSED"
+
+            # A valid relational row can still refer to an ineligible Strategy.
+            async with session.begin():
+                ineligible = await EngagementContactRepository(session).create_discovery_run(
+                    ContactDiscoveryRunCreate(engagement_strategy_id=second_strategy_id)
+                )
+                ineligible_id = ineligible.id
+
+            async def extract(**kwargs):
+                assert not session.in_transaction()
+                assert "Integration campaign" in kwargs["user_prompt"]
+                assert "Simplify platform integration" in kwargs["user_prompt"]
+                assert "The expansion may need integration." in kwargs["user_prompt"]
+                return {"contacts": [
+                    {"full_name": "Jo Rivera", "job_title": "CTO", "excerpt": excerpt,
+                     "email": "jo@original.example"},
+                ]}
+
+            extraction.generate_structured.side_effect = extract
+            discovery = EngagementContactDiscoveryService(
+                session, search=search, fetch=fetch, extraction=extraction
+            )
+            with pytest.raises(EngagementConflictError, match="approved Strategy"):
+                await discovery.discover_contacts_for_strategy(second_strategy_id, ineligible_id)
+            with pytest.raises(EngagementOwnershipError, match="another Strategy"):
+                await discovery.discover_contacts_for_strategy(second_strategy_id, first)
+            search.search.assert_not_awaited()
+
+            (first_contact,) = await discovery.discover_contacts_for_strategy(strategy_id, first)
+            (second_contact,) = await discovery.discover_contacts_for_strategy(strategy_id, second)
+            assert first_contact.id != second_contact.id
+            assert first_contact.email == second_contact.email == "jo@original.example"
+            assert first_contact.source_urls == [{
+                "url": url, "description": "Page lists Jo Rivera as CTO at Original.",
+            }]
+            with pytest.raises(EngagementConflictError, match="already has contacts"):
+                await discovery.discover_contacts_for_strategy(strategy_id, first)
+
+            create_contacts = EngagementContactRepository.create_contacts
+
+            async def fail_after_flush(repository, discovery_run_id, batch):
+                await create_contacts(repository, discovery_run_id, batch)
+                raise RuntimeError("Injected contact write failure")
+
+            with monkeypatch.context() as patches:
+                patches.setattr(EngagementContactRepository, "create_contacts", fail_after_flush)
+                with pytest.raises(RuntimeError, match="Injected contact write failure"):
+                    await discovery.discover_contacts_for_strategy(strategy_id, third)
+            search.search.return_value = SearchResponse(results=[])
+            assert await discovery.discover_contacts_for_strategy(strategy_id, fourth) == []
+
+        async with sessions() as observer:
+            contacts = list(await observer.scalars(
+                select(EngagementContact).where(EngagementContact.discovery_run_id.in_(
+                    (first, second, third, fourth)
+                ))
+            ))
+            assert {item.discovery_run_id for item in contacts} == {first, second}
+            assert len(contacts) == 2
+            empty = await observer.get(EngagementContactDiscoveryRun, fourth)
+            assert empty is not None and empty.status == "QUEUED"
+            assert empty.started_at is empty.completed_at is None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_strategy_management_and_zero_contact_history_guard_postgres(
     migrated_database_url: str,
 ) -> None:
@@ -1221,7 +1395,10 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
                         name=f"Strategy {index}",
                         value_proposition="A supported benefit",
                         outreach_angle="A relevant approach",
-                            hypothesis_ids=[hypothesis_id],
+                        target_roles=[
+                            {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
+                        ],
+                        hypothesis_ids=[hypothesis_id],
                     )
                     for index in range(2)
                 ],
@@ -1321,7 +1498,10 @@ async def test_strategy_delete_serializes_with_discovery_creation_postgres(
             (strategy,) = await service.save_proposed_strategies(
                 started.targets[0].id,
                 [StrategyInput(
-                    name="Concurrency", value_proposition="Benefit", outreach_angle="Angle"
+                    name="Concurrency", value_proposition="Benefit", outreach_angle="Angle",
+                    target_roles=[
+                        {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
+                    ],
                 )],
             )
             run_id, strategy_id = started.run.id, strategy.id
@@ -1668,7 +1848,10 @@ async def test_engagement_writes_use_current_state_across_sessions(
             )
             target_id, run_id = started.targets[0].id, started.run.id
             proposal = StrategyInput(
-                name="Proposal", value_proposition="Benefit", outreach_angle="Angle"
+                name="Proposal", value_proposition="Benefit", outreach_angle="Angle",
+                target_roles=[
+                    {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
+                ],
             )
             (strategy,) = await service.save_proposed_strategies(target_id, [proposal])
             strategy_id = strategy.id

@@ -130,6 +130,10 @@ class Settings(BaseSettings):
         ge=MIN_ENGAGEMENT_STRATEGIES,
         le=MAX_ENGAGEMENT_STRATEGIES,
     )
+    contact_discovery_max_queries: int = Field(default=3, ge=1, le=6)
+    contact_discovery_results_per_query: int = Field(default=5, ge=1, le=10)
+    contact_discovery_max_candidates: int = Field(default=20, ge=1, le=60)
+    contact_discovery_max_contacts: int = Field(default=10, ge=1, le=30)
     tavily_api_key: SecretStr | None = None
     tavily_search_depth: Literal["basic", "advanced"] = "basic"
     exa_api_key: SecretStr | None = None

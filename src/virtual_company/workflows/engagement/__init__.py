@@ -1,1 +1,1 @@
-"""Engagement workflow prompt contracts and execution components."""
+"""Engagement workflow prompt, schema, and execution components."""

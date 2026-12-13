@@ -52,8 +52,14 @@ class EngagementContactRepository:
             select(EngagementContactDiscoveryRun)
             .where(EngagementContactDiscoveryRun.id == run_id)
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
         return await self._session.scalar(statement)
+
+    async def has_contacts(self, run_id: UUID) -> bool:
+        return bool(await self._session.scalar(
+            select(exists().where(EngagementContact.discovery_run_id == run_id))
+        ))
 
     async def list_discovery_runs(
         self, strategy_id: UUID

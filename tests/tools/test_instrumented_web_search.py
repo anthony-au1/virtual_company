@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from contextlib import contextmanager
 
 import pytest
@@ -194,6 +195,35 @@ async def test_instrumented_fetch_records_low_cardinality_metrics() -> None:
         "web_pages_truncated_total",
         {"provider": "httpx", "content_type": "html"},
     ) in observability.metrics
+
+
+@pytest.mark.asyncio
+async def test_discovery_can_omit_search_results_and_profile_urls_from_telemetry(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class ProfileFetch:
+        async def fetch(self, url: str) -> WebPage:
+            logging.getLogger("httpx").info("HTTP Request: %s", url)
+            return WebPage(url=url, final_url=url, content="Public profile")
+
+    observability = ObservabilityFake()
+    search = InstrumentedWebSearchTool(
+        ToolFake(), observability=observability, capture_results=False  # type: ignore[arg-type]
+    )
+    await search.search("Query that should be omitted", limit=1)
+    tool = InstrumentedWebFetchTool(
+        ProfileFetch(), observability=observability, capture_urls=False  # type: ignore[arg-type]
+    )
+    url = "https://example.test/speakers/person-name"
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        await tool.fetch(url)
+        logging.getLogger("httpx").info("Outside discovery")
+    assert "person-name" not in caplog.text
+    assert "Outside discovery" in caplog.text
+    assert "person-name" not in repr(observability.event_contexts)
+    assert observability.spans == []
+    assert "web_search_completed" in observability.events
+    assert "web_fetch_completed" in observability.events
 
 
 @pytest.mark.asyncio

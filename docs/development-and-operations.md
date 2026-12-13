@@ -53,6 +53,18 @@ constraints are defined in `config.py` and `.env.example`):
   `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL`, and
   `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` settings; provider selection
   falls back to `LLM_PROVIDER`.
+- Contact Discovery reuses `WEB_SEARCH_PROVIDER` (Exa or Tavily), the existing
+  fetch settings, and the `EXTRACTION` LLM role (`LLM_EXTRACTION_PROVIDER`,
+  `OPENAI_EXTRACTION_MODEL`, or the shared Anthropic model). Per Run,
+  `CONTACT_DISCOVERY_MAX_QUERIES` defaults to 3 (range 1–6),
+  `CONTACT_DISCOVERY_RESULTS_PER_QUERY` to 5 (1–10),
+  `CONTACT_DISCOVERY_MAX_CANDIDATES` to 20 (1–60), and
+  `CONTACT_DISCOVERY_MAX_CONTACTS` to 10 (1–30). The existing global per-query
+  and total search caps also apply. The candidate limit bounds distinct pages
+  fetched and extracted rows considered. There is at most one extraction call
+  per distinct fetched source, with at most 10 candidates requested per page
+  and 15,000 source characters passed to the model. The engine uses a 30-second
+  search timeout and a 60-second extraction timeout per call.
 - Frontend backend origin: `BACKEND_API_URL` (server-side only).
 
 Do not copy values from environment files into docs. The frontend package name
