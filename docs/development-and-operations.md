@@ -60,11 +60,16 @@ constraints are defined in `config.py` and `.env.example`):
   `CONTACT_DISCOVERY_RESULTS_PER_QUERY` to 5 (1–10),
   `CONTACT_DISCOVERY_MAX_CANDIDATES` to 20 (1–60), and
   `CONTACT_DISCOVERY_MAX_CONTACTS` to 10 (1–30). The existing global per-query
-  and total search caps also apply. The candidate limit bounds distinct pages
-  fetched and extracted rows considered. There is at most one extraction call
-  per distinct fetched source, with at most 10 candidates requested per page
-  and 15,000 source characters passed to the model. The engine uses a 30-second
-  search timeout and a 60-second extraction timeout per call.
+  and total search caps also apply. Within the page cap, Discovery takes the
+  next distinct eligible result from each prioritized query before widening
+  to its next result. The candidate limit caps fetch attempts per run, subject
+  to the global total search cap. Each distinct eligible final source can
+  trigger one extraction call, with at most the lower of the candidate limit
+  and 10 rows requested per page. Rejected and duplicate rows do not use
+  another page's allowance. The contact limit applies after grounding and
+  deduplication. Each extraction receives at most 15,000 source characters.
+  The engine uses a 30-second search timeout and a 60-second extraction
+  timeout per call.
 - Frontend backend origin: `BACKEND_API_URL` (server-side only).
 
 Do not copy values from environment files into docs. The frontend package name

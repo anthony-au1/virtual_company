@@ -2,7 +2,9 @@
 
 import json
 from contextlib import asynccontextmanager
+from itertools import permutations
 from types import SimpleNamespace
+from unicodedata import normalize
 from unittest.mock import AsyncMock, MagicMock
 from uuid import uuid4
 
@@ -22,8 +24,11 @@ from virtual_company.services.engagement_contact_discovery import (
     _project_context,
 )
 from virtual_company.services.engagement_contact_matching import (
+    RankedContact,
     ground_contact,
+    public_source_url,
     rank_and_deduplicate,
+    source_url_key,
 )
 from virtual_company.tools.web_fetch import WebFetchHttpError, WebPage
 from virtual_company.tools.web_search import (
@@ -42,20 +47,26 @@ PROFILE = "https://au.linkedin.com/in/alex-chen?utm_source=directory"
 
 
 def grounded(
-    excerpt,
+    excerpt: str,
     *,
-    name="Alex Chen",
-    title="CTO",
-    source="https://acme.example/team",
-    **fields,
-):
+    name: str = "Alex Chen",
+    title: str = "CTO",
+    source: str = "https://acme.example/team",
+    content: str | None = None,
+    page_title: str | None = None,
+    content_truncated: bool = False,
+    roles: list[TargetRoleInput] | None = None,
+    **fields: str | None,
+) -> RankedContact | None:
     return ground_contact(
         ContactFinding(full_name=name, job_title=title, excerpt=excerpt, **fields),
         company_name="Acme",
         domain="acme.example",
-        roles=ROLES,
+        roles=ROLES if roles is None else roles,
         source_url=source,
-        content=excerpt,
+        content=content if content is not None else excerpt,
+        page_title=page_title,
+        content_truncated=content_truncated,
     )
 
 
@@ -68,6 +79,15 @@ def grounded(
         ("Alex Chen was formerly CTO at Acme.", "CTO"),
         ("Alex Chen is assistant to the CTO at Acme.", "assistant to the CTO"),
         ("In 2008 Alex Chen was CTO at Acme.", "CTO"),
+        ("Alex Chen is CFO at Acme. Morgan Lee is CTO at Acme.", "CTO"),
+        ("Alex Chen is CTO at Beta. Morgan Lee is CTO at Acme.", "CTO"),
+        ("Alex Chen is CFO at Acme. Morgan Lee is CTO at Beta.", "CTO"),
+        ("Alex Chen and Morgan Lee hold CTO and CFO roles at Acme.", "CTO"),
+        ("Alex Chen is not CTO at Acme.", "CTO"),
+        ("Alex Chen is not CTO at Acme. Alex Chen, CTO, Acme.", "CTO"),
+        ("Alex Chen is CTO at Acme Labs.", "CTO"),
+        ("Alex Chen is CTO at Acme Holdings, parent company of Acme.", "CTO"),
+        ("Alex Chen is CTO at ACMECo on acme.example.", "CTO"),
     ],
 )
 def test_unsupported_or_irrelevant_contact_is_rejected(
@@ -77,7 +97,7 @@ def test_unsupported_or_irrelevant_contact_is_rejected(
 
 
 def test_grounded_fields_only_allow_explicit_business_emails_and_profiles() -> None:
-    excerpt = "Alex Chen is CTO at Acme. Professional email: Alex@ACME.example."
+    excerpt = "Alex Chen is CTO at Acme. Alex Chen's professional email: Alex@ACME.example."
     finding = grounded(excerpt, email="Alex@ACME.example", linkedin_url=PROFILE)
     assert finding is not None
     assert finding.contact.email == "Alex@acme.example"
@@ -87,20 +107,268 @@ def test_grounded_fields_only_allow_explicit_business_emails_and_profiles() -> N
     absent = grounded(excerpt, email="alex.chen@acme.example")
     assert absent is not None and absent.contact.email is None
     personal = grounded(
-        excerpt + " Personal email: alex@other.example.", email="alex@other.example"
+        excerpt + " Alex Chen's email: alex@other.example.", email="alex@other.example"
     )
     assert personal is not None and personal.contact.email is None
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "Alex Chen is CTO at Acme.",
+        "Alex Chen, CTO, Acme.",
+        "Acme appointed Alex Chen as CTO. Alex Chen now serves as CTO at Acme.",
+        "Morgan Lee is CFO at Acme. Alex Chen is the CTO of Acme.",
+    ],
+)
+def test_employment_requires_a_positive_local_claim(excerpt: str) -> None:
+    finding = grounded(excerpt)
+    assert finding is not None
+    assert (finding.contact.full_name, finding.contact.job_title) == ("Alex Chen", "CTO")
+    assert finding.contact.company_name == "Acme"
+    assert finding.contact.source_urls[0].description == "Page lists Alex Chen as CTO at Acme."
+
+
+def test_excerpt_cannot_clip_the_employer_or_negation() -> None:
+    assert grounded("Alex Chen is CTO at Acme", content="Alex Chen is CTO at Acme Labs.") is None
+    assert grounded("Alex Chen is CTO at Acme", content_truncated=True) is None
+    assert grounded(
+        "Alex Chen, CTO, Acme",
+        content="Alex Chen is not CTO at Acme. Alex Chen, CTO, Acme.",
+    ) is None
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "accepted"),
+    [
+        ("Alex Chen joined Acme in 2019 and currently serves as CTO.", True),
+        ("Alex Chen was appointed CTO at Acme in 2022 and still serves as CTO.", True),
+        ("Alex Chen has served as CTO at Acme since 2022.", True),
+        ("Alex Chen is CTO at Acme since 2022.", True),
+        ("Alex Chen, CTO at Acme, previously led Engineering.", True),
+        ("Alex Chen was previously CFO at Acme. Alex Chen is CTO at Acme.", True),
+        ("Alex Chen is CTO at Acme.", True),
+        ("Alex Chen, former CTO until 2024 at Acme.", False),
+        ("Acme appointed Alex Chen as CTO.", False),
+        ("Acme appointed Alex Chen as CTO in 2022.", False),
+        ("Alex Chen was CTO at Acme in 2018. Copyright 2026.", False),
+        ("Alex Chen was CTO at Acme. Copyright 2026.", False),
+        ("Alex Chen is CTO at Acme. Alex Chen is no longer CTO at Acme.", False),
+    ],
+)
+def test_freshness_uses_the_current_employment_claim(excerpt: str, accepted: bool) -> None:
+    finding = grounded(excerpt, page_title="Acme leadership since 1999")
+    assert (finding is not None) is accepted
+
+
+def test_incidental_years_do_not_change_ranking() -> None:
+    current = grounded("Alex Chen is CTO at Acme.")
+    dated = grounded(
+        "Alex Chen is CTO at Acme. Copyright 2026.", page_title="2025 leadership"
+    )
+    assert current and dated and current.rank == dated.rank
+
+
+@pytest.mark.parametrize(
+    ("target", "title", "matched"),
+    [
+        ("CTO", "Chief Technology Officer", True),
+        ("CTO", "Chief Technology Officer (CTO)", True),
+        ("CTO", "Assistant CTO", False),
+        ("CTO", "CTO's Executive Assistant", False),
+        ("CTO", "Executive Assistant to CTO", False),
+        ("CTO", "CTO Advisor", False),
+        ("Assistant CTO", "Assistant CTO", True),
+        ("VP of Engineering", "VP Engineering", True),
+        ("VP Engineering", "Vice President, Engineering", True),
+        ("VP Engineering", "SVP of Engineering", False),
+        ("VP Engineering", "Head of Engineering", False),
+        ("Head of IT", "IT Director", False),
+        ("IT Director", "IT Director", True),
+        ("COO", "Head of Operations", False),
+        ("CTO", "Chief Operating Officer", False),
+        ("CTO APAC", "APAC CTO", True),
+        ("CTO APAC", "CTO (APAC)", True),
+        ("CTO APAC", "CTO EMEA", False),
+        ("CTO APAC", "CTO", False),
+        ("Global CTO", "Regional CTO, APAC", False),
+        ("CTO", "Regional CTO, APAC", True),
+        ("C++ Engineer", "C Engineer", False),
+    ],
+)
+def test_title_matching_preserves_scope_and_evidence_title(
+    target: str, title: str, matched: bool
+) -> None:
+    finding = grounded(
+        f"Alex Chen is {title} at Acme.",
+        title=title,
+        roles=[TargetRoleInput(role=target, priority=1, reason="Test relevance")],
+    )
+    assert (finding is not None) is matched
+    if finding:
+        assert finding.contact.job_title == title
+
+
+def test_grounding_uses_canonical_unicode_and_preserves_readable_values() -> None:
+    name = normalize("NFD", "José Cruz")
+    title = "Directeur qualité"
+    excerpt = f"José Cruz is {title} at Acme. José Cruz's email: Jose@ACME.example."
+    finding = grounded(
+        excerpt, name=name, title=title, content=normalize("NFD", excerpt),
+        roles=[TargetRoleInput(role=normalize("NFD", title), priority=1, reason="Quality")],
+        email="Jose@acme.example",
+    )
+    assert finding is not None
+    assert finding.contact.full_name == name
+    assert finding.contact.job_title == title
+    assert finding.contact.email == "Jose@acme.example"
+    wrong_local_part = grounded(
+        excerpt, name=name, title=title,
+        roles=[TargetRoleInput(role=title, priority=1, reason="Quality")],
+        email="jose@acme.example",
+    )
+    assert wrong_local_part is not None and wrong_local_part.contact.email is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://acme.example/log%69n",
+        "https://acme.example/path%2Fauthwall",
+        "https://acme.example/SIGN-IN/",
+        "https://acme.example/team?token=",
+        "https://acme.example/team?%61ccess_token",
+        "https://acme.example/team?x-amz-signature=&utm_source=feed",
+    ],
+)
+def test_evidence_url_rejects_restricted_paths_and_sensitive_keys(url: str) -> None:
+    assert public_source_url(url) is None
+
+
+def test_evidence_url_and_deduplication_key_preserve_resource_identity() -> None:
+    url = "https://[2606:4700::1111]:8443/team/?q=a%20b&q=a+b&x&UTM_source=feed"
+    assert public_source_url(url) == url
+    assert source_url_key(url) == "https://[2606:4700::1111]:8443/team/?q=a%20b&q=a+b&x"
+    assert source_url_key("https://acme.example/team") != source_url_key("https://acme.example/team/")
+    assert source_url_key("https://acme.example/team?x") != source_url_key("https://acme.example/team?x=")
+    assert source_url_key("https://acme.example/team?name=a%20b") != source_url_key(
+        "https://acme.example/team?name=a+b"
+    )
+
+
+@pytest.mark.parametrize(
+    "evidence_url",
+    [
+        "https://www.linkedin.com/in/alex.smith",
+        "https://www.linkedin.com/in/alex-chen",
+        "https://www.linkedin.com:8443/in/alex",
+    ],
+)
+def test_profile_must_match_the_complete_attributed_url(evidence_url: str) -> None:
+    finding = grounded(
+        f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {evidence_url}.",
+        linkedin_url="https://www.linkedin.com/in/alex",
+    )
+    assert finding is not None and finding.contact.linkedin_url is None
+
+
+@pytest.mark.parametrize(
+    ("details", "expected_email"),
+    [
+        ("Morgan Lee is CFO at Acme. morgan@acme.example", None),
+        ("Email: alex@acme.example", None),
+        ("Morgan Lee's email: alex@acme.example", None),
+        (
+            "Alex Chen's email: alex@acme.example. Morgan Lee's email: morgan@acme.example.",
+            "alex@acme.example",
+        ),
+        ("Alex Chen's email: alex@acme.example. Morgan Lee's email: alex@acme.example.", None),
+    ],
+)
+def test_email_ownership_is_independent_of_employment(
+    details: str, expected_email: str | None
+) -> None:
+    finding = grounded(f"Alex Chen is CTO at Acme. {details}", email="alex@acme.example")
+    assert finding is not None
+    assert finding.contact.email == expected_email
+    assert finding.contact.company_name == "Acme"
+
+
+@pytest.mark.parametrize(
+    ("owner", "expected"),
+    [
+        ("Alex Chen's LinkedIn profile", "https://www.linkedin.com/in/alex-chen"),
+        ("Morgan Lee's LinkedIn profile", None),
+        ("LinkedIn profile", None),
+    ],
+)
+def test_linkedin_detail_requires_explicit_ownership(owner: str, expected: str | None) -> None:
+    finding = grounded(
+        f"Alex Chen is CTO at Acme. {owner}: {PROFILE}", linkedin_url=PROFILE
+    )
+    assert finding is not None
+    assert finding.contact.linkedin_url == expected
+
+
+@pytest.mark.parametrize(
+    ("page_title", "expected"),
+    [
+        ("Alex Chen - CTO at Acme | LinkedIn", "https://www.linkedin.com/in/alex-chen"),
+        ("Alex Chen | LinkedIn", "https://www.linkedin.com/in/alex-chen"),
+        ("Morgan Lee | LinkedIn", None),
+        ("Morgan Lee on working with Alex Chen | LinkedIn", None),
+        (None, None),
+    ],
+)
+def test_fetched_profile_url_requires_owner_title(
+    page_title: str | None, expected: str | None
+) -> None:
+    finding = grounded(
+        "Alex Chen is CTO at Acme.",
+        source="https://www.linkedin.com/in/alex-chen",
+        linkedin_url=PROFILE,
+        page_title=page_title,
+    )
+    assert finding is not None
+    assert finding.contact.linkedin_url == expected
+
+
+def test_profile_page_mention_keeps_employment_and_omits_the_owners_profile() -> None:
+    morgan = "https://www.linkedin.com/in/morgan-lee"
+    finding = grounded(
+        "Morgan Lee is CFO at Acme. Alex Chen is CTO at Acme.",
+        source=morgan,
+        linkedin_url=morgan,
+        page_title="Morgan Lee | LinkedIn",
+    )
+    assert finding is not None
+    assert finding.contact.linkedin_url is None
+    assert finding.contact.source_urls[0].url == morgan
+
+
+def test_conflicting_canonical_profile_labels_override_matching_page_title() -> None:
+    canonical = "https://www.linkedin.com/in/alex-chen"
+    finding = grounded(
+        f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {canonical}. "
+        f"Morgan Lee's LinkedIn profile: {PROFILE}.",
+        source=canonical,
+        linkedin_url=canonical,
+        page_title="Alex Chen | LinkedIn",
+    )
+    assert finding is not None
+    assert finding.contact.linkedin_url is None
 
 
 def test_ranking_uses_role_priority_and_first_party_source_and_deduplicates_profiles() -> (
     None
 ):
     official = grounded(
-        f"Alex Chen is CTO at Acme. Profile: {PROFILE}", linkedin_url=PROFILE
+        f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {PROFILE}",
+        linkedin_url=PROFILE,
     )
     same_profile = "https://www.linkedin.com/in/alex-chen"
     secondary = grounded(
-        f"Alex Chen is CTO at Acme. Profile: {same_profile}",
+        f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {same_profile}",
         source="https://conference.example/speaker",
         linkedin_url=same_profile,
     )
@@ -117,6 +385,133 @@ def test_ranking_uses_role_priority_and_first_party_source_and_deduplicates_prof
         "https://acme.example/team",
         "https://conference.example/speaker",
     ]
+
+
+def identity_observation(
+    path: str, *, name: str = "Alex Chen", profile: str | None = None,
+    email: str | None = None,
+) -> RankedContact:
+    excerpt = f"{name} is CTO at Acme."
+    if profile:
+        excerpt += f" {name}'s LinkedIn profile: {profile}."
+    if email:
+        excerpt += f" {name}'s email: {email}."
+    finding = grounded(
+        excerpt, name=name, source=f"https://acme.example/{path}",
+        linkedin_url=profile, email=email,
+    )
+    assert finding is not None
+    return finding
+
+
+@pytest.mark.parametrize("conflicting", [False, True])
+def test_email_bridge_requires_compatible_profiles(conflicting: bool) -> None:
+    first_profile = "https://www.linkedin.com/in/alex-one"
+    second_profile = "https://www.linkedin.com/in/alex-two"
+    email = "alex@acme.example"
+    a = identity_observation("a", profile=first_profile)
+    b = identity_observation("b", profile=second_profile if conflicting else None, email=email)
+    bridge = identity_observation("c", profile=first_profile, email=email)
+    for observations in permutations((a, b, bridge)):
+        saved = rank_and_deduplicate(list(observations), limit=10)
+        assert saved[0].linkedin_url == first_profile
+        assert [source.url.rsplit("/", 1)[1] for source in saved[0].source_urls] == (
+            ["a", "c"] if conflicting else ["a", "b", "c"]
+        )
+        if conflicting:
+            assert len(saved) == 2
+            assert saved[1].linkedin_url == second_profile
+            assert [source.url for source in saved[1].source_urls] == ["https://acme.example/b"]
+            assert [contact.email for contact in saved] == [None, None]
+        else:
+            assert len(saved) == 1
+            assert saved[0].email == email
+
+
+@pytest.mark.parametrize(
+    ("profile", "email"),
+    [(None, "shared@acme.example"), (PROFILE, None)],
+)
+def test_shared_identifier_does_not_combine_different_people(
+    profile: str | None, email: str | None
+) -> None:
+    a = identity_observation("a", profile=profile, email=email)
+    b = identity_observation("b", name="Morgan Lee", profile=profile, email=email)
+    saved = rank_and_deduplicate([b, a], limit=10)
+    assert [person.full_name for person in saved] == ["Alex Chen", "Morgan Lee"]
+    assert all(person.email is None and person.linkedin_url is None for person in saved)
+    assert [person.source_urls[0].url for person in saved] == [
+        "https://acme.example/a", "https://acme.example/b"
+    ]
+
+
+def test_same_profile_with_multiple_addresses_omits_the_unresolved_email() -> None:
+    a = identity_observation("a", profile=PROFILE, email="alex@acme.example")
+    b = identity_observation("b", profile=PROFILE, email="alex.chen@acme.example")
+    (saved,) = rank_and_deduplicate([b, a], limit=10)
+    assert saved.email is None
+    assert saved.linkedin_url == "https://www.linkedin.com/in/alex-chen"
+    assert [source.url for source in saved.source_urls] == [
+        "https://acme.example/a", "https://acme.example/b"
+    ]
+
+
+def test_same_profile_accepts_case_variant_of_the_same_name() -> None:
+    a = identity_observation("a", profile=PROFILE)
+    b = identity_observation("b", name="ALEX CHEN", profile=PROFILE)
+    (saved,) = rank_and_deduplicate([b, a], limit=10)
+    assert saved.full_name == "Alex Chen"
+    assert saved.linkedin_url == "https://www.linkedin.com/in/alex-chen"
+    assert [source.url for source in saved.source_urls] == [
+        "https://acme.example/a", "https://acme.example/b"
+    ]
+
+
+def test_equal_rank_and_source_have_a_stable_representative() -> None:
+    excerpt = f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {PROFILE}."
+    a = grounded(excerpt, linkedin_url=PROFILE)
+    b = grounded(excerpt, name="ALEX CHEN", linkedin_url=PROFILE)
+    assert a and b
+    forward = rank_and_deduplicate([a, b], limit=10)
+    backward = rank_and_deduplicate([b, a], limit=10)
+    assert forward == backward
+    assert forward[0].full_name == "ALEX CHEN"
+
+
+def test_equal_evidence_conflicting_emails_are_omitted_in_every_order() -> None:
+    other = "alex.chen@acme.example"
+    first = "alex@acme.example"
+    excerpt = (
+        f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {PROFILE}. "
+        f"Alex Chen's email: {first}. Alex Chen's email: {other}."
+    )
+    a = grounded(excerpt, linkedin_url=PROFILE, email=first)
+    b = grounded(excerpt, linkedin_url=PROFILE, email=other)
+    no_email = grounded(excerpt)
+    assert a and b and no_email
+    assert a.contact.email == first and b.contact.email == other
+    for order in permutations((a, b, no_email)):
+        (saved,) = rank_and_deduplicate(list(order), limit=10)
+        assert saved.email is None
+        assert saved.linkedin_url == "https://www.linkedin.com/in/alex-chen"
+        assert [source.url for source in saved.source_urls] == ["https://acme.example/team"]
+
+
+def test_equally_attributed_profiles_in_one_excerpt_are_omitted() -> None:
+    other = "https://www.linkedin.com/in/alex-two"
+    excerpt = (
+        f"Alex Chen is CTO at Acme. Alex Chen's LinkedIn profile: {PROFILE}. "
+        f"Alex Chen's LinkedIn profile: {other}."
+    )
+    a = grounded(excerpt, linkedin_url=PROFILE)
+    b = grounded(excerpt, linkedin_url=other)
+    assert a and b
+    assert a.contact.linkedin_url is b.contact.linkedin_url is None
+    for order in permutations((a, b)):
+        (saved,) = rank_and_deduplicate(list(order), limit=10)
+        assert saved.linkedin_url is None
+        assert saved.full_name == "Alex Chen"
+        assert [source.url for source in saved.source_urls] == ["https://acme.example/team"]
 
 
 def engine(*, settings: Settings | None = None):
@@ -162,7 +557,12 @@ def strategy_context(target_roles):
 
 @pytest.mark.parametrize(
     "roles",
-    [None, [], [{"role": "   ", "priority": 1, "reason": " "}]],
+    [
+        None,
+        [],
+        [{"role": "   ", "priority": 1, "reason": " "}],
+        [{"role": "— / +", "priority": 1, "reason": "No usable title"}],
+    ],
 )
 def test_context_rejects_strategies_without_usable_target_roles(roles) -> None:
     with pytest.raises(ContactDiscoveryTargetRolesRequiredError):
@@ -174,11 +574,19 @@ def test_context_ignores_blank_entries_when_a_valid_role_exists() -> None:
         strategy_context(
             [
                 {"role": "   ", "priority": 1, "reason": " "},
+                {"role": "---", "priority": 1, "reason": "No usable title"},
                 {"role": "CTO", "priority": 2, "reason": "Technical decisions"},
+                {"role": "VP, R&D", "priority": 3, "reason": "Technical decisions"},
             ]
         )
     )
-    assert [role.role for role in context.roles] == ["CTO"]
+    assert [role.role for role in context.roles] == ["CTO", "VP, R&D"]
+
+
+def test_context_accepts_equivalent_company_domain_spelling() -> None:
+    strategy = strategy_context([{"role": "CTO", "priority": 1, "reason": "Architecture"}])
+    strategy.engagement_target.exploration_company.company.domain = "WWW.ACME.example."
+    assert _project_context(strategy).domain == "acme.example"
 
 
 @pytest.mark.asyncio
@@ -206,7 +614,7 @@ async def test_ineligible_discovery_stops_before_any_external_provider_call() ->
 
     class Strategies:
         async def get_discovery_context(self, _strategy_id):
-            strategy = strategy_context([])
+            strategy = strategy_context([{"role": "---", "priority": 1, "reason": "Unusable"}])
             strategy.status = "APPROVED"
             return strategy
 
@@ -263,6 +671,105 @@ async def test_search_and_extraction_are_bounded_and_require_body_evidence() -> 
         "public_page": page_text,
         "max_contacts": 1,
     }
+
+
+@pytest.mark.parametrize("first_page_grounded", [False, True])
+@pytest.mark.asyncio
+async def test_raw_rows_do_not_use_the_next_page_budget(first_page_grounded: bool) -> None:
+    service, search, fetch, llm = engine(settings=Settings(
+        contact_discovery_max_queries=1,
+        contact_discovery_results_per_query=3,
+        contact_discovery_max_candidates=2,
+        contact_discovery_max_contacts=1,
+    ))
+    first, second, overflow = [f"https://acme.example/{label}" for label in ("z", "a", "overflow")]
+    search.return_value = SearchResponse(results=[
+        SearchResult(url=url, title="Team") for url in (first, second, overflow)
+    ])
+    excerpt = "Alex Chen is CTO at Acme."
+    fetch.side_effect = [
+        WebPage(url=first, content=excerpt if first_page_grounded else "Morgan is CTO at Acme."),
+        WebPage(url=second, content=excerpt),
+    ]
+    row = {"full_name": "Alex Chen", "job_title": "CTO", "excerpt": excerpt}
+    llm.side_effect = [{"contacts": [row, row]}, {"contacts": [row]}]
+
+    accepted = await service._discover(CONTEXT)
+    assert [item.contact.source_urls[0].url for item in accepted] == (
+        [first, first, second] if first_page_grounded else [second]
+    )
+    (saved,) = rank_and_deduplicate(accepted, limit=service._settings.contact_discovery_max_contacts)
+    assert saved.full_name == "Alex Chen"
+    assert [source.url for source in saved.source_urls] == [second]
+    assert search.await_count == 1
+    assert [call.args[0] for call in fetch.await_args_list] == [first, second]
+    assert [
+        json.loads(call.kwargs["user_prompt"])["max_contacts"] for call in llm.await_args_list
+    ] == [2, 2]
+
+
+@pytest.mark.asyncio
+async def test_tight_page_limit_rotates_across_role_queries() -> None:
+    service, search, fetch, llm = engine(settings=Settings(
+        contact_discovery_max_queries=2,
+        contact_discovery_results_per_query=4,
+        web_search_max_results=3,
+        web_search_max_total_results=2,
+        contact_discovery_max_candidates=3,
+    ))
+    first, excess, second = [f"https://acme.example/{label}" for label in ("cto", "cto2", "vp")]
+    search.side_effect = [
+        SearchResponse(results=[SearchResult(url=url, title="Team") for url in (first, excess)]),
+        SearchResponse(results=[SearchResult(url=url, title="Team") for url in (
+            f"{first}?utm_source=feed", second
+        )]),
+    ]
+    fetch.side_effect = [WebPage(url=url, content="Team") for url in (first, second)]
+    llm.return_value = {"contacts": []}
+    assert await service._discover(CONTEXT) == []
+    assert [call.args[0] for call in search.await_args_list] == [
+        '"Acme" "Chief Technology Officer" acme.example leadership',
+        '"Acme" "VP of Engineering" acme.example leadership',
+    ]
+    assert [call.kwargs["limit"] for call in search.await_args_list] == [3, 3]
+    assert [call.args[0] for call in fetch.await_args_list] == [first, second]
+    assert llm.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_final_source_provenance_is_separate_from_its_deduplication_key() -> None:
+    service, search, fetch, llm = engine(settings=Settings(
+        contact_discovery_max_queries=1,
+        contact_discovery_results_per_query=5,
+        contact_discovery_max_candidates=5,
+    ))
+    requested = [f"https://acme.example/result-{number}" for number in range(4)]
+    search.return_value = SearchResponse(results=[
+        SearchResult(url=url, title="Team")
+        for url in (*requested, "https://acme.example/team?token=")
+    ])
+    excerpt = "Alex Chen is CTO at Acme."
+    expected = [
+        "https://[2606:4700::1111]/team?q=A%20B&utm_source=directory",
+        "https://[2606:4700::1111]/team/?q=A%20B",
+    ]
+    final_urls = (
+        expected[0], "https://[2606:4700::1111]/team?q=A%20B&utm_source=search",
+        expected[1], "https://acme.example/log%69n",
+    )
+    fetch.side_effect = [
+        WebPage(url=url, final_url=final, content=excerpt)
+        for url, final in zip(requested, final_urls, strict=True)
+    ]
+    llm.return_value = {"contacts": [
+        {"full_name": "Alex Chen", "job_title": "CTO", "excerpt": excerpt},
+    ]}
+
+    accepted = await service._discover(CONTEXT)
+    assert [item.contact.source_urls[0].url for item in accepted] == expected
+    assert [call.args[0] for call in fetch.await_args_list] == requested
+    assert search.await_count == 1
+    assert llm.await_count == 2
 
 
 @pytest.mark.asyncio

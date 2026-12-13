@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import subprocess
 import sys
@@ -1201,14 +1202,33 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
     engine = create_async_engine(migrated_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     url = "https://original.example/leadership"
-    excerpt = "Jo Rivera is CTO at Original. Business contact: jo@original.example."
+    other_url = "https://other.example/leadership"
+    corroborating_url = "https://original.example/z-bio"
+    fetched_url = "https://original.example/leadership/?team=Engineering%20R%26D&x"
+    first_profile = "https://www.linkedin.com/in/jo-rivera-one"
+    second_profile = "https://www.linkedin.com/in/jo-rivera-two"
+    excerpts = {
+        url: (
+            f"Jo Rivera is CTO at Original. Jo Rivera's LinkedIn profile: {first_profile}. "
+            "Jo Rivera's business email: jo@original.example."
+        ),
+        other_url: (
+            f"Jo Rivera is CTO at Original. Jo Rivera's LinkedIn profile: {second_profile}. "
+            "Morgan Lee's email: morgan@original.example."
+        ),
+        corroborating_url: (
+            f"Jo Rivera is CTO at Original. Jo Rivera's LinkedIn profile: {first_profile}."
+        ),
+    }
     search, fetch, extraction = (SimpleNamespace(**{method: AsyncMock()}) for method in (
         "search", "fetch", "generate_structured"
     ))
     search.search.return_value = SearchResponse(
-        results=[SearchResult(url=url, title="Leadership")]
+        results=[SearchResult(url=source, title="Leadership") for source in excerpts]
     )
-    fetch.fetch.return_value = WebPage(url=url, content=excerpt)
+    fetch.fetch.side_effect = lambda source: WebPage(
+        url=source, final_url=fetched_url if source == url else source, content=excerpts[source]
+    )
 
     try:
         async with sessions() as session:
@@ -1302,9 +1322,11 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 assert "Integration campaign" in kwargs["user_prompt"]
                 assert "Simplify platform integration" in kwargs["user_prompt"]
                 assert "The expansion may need integration." in kwargs["user_prompt"]
+                excerpt = json.loads(kwargs["user_prompt"])["public_page"]
                 return {"contacts": [
                     {"full_name": "Jo Rivera", "job_title": "CTO", "excerpt": excerpt,
-                     "email": "jo@original.example"},
+                     "linkedin_url": first_profile if first_profile in excerpt else second_profile,
+                     "email": "jo@original.example" if excerpt == excerpts[url] else "morgan@original.example"},
                 ]}
 
             extraction.generate_structured.side_effect = extract
@@ -1317,19 +1339,27 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 await discovery.discover_contacts_for_strategy(second_strategy_id, first)
             search.search.assert_not_awaited()
 
-            (first_contact,) = await discovery.discover_contacts_for_strategy(strategy_id, first)
-            (second_contact,) = await discovery.discover_contacts_for_strategy(strategy_id, second)
+            first_contact, first_namesake = await discovery.discover_contacts_for_strategy(
+                strategy_id, first
+            )
+            second_contact, second_namesake = await discovery.discover_contacts_for_strategy(
+                strategy_id, second
+            )
             assert first_contact.id != second_contact.id
+            assert first_namesake.id != second_namesake.id
             assert first_contact.email == second_contact.email == "jo@original.example"
-            assert first_contact.source_urls == [{
-                "url": url, "description": "Page lists Jo Rivera as CTO at Original.",
-            }]
+            assert first_contact.source_urls == second_contact.source_urls == [
+                {"url": source, "description": "Page lists Jo Rivera as CTO at Original."}
+                for source in (fetched_url, corroborating_url)
+            ]
+            assert first_namesake.email is second_namesake.email is None
             with pytest.raises(EngagementConflictError, match="already has contacts"):
                 await discovery.discover_contacts_for_strategy(strategy_id, first)
 
             create_contacts = EngagementContactRepository.create_contacts
 
             async def fail_after_flush(repository, discovery_run_id, batch):
+                assert len(batch) == 2
                 await create_contacts(repository, discovery_run_id, batch)
                 raise RuntimeError("Injected contact write failure")
 
@@ -1347,7 +1377,24 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 ))
             ))
             assert {item.discovery_run_id for item in contacts} == {first, second}
-            assert len(contacts) == 2
+            assert len(contacts) == 4
+            for discovery_run_id in (first, second):
+                run_contacts = {
+                    item.linkedin_url: item for item in contacts
+                    if item.discovery_run_id == discovery_run_id
+                }
+                assert set(run_contacts) == {first_profile, second_profile}
+                assert run_contacts[first_profile].email == "jo@original.example"
+                assert [source["url"] for source in run_contacts[first_profile].source_urls] == [
+                    fetched_url, corroborating_url,
+                ]
+                assert run_contacts[second_profile].email is None
+                assert run_contacts[second_profile].source_urls == [
+                    {
+                        "url": other_url,
+                        "description": "Page lists Jo Rivera as CTO at Original.",
+                    }
+                ]
             empty = await observer.get(EngagementContactDiscoveryRun, fourth)
             assert empty is not None and empty.status == "QUEUED"
             assert empty.started_at is empty.completed_at is None

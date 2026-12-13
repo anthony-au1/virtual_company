@@ -286,7 +286,7 @@ bounded public search. Associated Hypotheses, Facts, and supporting Evidence
 provide relevance context for extraction. An empty role list produces an
 eligibility error before searching. `target_roles` remains optional for
 Strategy generation and approval, but Contact Discovery requires at least one
-usable nonblank role. Starting a Discovery Run for an approved Strategy with
+usable role with meaningful title text. Starting a Discovery Run for an approved Strategy with
 no usable roles is rejected before a Discovery Run is persisted; no execution
 or provider call is started, and the Strategy remains approved and unchanged.
 The API error contract is HTTP 422 with code
@@ -304,19 +304,32 @@ The structured response is:
 
 The configured web search provider supplies candidate URLs. The public fetch
 tool retrieves those sources and the configured extraction LLM proposes
-contacts with short verbatim excerpts. The engine checks that the excerpt
-appears in the fetched page and contains the name, title, and company.
-Former roles and explicitly old material are excluded. An optional email
-must appear in the excerpt on the company's domain, and a LinkedIn URL needs
-source support. Saved Contacts are `PARTIALLY_VERIFIED`: the page supports
-the attribution, and employment and email deliverability have no separate
-verification step.
+contacts with short verbatim excerpts. The excerpt must contain a complete,
+positive current employment claim tying the person and title to the exact
+Target company. A dated appointment or a past-tense claim alone is
+insufficient. A joining date or prior tenure does not outweigh an explicit
+current claim. Everyday variants such as CTO and Chief Technology Officer,
+or VP Engineering and VP of Engineering, may match. Assistant and advisory
+titles remain distinct from the executive role, and an explicitly requested
+region or seniority must match. An optional
+business email on the company domain and an optional LinkedIn URL require
+person-specific evidence. The fetched LinkedIn profile's own title can
+identify its owner when the title and URL agree with the claimed profile.
+Ambiguous optional details are omitted independently of the employment claim.
+Saved Contacts are `PARTIALLY_VERIFIED` because the page supports the
+attribution. Employment and email deliverability have no separate verification
+step.
 
-Candidates rank by Strategy role priority, company domain, and visible
-freshness signals. The engine combines duplicate profiles and explicitly
-sourced email matches for the same name, and retains their distinct source
-URLs. A name alone never joins separate records. Source descriptions identify
-the supporting claim without copying page excerpts into the database.
+Candidates rank by Strategy role priority and preference for the company
+domain. Incidental page and excerpt dates do not affect ranking. The engine
+combines compatible profile, source, and email
+observations. It checks each set of linked observations for conflicting names
+and profiles before merging, and omits disputed contact details. A name
+alone never joins separate records. Source URLs retain the eligible fetched
+locator after redirects. A separate source key ignores recognized tracking
+parameters and fragments while preserving paths, trailing slashes, and other
+query details. Source descriptions identify the employment claim
+without copying page excerpts into the database.
 See [configuration](../development-and-operations.md#configuration-and-migrations) for limits.
 
 Search, fetching, and extraction run outside database transactions. Validated

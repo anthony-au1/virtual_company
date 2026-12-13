@@ -2,6 +2,7 @@
 
 import asyncio
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from uuid import UUID
 
@@ -41,6 +42,7 @@ from virtual_company.services.engagement_contact_matching import (
     ground_contact,
     public_source_url,
     rank_and_deduplicate,
+    source_url_key,
 )
 from virtual_company.services.engagement_contact_roles import (
     require_usable_target_roles,
@@ -177,13 +179,16 @@ class EngagementContactDiscoveryService:
             return await self._contacts.create_contacts(run_id, batch) if batch else []
 
     async def _search_sources(self, context: _Context) -> list[str]:
-        sources: dict[str, str] = {}
         settings = self._settings
         limit = min(
             settings.contact_discovery_results_per_query,
             settings.web_search_max_results,
         )
+        page_limit = min(
+            settings.contact_discovery_max_candidates, settings.web_search_max_total_results
+        )
         roles = dict.fromkeys(role.role for role in context.roles)
+        results_by_role: list[Iterator[str]] = []
         for role in list(roles)[: settings.contact_discovery_max_queries]:
             company = context.company_name.replace('"', "")[:255]
             title = compact(role).replace('"', "")[:120]
@@ -195,20 +200,34 @@ class EngagementContactDiscoveryService:
                 raise WebSearchTimeoutError(
                     "Contact Discovery search timed out"
                 ) from error
-            for result in response.results[:limit]:
-                if url := public_source_url(result.url):
-                    sources.setdefault(url, result.url.strip())
-        return list(sources.values())[
-            : min(
-                settings.contact_discovery_max_candidates,
-                settings.web_search_max_total_results,
-            )
-        ]
+            results_by_role.append(iter([
+                url for result in response.results[:limit]
+                if (url := public_source_url(result.url)) is not None
+            ]))
+
+        # Give each prioritized query its next distinct source before taking
+        # another source from an earlier query.
+        sources: dict[str, str] = {}
+        while len(sources) < page_limit:
+            before = len(sources)
+            for results in results_by_role:
+                for url in results:
+                    key = source_url_key(url)
+                    if key not in sources:
+                        sources[key] = url
+                        break
+                if len(sources) == page_limit:
+                    return list(sources.values())
+            if len(sources) == before:
+                break
+        return list(sources.values())
 
     async def _discover(self, context: _Context) -> list[RankedContact]:
         accepted: list[RankedContact] = []
-        seen_urls = set()
-        remaining = self._settings.contact_discovery_max_candidates
+        seen_urls: set[str] = set()
+        row_limit = min(
+            self._settings.contact_discovery_max_candidates, MAX_CANDIDATES_PER_PAGE
+        )
         for url in await self._search_sources(context):
             try:
                 page = await self._fetch.fetch(url)
@@ -219,14 +238,15 @@ class EngagementContactDiscoveryService:
                     continue
                 raise
             final_url = public_source_url(page.final_url or page.url)
-            content = compact(page.content[:_MAX_PAGE_CHARS])
-            if not final_url or final_url in seen_urls or not content:
+            content = page.content[:_MAX_PAGE_CHARS]
+            prompt_content = compact(content)
+            if not final_url or not prompt_content:
                 continue
-            seen_urls.add(final_url)
-            findings = await self._extract(
-                context, content, min(remaining, MAX_CANDIDATES_PER_PAGE)
-            )
-            remaining -= len(findings.contacts)
+            key = source_url_key(final_url)
+            if key in seen_urls:
+                continue
+            seen_urls.add(key)
+            findings = await self._extract(context, prompt_content, row_limit)
             for finding in findings.contacts:
                 candidate = ground_contact(
                     finding,
@@ -236,11 +256,10 @@ class EngagementContactDiscoveryService:
                     source_url=final_url,
                     content=content,
                     page_title=page.title,
+                    content_truncated=page.truncated or len(page.content) > _MAX_PAGE_CHARS,
                 )
                 if candidate:
                     accepted.append(candidate)
-            if remaining == 0:
-                break
         return accepted
 
     async def _extract(
@@ -300,6 +319,8 @@ def _project_context(strategy: EngagementStrategy) -> _Context:
     name = compact(company.name or "")
     try:
         domain = normalize_domain(company.domain or company.website)
+        if domain:
+            domain = domain.removesuffix(".")
         roles = require_usable_target_roles(strategy.target_roles)
     except ContactDiscoveryTargetRolesRequiredError:
         raise

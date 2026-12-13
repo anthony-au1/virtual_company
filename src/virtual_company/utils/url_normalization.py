@@ -10,6 +10,11 @@ _TRACKING_QUERY_PARAMETER_PATTERN = re.compile(
 )
 
 
+def is_tracking_query_parameter(key: str) -> bool:
+    """Return whether a decoded query key is a recognized tracking parameter."""
+    return bool(_TRACKING_QUERY_PARAMETER_PATTERN.fullmatch(key))
+
+
 def normalize_domain(value: str | None) -> str | None:
     """Return a lowercase hostname without a leading ``www.``."""
     if not value:
@@ -54,7 +59,7 @@ def normalize_fetch_url(value: str) -> str:
         [
             (key, item)
             for key, item in parse_qsl(parsed.query, keep_blank_values=True)
-            if not _TRACKING_QUERY_PARAMETER_PATTERN.fullmatch(key)
+            if not is_tracking_query_parameter(key)
         ],
         doseq=True,
     )
