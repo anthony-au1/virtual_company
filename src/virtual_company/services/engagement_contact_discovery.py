@@ -410,7 +410,8 @@ def create_configured_engagement_contact_discovery_service(
         search=create_web_search_tool(settings, capture_results=False),
         fetch=create_web_fetch_tool(settings, capture_urls=False),
         extraction=InstrumentedLLMProvider(
-            LLMRegistry(settings).for_role(LLMRole.EXTRACTION), capture_io=False
+            LLMRegistry(settings).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY),
+            capture_io=False,
         ),
         settings=settings,
     )

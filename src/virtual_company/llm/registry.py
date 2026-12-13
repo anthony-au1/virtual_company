@@ -69,6 +69,12 @@ class LLMRegistry:
             return (
                 self._settings.llm_research_provider or self._settings.llm_provider
             ).lower()
+        if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
+            return (
+                self._settings.llm_engagement_contact_discovery_provider
+                or self._settings.llm_extraction_provider
+                or self._settings.llm_provider
+            ).lower()
         if role in {
             LLMRole.EXTRACTION,
             LLMRole.QUALIFICATION_FACT_EXTRACTION,
@@ -112,10 +118,7 @@ class LLMRegistry:
         if role is LLMRole.EXTRACTION:
             return self._settings.openai_extraction_model
         if role is LLMRole.QUALIFICATION_FACT_EXTRACTION:
-            return (
-                self._settings.openai_qualification_fact_extraction_model
-                or self._settings.openai_extraction_model
-            )
+            return self._settings.openai_qualification_fact_extraction_model
         if role is LLMRole.OBLIGATION_GENERATION:
             return self._settings.openai_obligation_generation_model
         if role is LLMRole.EXPLORATION_EVIDENCE_EXTRACTION:
@@ -126,6 +129,8 @@ class LLMRegistry:
             return self._settings.openai_exploration_hypothesis_generation_model
         if role is LLMRole.ENGAGEMENT_STRATEGY_GENERATION:
             return self._settings.openai_engagement_strategy_generation_model
+        if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
+            return self._settings.openai_engagement_contact_discovery_model
         return self._settings.openai_exploration_query_generation_model
 
     def _openai_max_output_tokens_for_role(self, role: LLMRole) -> int:
@@ -157,4 +162,6 @@ class LLMRegistry:
             return self._settings.anthropic_exploration_hypothesis_generation_model
         if role is LLMRole.ENGAGEMENT_STRATEGY_GENERATION:
             return self._settings.anthropic_engagement_strategy_generation_model
+        if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
+            return self._settings.anthropic_engagement_contact_discovery_model
         return self._settings.anthropic_model

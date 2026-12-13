@@ -38,6 +38,41 @@ from virtual_company.tools.web_search import (
 )
 from virtual_company.workflows.engagement.schemas import ContactFinding, ContactFindings
 
+
+def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.llm import InstrumentedLLMProvider, LLMRole
+    from virtual_company.services import engagement_contact_discovery as module
+
+    resolved_roles: list[LLMRole] = []
+    provider = MagicMock()
+
+    class RegistryStub:
+        def __init__(self, settings: Settings) -> None:
+            self.settings = settings
+
+        def for_role(self, role: LLMRole) -> object:
+            resolved_roles.append(role)
+            return provider
+
+    monkeypatch.setattr(module, "LLMRegistry", RegistryStub)
+    monkeypatch.setattr(
+        module, "create_web_search_tool", lambda settings, *, capture_results: object()
+    )
+    monkeypatch.setattr(
+        module, "create_web_fetch_tool", lambda settings, *, capture_urls: object()
+    )
+
+    configured = module.create_configured_engagement_contact_discovery_service(
+        MagicMock(), Settings()
+    )
+
+    assert resolved_roles == [LLMRole.ENGAGEMENT_CONTACT_DISCOVERY]
+    assert isinstance(configured._extraction, InstrumentedLLMProvider)
+    assert configured._extraction._provider is provider
+    assert configured._extraction._capture_io_override is False
+
 ROLES = [
     TargetRoleInput(role="Chief Technology Officer", priority=1, reason="Architecture"),
     TargetRoleInput(role="VP of Engineering", priority=2, reason="Platform"),

@@ -33,6 +33,13 @@ guarantee factual correctness.
   Hypothesis references before delegating transactional persistence. It does
   not search the web or start a background workflow; see the [Engagement
   specification](workflows/engagement-specification.md).
+- Engagement Contact Discovery extraction uses the dedicated
+  `engagement_contact_discovery` role. Its optional provider override falls
+  back to the Extraction provider and then the global LLM provider. Its
+  optional OpenAI and Anthropic model overrides fall back to the existing
+  Extraction OpenAI model and shared Anthropic model, respectively. With no
+  dedicated overrides, the current defaults remain OpenAI `gpt-6-luna` or
+  Anthropic `claude-sonnet-5` when Anthropic is selected.
 
 The above is a high-level map; inspect each workflow graph and service before
 changing call counts or semantics.

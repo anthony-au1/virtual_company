@@ -53,9 +53,16 @@ constraints are defined in `config.py` and `.env.example`):
   `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL`, and
   `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` settings; provider selection
   falls back to `LLM_PROVIDER`.
-- Contact Discovery reuses `WEB_SEARCH_PROVIDER` (Exa or Tavily), the existing
-  fetch settings, and the `EXTRACTION` LLM role (`LLM_EXTRACTION_PROVIDER`,
-  `OPENAI_EXTRACTION_MODEL`, or the shared Anthropic model). Per Run,
+- Contact Discovery reuses `WEB_SEARCH_PROVIDER` (Exa or Tavily) and existing
+  fetch settings. Its LLM extraction uses the dedicated
+  `ENGAGEMENT_CONTACT_DISCOVERY` role. Provider selection uses
+  `LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER`, then falls back to
+  `LLM_EXTRACTION_PROVIDER`, then `LLM_PROVIDER`. OpenAI model selection uses
+  `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` or falls back to
+  `OPENAI_EXTRACTION_MODEL` (default `gpt-6-luna`); Anthropic uses
+  `ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` or falls back to
+  `ANTHROPIC_MODEL`. Blank or unset dedicated values preserve existing
+  Extraction configuration. Per Run,
   `CONTACT_DISCOVERY_MAX_QUERIES` defaults to 3 (range 1–6),
   `CONTACT_DISCOVERY_RESULTS_PER_QUERY` to 5 (1–10),
   `CONTACT_DISCOVERY_MAX_CANDIDATES` to 20 (1–60), and

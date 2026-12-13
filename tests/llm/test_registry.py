@@ -27,6 +27,121 @@ def test_default_roles_resolve_to_openai_terra_and_luna() -> None:
     assert extraction._model == "gpt-6-luna"
 
 
+def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles() -> None:
+    registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
+
+    discovery = registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+    extraction = registry.for_role(LLMRole.EXTRACTION)
+    strategy_generation = registry.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
+
+    assert isinstance(discovery, OpenAIProvider)
+    assert discovery.role == "engagement_contact_discovery"
+    assert discovery.model == "gpt-6-luna"
+    assert isinstance(extraction, OpenAIProvider)
+    assert extraction.model == "gpt-6-luna"
+    assert extraction.role == "extraction"
+    assert isinstance(strategy_generation, OpenAIProvider)
+    assert strategy_generation.model == "gpt-6.1-terra"
+
+
+def test_contact_discovery_provider_falls_back_to_extraction_then_global() -> None:
+    extraction_override = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("openai-key"),
+            anthropic_api_key=SecretStr("anthropic-key"),
+            llm_provider="openai",
+            llm_extraction_provider="anthropic",
+        )
+    )
+    inherited_extraction_provider = extraction_override.for_role(
+        LLMRole.ENGAGEMENT_CONTACT_DISCOVERY
+    )
+    assert isinstance(inherited_extraction_provider, AnthropicProvider)
+    assert inherited_extraction_provider.model == "claude-sonnet-5"
+
+    global_fallback = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("openai-key"),
+            anthropic_api_key=SecretStr("anthropic-key"),
+            llm_provider="anthropic",
+            llm_exploration_query_generation_provider="openai",
+        )
+    )
+    inherited_global_provider = global_fallback.for_role(
+        LLMRole.ENGAGEMENT_CONTACT_DISCOVERY
+    )
+    assert isinstance(inherited_global_provider, AnthropicProvider)
+    assert isinstance(
+        global_fallback.for_role(LLMRole.EXPLORATION_QUERY_GENERATION), OpenAIProvider
+    )
+
+
+def test_contact_discovery_provider_override_is_independent_of_extraction() -> None:
+    registry = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("openai-key"),
+            anthropic_api_key=SecretStr("anthropic-key"),
+            llm_provider="openai",
+            llm_extraction_provider="openai",
+            llm_engagement_contact_discovery_provider="anthropic",
+            anthropic_engagement_contact_discovery_model="contact-anthropic-model",
+            anthropic_model="shared-anthropic-model",
+        )
+    )
+
+    discovery = registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+    extraction = registry.for_role(LLMRole.EXTRACTION)
+
+    assert isinstance(discovery, AnthropicProvider)
+    assert discovery.model == "contact-anthropic-model"
+    assert isinstance(extraction, OpenAIProvider)
+    assert extraction.model == "gpt-6-luna"
+
+
+def test_contact_discovery_openai_model_override_and_extraction_fallback() -> None:
+    dedicated = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_extraction_model="custom-extraction-model",
+            openai_engagement_contact_discovery_model="custom-contact-model",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+    fallback = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_extraction_model="custom-extraction-model",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+
+    assert isinstance(dedicated, OpenAIProvider)
+    assert dedicated.model == "custom-contact-model"
+    assert isinstance(fallback, OpenAIProvider)
+    assert fallback.model == "custom-extraction-model"
+
+
+def test_contact_discovery_anthropic_model_override_and_shared_fallback() -> None:
+    dedicated = LLMRegistry(
+        Settings(
+            anthropic_api_key=SecretStr("test-key"),
+            llm_engagement_contact_discovery_provider="anthropic",
+            anthropic_model="shared-anthropic-model",
+            anthropic_engagement_contact_discovery_model="contact-anthropic-model",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+    fallback = LLMRegistry(
+        Settings(
+            anthropic_api_key=SecretStr("test-key"),
+            llm_engagement_contact_discovery_provider="anthropic",
+            anthropic_model="shared-anthropic-model",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+
+    assert isinstance(dedicated, AnthropicProvider)
+    assert dedicated.model == "contact-anthropic-model"
+    assert isinstance(fallback, AnthropicProvider)
+    assert fallback.model == "shared-anthropic-model"
+
+
 def test_qualification_fact_extraction_has_an_independent_model() -> None:
     registry = LLMRegistry(
         Settings(

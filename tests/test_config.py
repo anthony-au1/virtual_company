@@ -106,6 +106,39 @@ def test_qualification_fact_extraction_model_reads_environment_override(
     assert Settings().openai_qualification_fact_extraction_model == "gpt-6.1-terra"
 
 
+def test_engagement_contact_discovery_settings_are_optional_and_read_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    env_names = (
+        "LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER",
+        "OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL",
+        "ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL",
+    )
+    for name in env_names:
+        monkeypatch.delenv(name, raising=False)
+
+    defaults = Settings()
+    assert defaults.llm_engagement_contact_discovery_provider is None
+    assert defaults.openai_engagement_contact_discovery_model is None
+    assert defaults.anthropic_engagement_contact_discovery_model is None
+
+    monkeypatch.setenv("LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER", "anthropic")
+    monkeypatch.setenv(
+        "OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL", "contact-openai-model"
+    )
+    monkeypatch.setenv(
+        "ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL", "contact-anthropic-model"
+    )
+    configured = Settings()
+    assert configured.llm_engagement_contact_discovery_provider == "anthropic"
+    assert configured.openai_engagement_contact_discovery_model == (
+        "contact-openai-model"
+    )
+    assert configured.anthropic_engagement_contact_discovery_model == (
+        "contact-anthropic-model"
+    )
+
+
 def test_empty_qualification_fact_model_environment_value_is_preserved_for_fallback(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
