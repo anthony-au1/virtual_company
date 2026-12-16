@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -21,7 +22,11 @@ from virtual_company.domain.engagement.contracts import (
     EngagementNotFoundError,
     EngagementValidationError,
 )
-from virtual_company.domain.engagement.dtos import EngagementCreate, EngagementUpdate
+from virtual_company.domain.engagement.dtos import (
+    EngagementCampaignProjection,
+    EngagementCreate,
+    EngagementUpdate,
+)
 from virtual_company.main import app
 
 
@@ -38,11 +43,42 @@ class EngagementServiceStub:
         self.delete_error: Exception | None = None
         self.delete_result = campaign is not None
 
-    async def create(self, data: EngagementCreate) -> Engagement:
+    def projection(self):
+        if self.campaign is None:
+            return None
+        return EngagementCampaignProjection(
+            id=self.campaign.id,
+            name=self.campaign.name,
+            description=self.campaign.description,
+            exploration_id=self.campaign.exploration_id,
+            exploration_name="Exploration",
+            run_count=2,
+            created_at=self.campaign.created_at,
+            updated_at=self.campaign.updated_at,
+        )
+
+    async def create_campaign(self, data: EngagementCreate):
         self.create_data = data
         if self.create_error:
             raise self.create_error
-        return self.campaign  # type: ignore[return-value]
+        return self.projection()
+
+    async def get_campaign_summary(self, engagement_id: UUID):
+        if self.campaign is None or self.campaign.id != engagement_id:
+            return None
+        return self.projection()
+
+    async def list_campaigns(self, exploration_id, limit, offset):
+        self.listed_exploration_id = exploration_id
+        items = (
+            []
+            if self.campaign is None
+            or (exploration_id and self.campaign.exploration_id != exploration_id)
+            else [self.projection()]
+        )
+        return SimpleNamespace(
+            items=items, total=len(items), limit=limit, offset=offset
+        )
 
     async def get_by_id(self, engagement_id: UUID) -> Engagement | None:
         if self.campaign is not None and self.campaign.id == engagement_id:
@@ -55,21 +91,23 @@ class EngagementServiceStub:
             return [self.campaign]
         return []
 
-    async def update(
+    async def update_campaign(
         self, engagement_id: UUID, data: EngagementUpdate
-    ) -> Engagement | None:
+    ) -> EngagementCampaignProjection | None:
         self.update_data = data
         if self.update_error:
             raise self.update_error
         if self.campaign is None or self.campaign.id != engagement_id:
             return None
-        return self.campaign
+        return self.projection()
 
     async def delete(self, engagement_id: UUID) -> bool:
         if self.delete_error:
             raise self.delete_error
-        return self.delete_result and self.campaign is not None and (
-            self.campaign.id == engagement_id
+        return (
+            self.delete_result
+            and self.campaign is not None
+            and (self.campaign.id == engagement_id)
         )
 
 
@@ -115,6 +153,8 @@ def test_campaign_crud_and_exploration_filter_follow_existing_api_conventions() 
         "exploration_id": str(campaign.exploration_id),
         "created_at": campaign.created_at.isoformat().replace("+00:00", "Z"),
         "updated_at": campaign.updated_at.isoformat().replace("+00:00", "Z"),
+        "exploration": {"id": str(campaign.exploration_id), "name": "Exploration"},
+        "run_count": 2,
     }
     assert service.create_data == EngagementCreate(
         name=campaign.name,
@@ -126,7 +166,7 @@ def test_campaign_crud_and_exploration_filter_follow_existing_api_conventions() 
         "/api/v1/engagements", params={"exploration_id": campaign.exploration_id}
     )
     assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()] == [str(campaign.id)]
+    assert [item["id"] for item in listed.json()["items"]] == [str(campaign.id)]
     assert service.listed_exploration_id == campaign.exploration_id
 
     retrieved = client.get(f"/api/v1/engagements/{campaign.id}")
@@ -154,9 +194,12 @@ def test_campaign_routes_map_missing_resources_and_business_conflicts() -> None:
 
     assert client.get(f"/api/v1/engagements/{uuid4()}").status_code == 404
     missing_id = uuid4()
-    assert client.patch(
-        f"/api/v1/engagements/{missing_id}", json={"name": "Missing"}
-    ).status_code == 404
+    assert (
+        client.patch(
+            f"/api/v1/engagements/{missing_id}", json={"name": "Missing"}
+        ).status_code
+        == 404
+    )
     assert client.delete(f"/api/v1/engagements/{missing_id}").status_code == 404
 
     service.create_error = EngagementNotFoundError("Exploration not found")
@@ -167,6 +210,15 @@ def test_campaign_routes_map_missing_resources_and_business_conflicts() -> None:
     assert create_response.status_code == 404
     assert create_response.json() == {"detail": "Exploration not found"}
 
+    service.create_error = None
+    service.create_error = EngagementValidationError(
+        "Exploration Campaign is not eligible for Engagement"
+    )
+    ineligible = client.post(
+        "/api/v1/engagements",
+        json={"name": "New", "exploration_id": str(uuid4())},
+    )
+    assert ineligible.status_code == 422
     service.create_error = None
     service.update_error = EngagementNotFoundError("Exploration not found")
     missing_exploration = client.patch(
@@ -215,7 +267,7 @@ def test_campaign_routes_reject_invalid_or_unsupported_request_fields() -> None:
     assert invalid_create.status_code == 422
 
     missing_filter = client.get("/api/v1/engagements")
-    assert missing_filter.status_code == 422
+    assert missing_filter.status_code == 200
 
     null_name = client.patch(
         f"/api/v1/engagements/{service.campaign.id}", json={"name": None}
@@ -238,6 +290,11 @@ def test_engagement_campaign_routes_are_registered_in_openapi() -> None:
     assert set(collection) == {"get", "post"}
     assert set(item) == {"get", "patch", "delete"}
     assert "exploration_id" in {
+        parameter["name"]
+        for parameter in collection["get"]["parameters"]
+        if parameter["in"] == "query"
+    }
+    assert "limit" in {
         parameter["name"]
         for parameter in collection["get"]["parameters"]
         if parameter["in"] == "query"

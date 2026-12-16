@@ -10,9 +10,7 @@ from fastapi.testclient import TestClient
 from virtual_company.api.dependencies import (
     get_engagement_contact_service,
     get_engagement_outreach_generation_service,
-    get_engagement_service,
 )
-from virtual_company.db.session import get_session
 from virtual_company.domain.engagement.contracts import (
     EngagementConflictError,
     EngagementNotFoundError,
@@ -21,6 +19,8 @@ from virtual_company.domain.engagement.contracts import (
     OutreachMessageType,
 )
 from virtual_company.domain.engagement.dtos import (
+    OutreachDraftFailure,
+    OutreachDraftProjection,
     OutreachGenerationBatchResult,
     OutreachGenerationContactResult,
 )
@@ -47,9 +47,67 @@ class ContactStub:
             id=uuid4(), engagement_strategy_id=strategy_id
         )
         self.drafts: dict[UUID, SimpleNamespace] = {}
+        self.parent_ids: tuple[UUID, UUID, UUID] | None = None
+
+    def nested(self, engagement_id, engagement_run_id, strategy_id, run_id):
+        return (
+            self.parent_ids == (engagement_id, engagement_run_id, strategy_id)
+            and self.discovery_run.id == run_id
+            and self.discovery_run.engagement_strategy_id == strategy_id
+        )
+
+    async def get_nested_discovery_run(
+        self, engagement_id, engagement_run_id, strategy_id, run_id
+    ):
+        if not self.nested(engagement_id, engagement_run_id, strategy_id, run_id):
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        return self.discovery_run
+
+    async def list_nested_drafts(
+        self, engagement_id, engagement_run_id, strategy_id, run_id, *, limit, offset
+    ):
+        await self.get_nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, run_id
+        )
+        return await self.list_drafts_for_run(run_id, limit=limit, offset=offset)
+
+    async def get_nested_draft(
+        self, engagement_id, engagement_run_id, strategy_id, run_id, draft_id
+    ):
+        await self.get_nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, run_id
+        )
+        draft = await self.get_draft_for_run(run_id, draft_id)
+        if draft is None:
+            raise EngagementNotFoundError("Outreach Draft not found")
+        return draft
+
+    async def update_nested_draft(
+        self, engagement_id, engagement_run_id, strategy_id, run_id, draft_id, data
+    ):
+        await self.get_nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, run_id
+        )
+        result = await self.update_draft_for_run(run_id, draft_id, data)
+        if result is None:
+            raise EngagementNotFoundError("Outreach Draft not found")
+        return result
+
+    async def delete_nested_draft(
+        self, engagement_id, engagement_run_id, strategy_id, run_id, draft_id
+    ):
+        await self.get_nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, run_id
+        )
+        if not await self.delete_draft_for_run(run_id, draft_id):
+            raise EngagementNotFoundError("Outreach Draft not found")
+        return True
 
     async def get_discovery_run_for_strategy(self, run_id: UUID, strategy_id: UUID):
-        if run_id == self.discovery_run.id and strategy_id == self.discovery_run.engagement_strategy_id:
+        if (
+            run_id == self.discovery_run.id
+            and strategy_id == self.discovery_run.engagement_strategy_id
+        ):
             return self.discovery_run
         return None
 
@@ -124,7 +182,7 @@ class GeneratorStub:
         self.requests = []
         self.error: Exception | None = None
 
-    async def generate(self, request):
+    async def generate(self, request, **_ownership):
         self.requests.append(request)
         if self.error:
             raise self.error
@@ -145,12 +203,28 @@ class GeneratorStub:
                     error_message="Draft generation could not be completed.",
                 ),
             ],
+            drafts=[
+                OutreachDraftProjection(
+                    id=saved.id,
+                    contact_id=saved.engagement_contact_id,
+                    contact_discovery_run_id=self.contacts.discovery_run.id,
+                    message_type=OutreachMessageType.INITIAL,
+                    channel=OutreachChannel.EMAIL,
+                    subject=saved.subject,
+                    body=saved.body,
+                    reason=saved.reason,
+                    created_at=saved.created_at,
+                    updated_at=saved.updated_at,
+                )
+            ],
+            failures=[
+                OutreachDraftFailure(
+                    contact_id=failed_contact_id,
+                    error_category="provider_error",
+                    error="Draft generation could not be completed.",
+                )
+            ],
         )
-
-
-class SessionStub:
-    async def commit(self) -> None:
-        return None
 
 
 @pytest.fixture(autouse=True)
@@ -161,12 +235,15 @@ def clear_dependency_overrides():
 
 
 def mount_services(engagement: EngagementStub, contacts: ContactStub, generator):
-    app.dependency_overrides[get_engagement_service] = lambda: engagement
-    app.dependency_overrides[get_engagement_contact_service] = lambda: contacts
-    app.dependency_overrides[get_engagement_outreach_generation_service] = (
-        lambda: generator
+    contacts.parent_ids = (
+        engagement.engagement_id,
+        engagement.run_id,
+        engagement.strategy_id,
     )
-    app.dependency_overrides[get_session] = lambda: SessionStub()
+    app.dependency_overrides[get_engagement_outreach_generation_service] = lambda: (
+        generator
+    )
+    app.dependency_overrides[get_engagement_contact_service] = lambda: contacts
 
 
 def collection_path(engagement: EngagementStub, contacts: ContactStub) -> str:
@@ -225,7 +302,11 @@ def test_generation_rejects_invalid_contact_selections_before_service_call():
     )
     invalid_enum = client.post(
         path,
-        json={"contact_ids": [str(uuid4())], "message_type": "NOPE", "channel": "EMAIL"},
+        json={
+            "contact_ids": [str(uuid4())],
+            "message_type": "NOPE",
+            "channel": "EMAIL",
+        },
     )
     too_many = client.post(
         path,
@@ -236,7 +317,12 @@ def test_generation_rejects_invalid_contact_selections_before_service_call():
         },
     )
 
-    assert [empty.status_code, duplicate.status_code, invalid_enum.status_code, too_many.status_code] == [422] * 4
+    assert [
+        empty.status_code,
+        duplicate.status_code,
+        invalid_enum.status_code,
+        too_many.status_code,
+    ] == [422] * 4
     assert generator.requests == []
 
 
@@ -330,8 +416,14 @@ def test_patch_enforces_subject_by_channel_and_wrong_run_is_hidden():
     client = TestClient(app)
     path = collection_path(engagement, contacts)
 
-    assert client.patch(f"{path}/{email_draft.id}", json={"subject": None}).status_code == 422
-    assert client.patch(f"{path}/{linkedin_draft.id}", json={"subject": "Hi"}).status_code == 422
+    assert (
+        client.patch(f"{path}/{email_draft.id}", json={"subject": None}).status_code
+        == 422
+    )
+    assert (
+        client.patch(f"{path}/{linkedin_draft.id}", json={"subject": "Hi"}).status_code
+        == 422
+    )
     assert client.get(f"{path}/{uuid4()}").status_code == 404
 
     other_run_id = uuid4()
@@ -341,9 +433,7 @@ def test_patch_enforces_subject_by_channel_and_wrong_run_is_hidden():
 
 def test_outreach_draft_routes_are_exposed_in_openapi():
     paths = app.openapi()["paths"]
-    suffix = (
-        "/contact-discovery-runs/{discovery_run_id}/outreach-drafts"
-    )
+    suffix = "/contact-discovery-runs/{discovery_run_id}/outreach-drafts"
     collection = (
         "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/"
         "{strategy_id}" + suffix

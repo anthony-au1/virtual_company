@@ -1,5 +1,5 @@
-import { EngagementRoutePage } from "@/features/engagement/engagement-route-page";
+import { EngagementCampaignFormPage } from "@/features/engagement/components/campaign-form-page";
 
 export default function NewEngagementRoute() {
-  return <EngagementRoutePage title="Create Engagement Campaign" />;
+  return <EngagementCampaignFormPage />;
 }

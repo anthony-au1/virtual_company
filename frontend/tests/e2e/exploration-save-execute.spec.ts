@@ -96,7 +96,7 @@ test("Save & Execute creates the Run, queues it, and opens its details", async (
       }),
   );
   await page.route(
-    "**/api/backend/api/v1/explorations/exploration-1/runs",
+    "**/api/backend/api/v1/explorations/exploration-1/runs**",
     async (route) => {
       if (route.request().method() === "POST") {
         sequence.push("create");
@@ -119,17 +119,22 @@ test("Save & Execute creates the Run, queues it, and opens its details", async (
         return;
       }
       await route.fulfill({
-        json: [
-          {
-            id: "exploration-run-1",
-            research_run_id: "source-run",
-            status: "QUEUED",
-            started_at: "2026-11-01T10:11:00Z",
-            completed_at: null,
-            campaign_name: "Australian Fintech",
-            selected_company_count: 1,
-          },
-        ],
+        json: {
+          items: [
+            {
+              id: "exploration-run-1",
+              research_run_id: "source-run",
+              status: "QUEUED",
+              started_at: "2026-11-01T10:11:00Z",
+              completed_at: null,
+              campaign_name: "Australian Fintech",
+              selected_company_count: 1,
+            },
+          ],
+          total: 2,
+          limit: 50,
+          offset: 0,
+        },
       });
     },
   );
@@ -150,25 +155,35 @@ test("Save & Execute creates the Run, queues it, and opens its details", async (
         json: {
           id: "exploration-run-1",
           exploration_id: "exploration-1",
+          research_run_id: "source-run",
           status: "QUEUED",
+          campaign_name: "Australian Fintech",
+          selected_company_count: 1,
+          created_at: "2026-11-01T10:11:00Z",
           started_at: "2026-11-01T10:11:00Z",
           completed_at: null,
         },
       }),
   );
   await page.route(
-    "**/api/backend/api/v1/explorations/exploration-1/runs/exploration-run-1/companies",
+    /\/api\/backend\/api\/v1\/explorations\/exploration-1\/runs\/exploration-run-1\/companies(?:\?.*)?$/,
     (route) =>
       route.fulfill({
-        json: [
-          {
-            id: "exploration-company-1",
-            company_id: "company-1",
-            name: "Alpine Payments",
-            website: "https://alpine.example",
-            domain: "alpine.example",
-          },
-        ],
+        json: {
+          items: [
+            {
+              id: "exploration-company-1",
+              company_id: "company-1",
+              name: "Alpine Payments",
+              website: "https://alpine.example",
+              domain: "alpine.example",
+              selectable_hypothesis_count: 1,
+            },
+          ],
+          total: 1,
+          limit: 50,
+          offset: 0,
+        },
       }),
   );
   await page.route(

@@ -71,9 +71,11 @@ workflow retry; see [AI and integrations](ai-and-integrations.md).
 
 ## Engagement Strategy integration
 
-The Engagement POST route commits the Run, Target, selected Hypothesis links,
-and queued `engagement_strategy` execution before publication. The shared task
-routes the Run to `EngagementStrategyWorkflowAdapter`. Its heartbeat supervises
+`EngagementService.create_and_schedule_run` validates and commits the Run,
+Target, selected Hypothesis links, and queued `engagement_strategy` execution
+before publishing. The HTTP route only maps typed application errors and the
+created result. The shared task routes the Run to
+`EngagementStrategyWorkflowAdapter`. Its heartbeat supervises
 a LangGraph with `resolve_target` and `generate_strategies` nodes. State
 carries the Run ID, execution UUID, resolved Target ID, and Strategy count.
 The generation node calls the existing Strategy Generation service.
@@ -84,7 +86,11 @@ including zero Strategies. Worker cancellation and failures are recorded
 through guarded terminal updates. Definitive publish rejection and queued
 staleness leave start times null. Ambiguous publication leaves the execution
 eligible for delivery or stale reconciliation. Failure details on the Run
-and Target use fixed messages.
+and Target use fixed messages. A definitive TaskIQ/Redis publication rejection
+is compensated by `EngagementService` after the queued persistence transaction
+has completed; ambiguous publication is returned as an unknown outcome and is
+not retried automatically. Compensation failure is logged without replacing
+the original dispatch error.
 
 Strategy persistence locks the running execution row before locking the
 Target and inserting Strategies and their Hypothesis links. Stale

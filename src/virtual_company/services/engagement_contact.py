@@ -23,7 +23,10 @@ from virtual_company.domain.engagement.contracts import (
 )
 from virtual_company.domain.engagement.dtos import (
     ContactCreate,
+    ContactDiscoveryExecutionResult,
     ContactDiscoveryRunCreate,
+    ContactDiscoveryRunPage,
+    ContactDiscoveryRunSummary,
     OutreachDraftCreate,
     OutreachDraftUpdate,
 )
@@ -55,6 +58,17 @@ class EngagementContactDiscoveryDispatchError(RuntimeError):
         super().__init__(message)
 
 
+def _validate_draft_update(
+    draft: EngagementOutreachDraft, data: OutreachDraftUpdate
+) -> None:
+    subject = data.subject if "subject" in data.model_fields_set else draft.subject
+    channel = OutreachChannel(draft.channel)
+    if channel is OutreachChannel.EMAIL and not subject:
+        raise EngagementValidationError("EMAIL drafts require a subject")
+    if channel is OutreachChannel.LINKEDIN and subject is not None:
+        raise EngagementValidationError("LINKEDIN drafts must not have a subject")
+
+
 class EngagementContactService:
     """Coordinate ownership validation for discovery results and drafts."""
 
@@ -63,16 +77,156 @@ class EngagementContactService:
         self._contacts = EngagementContactRepository(session)
         self._strategies = EngagementStrategyRepository(session)
 
+    async def _nested_discovery_run(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+        *,
+        for_update: bool = False,
+        ) -> EngagementContactDiscoveryRun:
+        if not await self._strategies.exists_for_run(
+            strategy_id, engagement_run_id, engagement_id
+        ):
+            raise EngagementNotFoundError("Engagement Strategy not found")
+        run = await self._contacts.get_discovery_run_for_strategy(
+            discovery_run_id, strategy_id, for_update=for_update
+        )
+        if run is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        return run
+
+    async def get_nested_discovery_run(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+    ) -> EngagementContactDiscoveryRun:
+        return await self._nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, discovery_run_id
+        )
+
+    async def list_nested_contacts(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+    ) -> list[EngagementContact]:
+        await self._nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, discovery_run_id
+        )
+        return await self._contacts.list_contacts(discovery_run_id)
+
+    async def list_nested_drafts(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+        *,
+        limit: int,
+        offset: int,
+    ) -> tuple[list[EngagementOutreachDraft], int]:
+        await self._nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, discovery_run_id
+        )
+        return await self._contacts.list_drafts_for_run(
+            discovery_run_id, limit=limit, offset=offset
+        )
+
+    async def get_nested_draft(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+        draft_id: UUID,
+    ) -> EngagementOutreachDraft:
+        await self._nested_discovery_run(
+            engagement_id, engagement_run_id, strategy_id, discovery_run_id
+        )
+        draft = await self._contacts.get_draft_for_run(draft_id, discovery_run_id)
+        if draft is None:
+            raise EngagementNotFoundError("Outreach Draft not found")
+        return draft
+
+    async def update_nested_draft(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+        draft_id: UUID,
+        data: OutreachDraftUpdate,
+    ) -> EngagementOutreachDraft:
+        async with self._session.begin():
+            await self._nested_discovery_run(
+                engagement_id,
+                engagement_run_id,
+                strategy_id,
+                discovery_run_id,
+                for_update=True,
+            )
+            draft = await self._contacts.get_draft_for_run(
+                draft_id, discovery_run_id, for_update=True
+            )
+            if draft is None:
+                raise EngagementNotFoundError("Outreach Draft not found")
+            _validate_draft_update(draft, data)
+            updated = await self._contacts.update_draft(draft, data)
+        get_observability().event(
+            "engagement_outreach_draft_updated",
+            engagement_contact_id=str(updated.engagement_contact_id),
+            engagement_outreach_draft_id=str(draft_id),
+        )
+        return updated
+
+    async def delete_nested_draft(
+        self,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+        strategy_id: UUID,
+        discovery_run_id: UUID,
+        draft_id: UUID,
+    ) -> bool:
+        async with self._session.begin():
+            await self._nested_discovery_run(
+                engagement_id,
+                engagement_run_id,
+                strategy_id,
+                discovery_run_id,
+                for_update=True,
+            )
+            draft = await self._contacts.get_draft_for_run(
+                draft_id, discovery_run_id, for_update=True
+            )
+            if draft is None:
+                raise EngagementNotFoundError("Outreach Draft not found")
+            await self._contacts.delete_draft(draft)
+        get_observability().event(
+            "engagement_outreach_draft_deleted",
+            engagement_contact_id=str(draft.engagement_contact_id),
+            engagement_outreach_draft_id=str(draft_id),
+        )
+        return True
+
     async def create_discovery_run(
-        self, data: ContactDiscoveryRunCreate
+        self,
+        data: ContactDiscoveryRunCreate,
+        *,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
     ) -> EngagementContactDiscoveryRun:
         from virtual_company.services.engagement_contact_discovery import (
             _project_context,
         )
 
         async with self._session.begin():
-            strategy = await self._strategies.get_by_id_for_update(
-                data.engagement_strategy_id
+            strategy = await self._strategies.get_by_id_for_run_for_update(
+                data.engagement_strategy_id, engagement_run_id, engagement_id
             )
             if strategy is None:
                 raise EngagementNotFoundError("Engagement strategy not found")
@@ -96,8 +250,15 @@ class EngagementContactService:
         )
         return run
 
-    async def schedule_discovery_run(self, run_id: UUID, strategy_id: UUID) -> UUID:
-        """Register durably, commit, then publish an existing Discovery Run."""
+    async def schedule_discovery_run(
+        self,
+        run_id: UUID,
+        strategy_id: UUID,
+        *,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+    ) -> ContactDiscoveryExecutionResult:
+        """Register and publish an existing Discovery Run after commit."""
         from virtual_company.services.engagement_contact_discovery import (
             _project_context,
         )
@@ -112,6 +273,10 @@ class EngagementContactService:
                 raise EngagementOwnershipError(
                     "Contact Discovery Run belongs to another Strategy"
                 )
+            if not await self._strategies.exists_for_run(
+                strategy_id, engagement_run_id, engagement_id
+            ):
+                raise EngagementNotFoundError("Engagement Strategy not found")
             if run.status != ContactDiscoveryRunStatus.QUEUED.value:
                 raise EngagementConflictError(
                     "Contact Discovery Run is not eligible for execution"
@@ -137,17 +302,15 @@ class EngagementContactService:
             )
             execution_id = execution.id
 
-        from redis.exceptions import ResponseError
-        from taskiq import SendTaskError
-
-        from virtual_company.task_queue.tasks import execute_workflow
+        from virtual_company.task_queue.publisher import (
+            WorkflowTaskPublicationError,
+            publish_workflow_task,
+        )
 
         try:
-            await execute_workflow.kiq(workflow_type, str(run_id))
-        except Exception as error:  # noqa: BLE001 - preserve queue ambiguity semantics
-            if isinstance(error, SendTaskError) and isinstance(
-                error.__cause__, ResponseError
-            ):
+            await publish_workflow_task(WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, run_id)
+        except WorkflowTaskPublicationError as error:
+            if not error.outcome_unknown:
                 try:
                     async with self._session.begin():
                         await WorkflowExecutionRepository(self._session).fail_queued(
@@ -164,17 +327,30 @@ class EngagementContactService:
                         },
                     )
             raise EngagementContactDiscoveryDispatchError(
-                outcome_unknown=not (
-                    isinstance(error, SendTaskError)
-                    and isinstance(error.__cause__, ResponseError)
-                )
+                outcome_unknown=error.outcome_unknown
             ) from None
         get_observability().event(
             "engagement_contact_discovery_scheduled",
             engagement_contact_discovery_run_id=str(run_id),
             workflow_execution_id=str(execution_id),
         )
-        return execution_id
+        async with self._session.begin():
+            persisted_run = await self._contacts.get_discovery_run_for_strategy(
+                run_id, strategy_id
+            )
+        if persisted_run is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        return ContactDiscoveryExecutionResult(
+            id=persisted_run.id,
+            engagement_strategy_id=persisted_run.engagement_strategy_id,
+            status=ContactDiscoveryRunStatus(persisted_run.status),
+            error_message=persisted_run.error_message,
+            created_at=persisted_run.created_at,
+            started_at=persisted_run.started_at,
+            completed_at=persisted_run.completed_at,
+            updated_at=persisted_run.updated_at,
+            workflow_execution_id=execution_id,
+        )
 
     async def get_discovery_run(
         self, run_id: UUID
@@ -184,17 +360,43 @@ class EngagementContactService:
     async def get_discovery_run_for_strategy(
         self, run_id: UUID, strategy_id: UUID
     ) -> EngagementContactDiscoveryRun | None:
-        run = await self._contacts.get_discovery_run(run_id)
-        if run is None or run.engagement_strategy_id != strategy_id:
-            return None
-        return run
+        return await self._contacts.get_discovery_run_for_strategy(run_id, strategy_id)
 
     async def list_discovery_runs(
-        self, strategy_id: UUID
-    ) -> list[EngagementContactDiscoveryRun]:
-        if await self._strategies.get_by_id(strategy_id) is None:
+        self,
+        strategy_id: UUID,
+        limit: int = 50,
+        offset: int = 0,
+        *,
+        engagement_id: UUID,
+        engagement_run_id: UUID,
+    ) -> ContactDiscoveryRunPage:
+        if not await self._strategies.exists_for_run(
+            strategy_id, engagement_run_id, engagement_id
+        ):
             raise EngagementNotFoundError("Engagement strategy not found")
-        return await self._contacts.list_discovery_runs(strategy_id)
+        rows, total = await self._contacts.list_discovery_runs(
+            strategy_id, limit, offset
+        )
+        return ContactDiscoveryRunPage(
+            items=[
+                ContactDiscoveryRunSummary(
+                    id=run.id,
+                    engagement_strategy_id=run.engagement_strategy_id,
+                    status=ContactDiscoveryRunStatus(run.status),
+                    error_message=run.error_message,
+                    created_at=run.created_at,
+                    started_at=run.started_at,
+                    completed_at=run.completed_at,
+                    updated_at=run.updated_at,
+                    contact_count=int(contact_count),
+                )
+                for run, contact_count in rows
+            ],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def create_contact(
         self, run_id: UUID, data: ContactCreate
@@ -309,131 +511,3 @@ class EngagementContactService:
             outcome="success",
         )
         return draft
-
-    async def list_drafts(
-        self, run_id: UUID, contact_id: UUID
-    ) -> list[EngagementOutreachDraft]:
-        if await self._contacts.get_contact_for_run(contact_id, run_id) is None:
-            raise EngagementOwnershipError(
-                "Contact does not belong to the requested Contact Discovery Run"
-            )
-        return await self._contacts.list_drafts(contact_id)
-
-    async def list_drafts_for_run(
-        self, run_id: UUID, *, limit: int, offset: int
-    ) -> tuple[list[EngagementOutreachDraft], int]:
-        if await self._contacts.get_discovery_run(run_id) is None:
-            raise EngagementNotFoundError("Contact Discovery Run not found")
-        return await self._contacts.list_drafts_for_run(
-            run_id, limit=limit, offset=offset
-        )
-
-    async def get_drafts_for_run_ids(
-        self, run_id: UUID, draft_ids: list[UUID]
-    ) -> list[EngagementOutreachDraft]:
-        return await self._contacts.get_drafts_for_run_ids(run_id, draft_ids)
-
-    async def get_draft_for_run(
-        self, run_id: UUID, draft_id: UUID
-    ) -> EngagementOutreachDraft | None:
-        if await self._contacts.get_discovery_run(run_id) is None:
-            raise EngagementNotFoundError("Contact Discovery Run not found")
-        return await self._contacts.get_draft_for_run(draft_id, run_id)
-
-    async def update_draft_for_run(
-        self, run_id: UUID, draft_id: UUID, data: OutreachDraftUpdate
-    ) -> EngagementOutreachDraft | None:
-        async with self._session.begin():
-            if await self._contacts.get_discovery_run_for_update(run_id) is None:
-                raise EngagementNotFoundError("Contact Discovery Run not found")
-            draft = await self._contacts.get_draft_for_run(
-                draft_id, run_id, for_update=True
-            )
-            if draft is None:
-                return None
-            subject = data.subject if "subject" in data.model_fields_set else draft.subject
-            channel = OutreachChannel(draft.channel)
-            if channel is OutreachChannel.EMAIL and not subject:
-                raise EngagementValidationError("EMAIL drafts require a subject")
-            if channel is OutreachChannel.LINKEDIN and subject is not None:
-                raise EngagementValidationError("LINKEDIN drafts must not have a subject")
-            updated = await self._contacts.update_draft(draft, data)
-        get_observability().event(
-            "engagement_outreach_draft_updated",
-            engagement_contact_id=str(updated.engagement_contact_id),
-            engagement_outreach_draft_id=str(draft_id),
-        )
-        return updated
-
-    async def delete_draft_for_run(self, run_id: UUID, draft_id: UUID) -> bool:
-        async with self._session.begin():
-            if await self._contacts.get_discovery_run_for_update(run_id) is None:
-                raise EngagementNotFoundError("Contact Discovery Run not found")
-            draft = await self._contacts.get_draft_for_run(
-                draft_id, run_id, for_update=True
-            )
-            if draft is None:
-                return False
-            await self._contacts.delete_draft(draft)
-        get_observability().event(
-            "engagement_outreach_draft_deleted",
-            engagement_contact_id=str(draft.engagement_contact_id),
-            engagement_outreach_draft_id=str(draft_id),
-        )
-        return True
-
-    async def get_draft(
-        self, run_id: UUID, contact_id: UUID, draft_id: UUID
-    ) -> EngagementOutreachDraft | None:
-        if await self._contacts.get_contact_for_run(contact_id, run_id) is None:
-            raise EngagementOwnershipError(
-                "Contact does not belong to the requested Contact Discovery Run"
-            )
-        return await self._contacts.get_draft(draft_id, contact_id)
-
-    async def update_draft(
-        self,
-        run_id: UUID,
-        contact_id: UUID,
-        draft_id: UUID,
-        data: OutreachDraftUpdate,
-    ) -> EngagementOutreachDraft | None:
-        async with self._session.begin():
-            contact = await self._contacts.get_contact_for_run(contact_id, run_id)
-            if contact is None:
-                raise EngagementOwnershipError(
-                    "Contact does not belong to the requested Contact Discovery Run"
-                )
-            draft = await self._contacts.get_draft(
-                draft_id, contact_id, for_update=True
-            )
-            if draft is None:
-                return None
-            updated = await self._contacts.update_draft(draft, data)
-        get_observability().event(
-            "engagement_outreach_draft_updated",
-            engagement_contact_id=str(contact_id),
-            engagement_outreach_draft_id=str(draft_id),
-        )
-        return updated
-
-    async def delete_draft(
-        self, run_id: UUID, contact_id: UUID, draft_id: UUID
-    ) -> bool:
-        async with self._session.begin():
-            if await self._contacts.get_contact_for_run(contact_id, run_id) is None:
-                raise EngagementOwnershipError(
-                    "Contact does not belong to the requested Contact Discovery Run"
-                )
-            draft = await self._contacts.get_draft(
-                draft_id, contact_id, for_update=True
-            )
-            if draft is None:
-                return False
-            await self._contacts.delete_draft(draft)
-        get_observability().event(
-            "engagement_outreach_draft_deleted",
-            engagement_contact_id=str(contact_id),
-            engagement_outreach_draft_id=str(draft_id),
-        )
-        return True

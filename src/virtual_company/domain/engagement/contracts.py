@@ -39,6 +39,22 @@ class EngagementConflictError(ValueError):
     """A protected lifecycle or deletion rule prevents the requested operation."""
 
 
+class EngagementIntegrityError(RuntimeError):
+    """Persisted Engagement relationships violate a required data invariant."""
+
+
+class EngagementStrategyDispatchError(RuntimeError):
+    """Strategy queue publication failed with an explicitly classified outcome."""
+
+    def __init__(self, *, outcome_unknown: bool) -> None:
+        self.outcome_unknown = outcome_unknown
+        super().__init__(
+            "Execution publish outcome is unknown"
+            if outcome_unknown
+            else "Execution could not be scheduled"
+        )
+
+
 class EngagementRunStatus(StrEnum):
     QUEUED = "QUEUED"
     RUNNING = "RUNNING"
@@ -111,7 +127,9 @@ def validate_contact_discovery_transition(
         current_status = ContactDiscoveryRunStatus(current)
         target_status = ContactDiscoveryRunStatus(target)
     except (TypeError, ValueError) as error:
-        raise EngagementValidationError("Unsupported Contact Discovery status") from error
+        raise EngagementValidationError(
+            "Unsupported Contact Discovery status"
+        ) from error
 
     if target_status not in _CONTACT_DISCOVERY_TRANSITIONS.get(current_status, ()):
         raise EngagementConflictError(

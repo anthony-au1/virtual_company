@@ -13,6 +13,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 from virtual_company.domain.engagement.contracts import (
     DEFAULT_ENGAGEMENT_STRATEGIES,
     ContactDiscoveryRunStatus,
+    EngagementRunStatus,
+    EngagementStrategyStatus,
     OutreachChannel,
     OutreachMessageType,
     VerificationStatus,
@@ -22,6 +24,7 @@ from virtual_company.domain.engagement.dtos import (
     EngagementRunTargetCreate,
     EngagementUpdate,
 )
+from virtual_company.domain.exploration.run import ExplorationRunStatus
 from virtual_company.domain.research.criteria import (
     CompanySizeCriteria,
 )
@@ -130,8 +133,22 @@ class EngagementResponse(BaseModel):
     name: str
     description: str | None
     exploration_id: UUID
+    exploration: ExplorationReferenceResponse
+    run_count: int = 0
     created_at: datetime
     updated_at: datetime
+
+
+class ExplorationReferenceResponse(BaseModel):
+    id: UUID
+    name: str
+
+
+class EngagementCollectionResponse(BaseModel):
+    items: list[EngagementResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class WorkflowAvailabilityResponse(BaseModel):
@@ -159,7 +176,7 @@ class EngagementRunResponse(BaseModel):
     id: UUID
     engagement_id: UUID
     max_strategies: int
-    status: str
+    status: EngagementRunStatus
     error_message: str | None
     created_at: datetime
     started_at: datetime | None
@@ -182,6 +199,65 @@ class EngagementRunCreatedResponse(EngagementRunResponse):
     targets: list[EngagementRunTargetResponse]
 
 
+class EngagementRunTargetSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    exploration_company_id: UUID
+    company_id: UUID
+    company_name: str
+
+
+class EngagementRunTargetDetailResponse(EngagementRunTargetSummaryResponse):
+    model_config = ConfigDict(from_attributes=True)
+
+    hypotheses: list[EngagementRunSelectedHypothesisResponse]
+
+
+class EngagementRunSummaryResponse(EngagementRunResponse):
+    model_config = ConfigDict(from_attributes=True)
+
+    engagement_name: str
+    exploration_id: UUID
+    exploration_name: str
+    source_exploration_run_id: UUID
+    source_exploration_run_status: ExplorationRunStatus
+    source_exploration_run_started_at: datetime
+    source_exploration_run_completed_at: datetime | None
+    target_companies: list[EngagementRunTargetSummaryResponse]
+    selected_hypothesis_count: int
+    generated_strategy_count: int
+
+
+class EngagementRunDetailResponse(EngagementRunResponse):
+    model_config = ConfigDict(from_attributes=True)
+
+    engagement_name: str
+    exploration_id: UUID
+    exploration_name: str
+    source_exploration_run_id: UUID
+    source_exploration_run_status: ExplorationRunStatus
+    source_exploration_run_started_at: datetime
+    source_exploration_run_completed_at: datetime | None
+    selected_hypothesis_count: int
+    generated_strategy_count: int
+    targets: list[EngagementRunTargetDetailResponse]
+
+
+class EngagementRunSelectedHypothesisResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    statement: str
+
+
+class EngagementRunCollectionResponse(BaseModel):
+    items: list[EngagementRunSummaryResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 class EngagementStrategyTargetRoleResponse(BaseModel):
     """One role proposed for an Engagement Strategy."""
 
@@ -202,7 +278,7 @@ class EngagementStrategyResponse(BaseModel):
 
     id: UUID
     engagement_target_id: UUID
-    status: str
+    status: EngagementStrategyStatus
     name: str
     value_proposition: str
     outreach_angle: str
@@ -232,6 +308,17 @@ class ContactDiscoveryExecutionResponse(ContactDiscoveryRunResponse):
     """Queued Discovery Run with its durable WorkflowExecution identifier."""
 
     workflow_execution_id: UUID
+
+
+class ContactDiscoveryRunSummaryResponse(ContactDiscoveryRunResponse):
+    contact_count: int
+
+
+class ContactDiscoveryRunCollectionResponse(BaseModel):
+    items: list[ContactDiscoveryRunSummaryResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class ContactSourceResponse(BaseModel):
@@ -368,6 +455,13 @@ class ExplorationResponse(BaseModel):
     updated_at: datetime
 
 
+class ExplorationCollectionResponse(BaseModel):
+    items: list[ExplorationResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 class ExplorationObligationResponse(BaseModel):
     """Obligation data returned by the API."""
 
@@ -387,7 +481,7 @@ class ExplorationRunResponse(BaseModel):
     id: UUID
     exploration_id: UUID
     research_run_id: UUID
-    status: str
+    status: ExplorationRunStatus
     started_at: datetime
     completed_at: datetime | None
     company_ids: list[UUID]
@@ -399,23 +493,36 @@ class ExplorationRunSummaryResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
+    exploration_id: UUID
     research_run_id: UUID
-    status: str
+    status: ExplorationRunStatus
+    created_at: datetime
     started_at: datetime
     completed_at: datetime | None
     campaign_name: str
     selected_company_count: int
 
 
+class ExplorationRunCollectionResponse(BaseModel):
+    items: list[ExplorationRunSummaryResponse]
+    total: int
+    limit: int
+    offset: int
+
+
 class ExplorationRunExecutionResponse(BaseModel):
     exploration_run_id: UUID
-    status: str
+    status: ExplorationRunStatus
 
 
 class ExplorationRunStatusResponse(BaseModel):
     id: UUID
     exploration_id: UUID
-    status: str
+    status: ExplorationRunStatus
+    research_run_id: UUID
+    campaign_name: str
+    selected_company_count: int
+    created_at: datetime
     started_at: datetime
     completed_at: datetime | None
 
@@ -426,6 +533,19 @@ class ExplorationCompanyResultResponse(BaseModel):
     name: str
     website: str | None
     domain: str | None
+
+
+class ExplorationRunCompanyResponse(ExplorationCompanyResultResponse):
+    model_config = ConfigDict(from_attributes=True)
+
+    selectable_hypothesis_count: int
+
+
+class ExplorationRunCompanyPageResponse(BaseModel):
+    items: list[ExplorationRunCompanyResponse]
+    total: int
+    limit: int
+    offset: int
 
 
 class ExplorationEvidenceResponse(BaseModel):

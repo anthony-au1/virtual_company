@@ -2,35 +2,38 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from pydantic import ValidationError
-from redis.exceptions import ResponseError
-from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import (
-    SessionDependency,
     get_engagement_contact_service,
     get_engagement_outreach_generation_service,
     get_engagement_service,
 )
 from virtual_company.api.models import (
     ContactDiscoveryExecutionResponse,
+    ContactDiscoveryRunCollectionResponse,
     ContactDiscoveryRunResponse,
+    ContactDiscoveryRunSummaryResponse,
+    EngagementCollectionResponse,
     EngagementContactResponse,
     EngagementCreateRequest,
     EngagementResponse,
+    EngagementRunCollectionResponse,
     EngagementRunCreatedResponse,
     EngagementRunCreateRequest,
+    EngagementRunDetailResponse,
     EngagementRunResponse,
+    EngagementRunSummaryResponse,
     EngagementRunTargetResponse,
     EngagementStrategyHypothesisResponse,
     EngagementStrategyResponse,
     EngagementStrategyTargetRoleResponse,
     EngagementUpdateRequest,
+    ExplorationReferenceResponse,
     OutreachDraftFailureResponse,
     OutreachDraftGenerationRequest,
     OutreachDraftGenerationResponse,
@@ -44,10 +47,12 @@ from virtual_company.domain.engagement.contracts import (
     EngagementConflictError,
     EngagementNotFoundError,
     EngagementOwnershipError,
+    EngagementStrategyDispatchError,
     EngagementValidationError,
 )
 from virtual_company.domain.engagement.dtos import (
     ContactDiscoveryRunCreate,
+    EngagementCampaignProjection,
     EngagementCreate,
     EngagementRunCreate,
     EngagementUpdate,
@@ -62,14 +67,29 @@ from virtual_company.services.engagement_contact import (
 from virtual_company.services.engagement_outreach_generation import (
     EngagementOutreachGenerationService,
 )
-from virtual_company.task_queue.tasks import execute_workflow
-from virtual_company.task_queue.workflow_types import WorkflowType
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1/engagements", tags=["engagements"])
 EngagementServiceDependency = Annotated[
     EngagementService, Depends(get_engagement_service)
 ]
+
+
+def _campaign_response(item: EngagementCampaignProjection) -> EngagementResponse:
+    return EngagementResponse(
+        id=item.id,
+        name=item.name,
+        description=item.description,
+        exploration_id=item.exploration_id,
+        exploration=ExplorationReferenceResponse(
+            id=item.exploration_id,
+            name=item.exploration_name,
+        ),
+        run_count=item.run_count,
+        created_at=item.created_at,
+        updated_at=item.updated_at,
+    )
+
+
 EngagementContactServiceDependency = Annotated[
     EngagementContactService, Depends(get_engagement_contact_service)
 ]
@@ -112,7 +132,12 @@ def _strategy_response(strategy: EngagementStrategy) -> EngagementStrategyRespon
     "",
     response_model=EngagementResponse,
     status_code=status.HTTP_201_CREATED,
-    responses={status.HTTP_404_NOT_FOUND: {"description": "Exploration not found"}},
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Exploration not found"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": "Exploration Campaign is not eligible for Engagement"
+        },
+    },
 )
 async def create_engagement(
     payload: EngagementCreateRequest,
@@ -120,22 +145,35 @@ async def create_engagement(
 ) -> EngagementResponse:
     """Create an Engagement Campaign attached to an Exploration."""
     try:
-        engagement = await service.create(EngagementCreate(**payload.model_dump()))
+        engagement = await service.create_campaign(
+            EngagementCreate(**payload.model_dump())
+        )
     except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
         ) from error
-    return EngagementResponse.model_validate(engagement)
+    except EngagementValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
+    return _campaign_response(engagement)
 
 
-@router.get("", response_model=list[EngagementResponse])
+@router.get("", response_model=EngagementCollectionResponse)
 async def list_engagements(
     service: EngagementServiceDependency,
-    exploration_id: Annotated[UUID, Query()],
-) -> list[EngagementResponse]:
-    """List Engagement Campaigns for one Exploration."""
-    engagements = await service.list_by_exploration_id(exploration_id)
-    return [EngagementResponse.model_validate(item) for item in engagements]
+    exploration_id: Annotated[UUID | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EngagementCollectionResponse:
+    """List Engagement Campaigns, optionally filtered to one Exploration."""
+    page = await service.list_campaigns(exploration_id, limit, offset)
+    return EngagementCollectionResponse(
+        items=[_campaign_response(item) for item in page.items],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
 
 
 @router.get("/{engagement_id}", response_model=EngagementResponse)
@@ -144,13 +182,13 @@ async def get_engagement(
     service: EngagementServiceDependency,
 ) -> EngagementResponse:
     """Retrieve one Engagement Campaign."""
-    engagement = await service.get_by_id(engagement_id)
-    if engagement is None:
+    item = await service.get_campaign_summary(engagement_id)
+    if item is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Engagement Campaign not found",
         )
-    return EngagementResponse.model_validate(engagement)
+    return _campaign_response(item)
 
 
 @router.patch(
@@ -172,7 +210,7 @@ async def update_engagement(
 ) -> EngagementResponse:
     """Partially update an Engagement Campaign."""
     try:
-        engagement = await service.update(
+        engagement = await service.update_campaign(
             engagement_id,
             EngagementUpdate(**payload.model_dump(exclude_unset=True)),
         )
@@ -193,7 +231,7 @@ async def update_engagement(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Engagement Campaign not found",
         )
-    return EngagementResponse.model_validate(engagement)
+    return _campaign_response(engagement)
 
 
 @router.delete(
@@ -251,7 +289,7 @@ async def create_engagement_run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
     try:
-        started = await service.prepare_queued_run(run_data)
+        started = await service.create_and_schedule_run(run_data)
     except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
@@ -260,50 +298,23 @@ async def create_engagement_run(
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
+    except EngagementStrategyDispatchError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(error),
+        ) from error
     run_response = EngagementRunResponse.model_validate(started.run)
-    response = EngagementRunCreatedResponse(
+    return EngagementRunCreatedResponse(
         **run_response.model_dump(),
         targets=[
             EngagementRunTargetResponse.model_validate(item) for item in started.targets
         ],
     )
-    await _publish_strategy_execution(response.id, service)
-    return response
-
-
-async def _publish_strategy_execution(run_id: UUID, service: EngagementService) -> None:
-    try:
-        await execute_workflow.kiq(WorkflowType.ENGAGEMENT_STRATEGY.value, str(run_id))
-    except Exception as error:
-        definitive = isinstance(error, SendTaskError) and isinstance(
-            error.__cause__, ResponseError
-        )
-        if definitive:
-            try:
-                await service.fail_queued_execution(run_id)
-            except Exception as transition_error:  # noqa: BLE001 - preserve publish failure
-                logger.error(
-                    "engagement_enqueue_compensation_failed",
-                    extra={
-                        "context": {
-                            "run_id": str(run_id),
-                            "error_type": type(transition_error).__name__,
-                        }
-                    },
-                )
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=(
-                "Execution could not be scheduled"
-                if definitive
-                else "Execution publish outcome is unknown"
-            ),
-        ) from error
 
 
 @router.get(
     "/{engagement_id}/runs",
-    response_model=list[EngagementRunResponse],
+    response_model=EngagementRunCollectionResponse,
     responses={
         status.HTTP_404_NOT_FOUND: {"description": "Engagement Campaign not found"}
     },
@@ -311,20 +322,29 @@ async def _publish_strategy_execution(run_id: UUID, service: EngagementService) 
 async def list_engagement_runs(
     engagement_id: UUID,
     service: EngagementServiceDependency,
-) -> list[EngagementRunResponse]:
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> EngagementRunCollectionResponse:
     """List Runs belonging to one Engagement Campaign."""
     try:
-        runs = await service.list_runs(engagement_id)
+        page = await service.list_run_summaries(engagement_id, limit, offset)
     except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
         ) from error
-    return [EngagementRunResponse.model_validate(run) for run in runs]
+    return EngagementRunCollectionResponse(
+        items=[
+            EngagementRunSummaryResponse.model_validate(item) for item in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
 
 
 @router.get(
     "/{engagement_id}/runs/{run_id}",
-    response_model=EngagementRunResponse,
+    response_model=EngagementRunDetailResponse,
     responses={
         status.HTTP_404_NOT_FOUND: {
             "description": "Engagement Campaign or Run not found"
@@ -335,15 +355,15 @@ async def get_engagement_run(
     engagement_id: UUID,
     run_id: UUID,
     service: EngagementServiceDependency,
-) -> EngagementRunResponse:
+) -> EngagementRunDetailResponse:
     """Retrieve a Run belonging to the requested Campaign."""
-    run = await service.get_run(engagement_id, run_id)
-    if run is None:
+    result = await service.get_run_detail(engagement_id, run_id)
+    if result is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Engagement Run not found",
         )
-    return EngagementRunResponse.model_validate(run)
+    return EngagementRunDetailResponse.model_validate(result)
 
 
 @router.delete(
@@ -521,19 +541,6 @@ def _contact_discovery_strategy_path(
     )
 
 
-async def _require_nested_strategy(
-    service: EngagementService,
-    engagement_id: UUID,
-    run_id: UUID,
-    strategy_id: UUID,
-) -> None:
-    if await service.get_strategy(engagement_id, run_id, strategy_id) is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Engagement Strategy not found",
-        )
-
-
 @router.post(
     "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs",
     response_model=ContactDiscoveryRunResponse,
@@ -555,13 +562,13 @@ async def create_contact_discovery_run(
     engagement_id: UUID,
     run_id: UUID,
     strategy_id: UUID,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
 ) -> ContactDiscoveryRunResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
     try:
         discovery_run = await contacts.create_discovery_run(
-            ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
+            ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id),
+            engagement_id=engagement_id,
+            engagement_run_id=run_id,
         )
     except EngagementNotFoundError as error:
         raise HTTPException(
@@ -587,7 +594,7 @@ async def create_contact_discovery_run(
 
 @router.get(
     "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs",
-    response_model=list[ContactDiscoveryRunResponse],
+    response_model=ContactDiscoveryRunCollectionResponse,
     responses={
         status.HTTP_404_NOT_FOUND: {"description": "Engagement Strategy not found"}
     },
@@ -597,17 +604,31 @@ async def list_contact_discovery_runs(
     engagement_id: UUID,
     run_id: UUID,
     strategy_id: UUID,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
-) -> list[ContactDiscoveryRunResponse]:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ContactDiscoveryRunCollectionResponse:
     try:
-        discovery_runs = await contacts.list_discovery_runs(strategy_id)
+        page = await contacts.list_discovery_runs(
+            strategy_id,
+            limit,
+            offset,
+            engagement_id=engagement_id,
+            engagement_run_id=run_id,
+        )
     except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
         ) from error
-    return [ContactDiscoveryRunResponse.model_validate(item) for item in discovery_runs]
+    return ContactDiscoveryRunCollectionResponse(
+        items=[
+            ContactDiscoveryRunSummaryResponse.model_validate(item)
+            for item in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
 
 
 @router.get(
@@ -623,18 +644,17 @@ async def get_contact_discovery_run(
     run_id: UUID,
     strategy_id: UUID,
     discovery_run_id: UUID,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
 ) -> ContactDiscoveryRunResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    discovery_run = await contacts.get_discovery_run_for_strategy(
-        discovery_run_id, strategy_id
-    )
-    if discovery_run is None:
+    try:
+        discovery_run = await contacts.get_nested_discovery_run(
+            engagement_id, run_id, strategy_id, discovery_run_id
+        )
+    except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Contact Discovery Run not found",
-        )
+            detail=str(error),
+        ) from error
     return ContactDiscoveryRunResponse.model_validate(discovery_run)
 
 
@@ -664,13 +684,14 @@ async def execute_contact_discovery_run(
     strategy_id: UUID,
     discovery_run_id: UUID,
     response: Response,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
 ) -> ContactDiscoveryExecutionResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
     try:
-        execution_id = await contacts.schedule_discovery_run(
-            discovery_run_id, strategy_id
+        result = await contacts.schedule_discovery_run(
+            discovery_run_id,
+            strategy_id,
+            engagement_id=engagement_id,
+            engagement_run_id=run_id,
         )
     except EngagementContactDiscoveryDispatchError as error:
         raise HTTPException(
@@ -696,22 +717,11 @@ async def execute_contact_discovery_run(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
         ) from error
 
-    discovery_run = await contacts.get_discovery_run_for_strategy(
-        discovery_run_id, strategy_id
-    )
-    if discovery_run is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Contact Discovery Run not found",
-        )
     response.headers["Location"] = (
         f"{_contact_discovery_strategy_path(engagement_id, run_id, strategy_id)}"
         f"/{discovery_run_id}"
     )
-    return ContactDiscoveryExecutionResponse(
-        **ContactDiscoveryRunResponse.model_validate(discovery_run).model_dump(),
-        workflow_execution_id=execution_id,
-    )
+    return ContactDiscoveryExecutionResponse.model_validate(result)
 
 
 @router.get(
@@ -727,36 +737,20 @@ async def list_contact_discovery_contacts(
     run_id: UUID,
     strategy_id: UUID,
     discovery_run_id: UUID,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
 ) -> list[EngagementContactResponse]:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    discovery_contacts = await contacts.list_contacts_for_strategy(
-        discovery_run_id, strategy_id
-    )
-    if discovery_contacts is None:
+    try:
+        discovery_contacts = await contacts.list_nested_contacts(
+            engagement_id, run_id, strategy_id, discovery_run_id
+        )
+    except EngagementNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="Contact Discovery Run not found",
-        )
+            detail=str(error),
+        ) from error
     return [
         EngagementContactResponse.model_validate(item) for item in discovery_contacts
     ]
-
-
-async def _require_nested_discovery_run(
-    service: EngagementContactService,
-    strategy_id: UUID,
-    discovery_run_id: UUID,
-) -> None:
-    if (
-        await service.get_discovery_run_for_strategy(discovery_run_id, strategy_id)
-        is None
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Contact Discovery Run not found",
-        )
 
 
 def _outreach_draft_response(
@@ -783,7 +777,9 @@ def _outreach_draft_response(
     responses={
         status.HTTP_404_NOT_FOUND: {"description": "Nested resource not found"},
         status.HTTP_409_CONFLICT: {"description": "Run or Strategy is not eligible"},
-        status.HTTP_422_UNPROCESSABLE_CONTENT: {"description": "Invalid generation request"},
+        status.HTTP_422_UNPROCESSABLE_CONTENT: {
+            "description": "Invalid generation request"
+        },
     },
     summary="Generate Outreach Drafts",
     description=(
@@ -798,58 +794,49 @@ async def generate_outreach_drafts(
     strategy_id: UUID,
     discovery_run_id: UUID,
     payload: OutreachDraftGenerationRequest,
-    service: EngagementServiceDependency,
-    contacts: EngagementContactServiceDependency,
     generator: EngagementOutreachGenerationServiceDependency,
-    session: SessionDependency,
 ) -> OutreachDraftGenerationResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
     request = OutreachGenerationRequest(
         contact_discovery_run_id=discovery_run_id,
         **payload.model_dump(),
     )
-    # Nested ownership reads autobegin a read-only transaction on the request
-    # session. End it before Phase 7A opens its validation transaction and calls
-    # external providers.
-    await session.commit()
     try:
-        result = await generator.generate(request)
-    except EngagementNotFoundError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except EngagementOwnershipError as error:
-        raise HTTPException(status_code=404, detail=str(error)) from error
-    except EngagementConflictError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    except EngagementValidationError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-
-    draft_ids = [item.draft_id for item in result.results if item.draft_id is not None]
-    persisted = await contacts.get_drafts_for_run_ids(discovery_run_id, draft_ids)
-    by_id = {draft.id: draft for draft in persisted}
-    if len(by_id) != len(draft_ids):
-        raise RuntimeError("A generated Outreach Draft could not be reloaded")
-    drafts = [
-        _outreach_draft_response(by_id[item.draft_id], discovery_run_id)
-        for item in result.results
-        if item.draft_id in by_id
-    ]
-    failures = [
-        OutreachDraftFailureResponse(
-            contact_id=item.contact_id,
-            error_category=item.error_category or "generation_error",
-            error=item.error_message or "Draft generation could not be completed.",
+        result = await generator.generate(
+            request,
+            engagement_id=engagement_id,
+            engagement_run_id=run_id,
+            strategy_id=strategy_id,
         )
-        for item in result.results
-        if item.draft_id is None
-    ]
+    except EngagementNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error
+    except EngagementOwnershipError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error
+    except EngagementConflictError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT, detail=str(error)
+        ) from error
+    except EngagementValidationError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
     return OutreachDraftGenerationResponse(
-        contact_discovery_run_id=discovery_run_id,
+        contact_discovery_run_id=result.contact_discovery_run_id,
         requested_count=result.requested_count,
-        successful_count=len(drafts),
-        failed_count=len(failures),
-        drafts=drafts,
-        failures=failures,
+        successful_count=result.successful_count,
+        failed_count=result.failed_count,
+        drafts=[OutreachDraftResponse.model_validate(item) for item in result.drafts],
+        failures=[
+            OutreachDraftFailureResponse(
+                contact_id=item.contact_id,
+                error_category=item.error_category,
+                error=item.error,
+            )
+            for item in result.failures
+        ],
     )
 
 
@@ -864,15 +851,23 @@ async def list_outreach_drafts(
     strategy_id: UUID,
     discovery_run_id: UUID,
     contacts: EngagementContactServiceDependency,
-    service: EngagementServiceDependency,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> OutreachDraftListResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
-    drafts, total = await contacts.list_drafts_for_run(
-        discovery_run_id, limit=limit, offset=offset
-    )
+    try:
+        page = await contacts.list_nested_drafts(
+            engagement_id,
+            run_id,
+            strategy_id,
+            discovery_run_id,
+            limit=limit,
+            offset=offset,
+        )
+    except EngagementNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error
+    drafts, total = page
     return OutreachDraftListResponse(
         items=[_outreach_draft_response(item, discovery_run_id) for item in drafts],
         total=total,
@@ -892,14 +887,16 @@ async def get_outreach_draft(
     strategy_id: UUID,
     discovery_run_id: UUID,
     draft_id: UUID,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
 ) -> OutreachDraftResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
-    draft = await contacts.get_draft_for_run(discovery_run_id, draft_id)
-    if draft is None:
-        raise HTTPException(status_code=404, detail="Outreach Draft not found")
+    try:
+        draft = await contacts.get_nested_draft(
+            engagement_id, run_id, strategy_id, discovery_run_id, draft_id
+        )
+    except EngagementNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error
     return _outreach_draft_response(draft, discovery_run_id)
 
 
@@ -918,23 +915,25 @@ async def update_outreach_draft(
     discovery_run_id: UUID,
     draft_id: UUID,
     payload: OutreachDraftUpdateRequest,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
-    session: SessionDependency,
 ) -> OutreachDraftResponse:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
-    await session.commit()
     try:
-        draft = await contacts.update_draft_for_run(
+        draft = await contacts.update_nested_draft(
+            engagement_id,
+            run_id,
+            strategy_id,
             discovery_run_id,
             draft_id,
             OutreachDraftUpdate(**payload.model_dump(exclude_unset=True)),
         )
+    except EngagementNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error
     except EngagementValidationError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    if draft is None:
-        raise HTTPException(status_code=404, detail="Outreach Draft not found")
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
     return _outreach_draft_response(draft, discovery_run_id)
 
 
@@ -949,12 +948,13 @@ async def delete_outreach_draft(
     strategy_id: UUID,
     discovery_run_id: UUID,
     draft_id: UUID,
-    service: EngagementServiceDependency,
     contacts: EngagementContactServiceDependency,
-    session: SessionDependency,
 ) -> None:
-    await _require_nested_strategy(service, engagement_id, run_id, strategy_id)
-    await _require_nested_discovery_run(contacts, strategy_id, discovery_run_id)
-    await session.commit()
-    if not await contacts.delete_draft_for_run(discovery_run_id, draft_id):
-        raise HTTPException(status_code=404, detail="Outreach Draft not found")
+    try:
+        await contacts.delete_nested_draft(
+            engagement_id, run_id, strategy_id, discovery_run_id, draft_id
+        )
+    except EngagementNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=str(error)
+        ) from error

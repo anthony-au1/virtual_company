@@ -246,15 +246,21 @@ def test_run_status_and_ownership():
     started_at = datetime.now(UTC)
 
     class ServiceStub:
-        async def get_run(self, requested_exploration_id, requested_run_id):
+        async def get_run_status_summary(self, requested_exploration_id, requested_run_id):
             if requested_exploration_id != exploration_id or requested_run_id != run_id:
                 return None
-            return SimpleNamespace(
-                id=run_id,
-                exploration_id=exploration_id,
-                status="RUNNING",
-                started_at=started_at,
-                completed_at=None,
+            return (
+                SimpleNamespace(
+                    id=run_id,
+                    exploration_id=exploration_id,
+                    research_run_id=uuid4(),
+                    status="RUNNING",
+                    created_at=started_at,
+                    started_at=started_at,
+                    completed_at=None,
+                ),
+                "Source Campaign",
+                2,
             )
 
     app.dependency_overrides[get_exploration_service] = ServiceStub
@@ -265,6 +271,8 @@ def test_run_status_and_ownership():
 
     assert response.status_code == 200
     assert response.json()["status"] == "RUNNING"
+    assert response.json()["campaign_name"] == "Source Campaign"
+    assert response.json()["selected_company_count"] == 2
     assert response.json()["started_at"] == started_at.isoformat().replace(
         "+00:00", "Z"
     )

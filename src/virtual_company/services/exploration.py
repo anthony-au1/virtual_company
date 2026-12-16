@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from virtual_company.db.models import (
     Exploration,
-    ExplorationCompany,
     ExplorationEvidence,
     ExplorationFact,
     ExplorationHypothesis,
@@ -88,12 +87,40 @@ class StartedExplorationRun:
 @dataclass(frozen=True)
 class ExplorationRunSummary:
     id: UUID
+    exploration_id: UUID
     research_run_id: UUID
-    status: str
+    status: ExplorationRunStatus
+    created_at: datetime
     started_at: datetime
     completed_at: datetime | None
     campaign_name: str
     selected_company_count: int
+
+
+@dataclass(frozen=True)
+class ExplorationRunPage:
+    items: list[ExplorationRunSummary]
+    total: int
+    limit: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class ExplorationRunCompanySummary:
+    id: UUID
+    company_id: UUID
+    name: str
+    website: str | None
+    domain: str | None
+    selectable_hypothesis_count: int
+
+
+@dataclass(frozen=True)
+class ExplorationRunCompanyPage:
+    items: list[ExplorationRunCompanySummary]
+    total: int
+    limit: int
+    offset: int
 
 
 class ExplorationService:
@@ -137,8 +164,10 @@ class ExplorationService:
     async def get_by_id(self, exploration_id: UUID) -> Exploration | None:
         return await self._explorations.get_by_id(exploration_id)
 
-    async def list(self) -> list[Exploration]:
-        return await self._explorations.list()
+    async def list(
+        self, limit: int = 50, offset: int = 0, eligible_for_engagement: bool = False
+    ) -> tuple[list[Exploration], int]:
+        return await self._explorations.list(limit, offset, eligible_for_engagement)
 
     async def update(
         self, exploration_id: UUID, data: ExplorationUpdate
@@ -249,25 +278,43 @@ class ExplorationService:
             return StartedExplorationRun(run=run, company_ids=unique_company_ids)
 
     async def list_runs(
-        self, exploration_id: UUID
-    ) -> list[ExplorationRunSummary] | None:
-        """List run summaries, returning None when the Exploration is missing."""
+        self,
+        exploration_id: UUID,
+        limit: int = 50,
+        offset: int = 0,
+        *,
+        eligible_for_engagement: bool = False,
+    ) -> ExplorationRunPage | None:
+        """List one paginated Run summary page for an existing Exploration."""
         if await self._explorations.get_by_id(exploration_id) is None:
             return None
-        return [
-            ExplorationRunSummary(
-                id=run.id,
-                research_run_id=run.research_run_id,
-                status=run.status,
-                started_at=run.started_at,
-                completed_at=run.completed_at,
-                campaign_name=campaign_name,
-                selected_company_count=selected_company_count,
+        if eligible_for_engagement:
+            rows, total = await self._runs.list_eligible_page(
+                exploration_id, limit, offset
             )
-            for run, campaign_name, selected_company_count in await self._runs.list_with_summary(
-                exploration_id
+        else:
+            rows, total = await self._runs.list_with_summary(
+                exploration_id, limit, offset
             )
-        ]
+        return ExplorationRunPage(
+            items=[
+                ExplorationRunSummary(
+                    id=run.id,
+                    exploration_id=run.exploration_id,
+                    research_run_id=run.research_run_id,
+                    status=ExplorationRunStatus(run.status),
+                    created_at=run.created_at,
+                    started_at=run.started_at,
+                    completed_at=run.completed_at,
+                    campaign_name=campaign_name,
+                    selected_company_count=count,
+                )
+                for run, campaign_name, count in rows
+            ],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def claim_run_for_execution(
         self, exploration_id: UUID, run_id: UUID
@@ -301,12 +348,45 @@ class ExplorationService:
             return None
         return run
 
-    async def list_run_companies(
+    async def get_run_status_summary(
         self, exploration_id: UUID, run_id: UUID
-    ) -> list[ExplorationCompany] | None:
+    ) -> tuple[ExplorationRun, str, int] | None:
+        return await self._runs.get_status_summary(exploration_id, run_id)
+
+    async def list_run_companies(
+        self,
+        exploration_id: UUID,
+        run_id: UUID,
+        *,
+        eligible_for_engagement: bool = False,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> ExplorationRunCompanyPage | None:
         if await self.get_run(exploration_id, run_id) is None:
             return None
-        return await self._run_companies.list_by_run_id(run_id)
+        rows, total = await self._run_companies.list_page_by_run(
+            exploration_id,
+            run_id,
+            limit,
+            offset,
+            eligible_for_engagement=eligible_for_engagement,
+        )
+        return ExplorationRunCompanyPage(
+            items=[
+                ExplorationRunCompanySummary(
+                    id=link.id,
+                    company_id=company.id,
+                    name=company.name,
+                    website=company.website,
+                    domain=company.domain,
+                    selectable_hypothesis_count=count,
+                )
+                for link, company, count in rows
+            ],
+            total=total,
+            limit=limit,
+            offset=offset,
+        )
 
     async def list_company_evidence(
         self, exploration_id: UUID, company_link_id: UUID

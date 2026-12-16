@@ -15,13 +15,15 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import func, inspect, select
-from sqlalchemy.exc import IntegrityError
+from redis.exceptions import ResponseError
+from sqlalchemy import event, func, inspect, select
+from sqlalchemy.exc import IntegrityError, InvalidRequestError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import (
-    get_engagement_contact_service,
     get_engagement_service,
+    get_session,
 )
 from virtual_company.config import Settings
 from virtual_company.db.models import (
@@ -29,6 +31,7 @@ from virtual_company.db.models import (
     Engagement,
     EngagementContact,
     EngagementContactDiscoveryRun,
+    EngagementOutreachDraft,
     EngagementRun,
     EngagementStrategy,
     EngagementStrategyHypothesis,
@@ -48,12 +51,14 @@ from virtual_company.domain.engagement.contracts import (
     EngagementConflictError,
     EngagementNotFoundError,
     EngagementOwnershipError,
+    EngagementValidationError,
 )
 from virtual_company.domain.engagement.dtos import (
     ContactCreate,
     ContactDiscoveryRunCreate,
     EngagementCreate,
     EngagementRunCreate,
+    EngagementRunTargetCreate,
     EngagementUpdate,
     OutreachDraftCreate,
     OutreachDraftUpdate,
@@ -61,9 +66,14 @@ from virtual_company.domain.engagement.dtos import (
     StrategyInput,
 )
 from virtual_company.main import app
+from virtual_company.repositories.engagement_contact import EngagementContactRepository
 from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
+from virtual_company.repositories.exploration_company import (
+    ExplorationCompanyRepository,
+)
+from virtual_company.repositories.exploration_run import ExplorationRunRepository
 from virtual_company.repositories.workflow_execution import (
     ExecutionOwnershipLostError,
     WorkflowExecutionClaimOutcome,
@@ -101,6 +111,7 @@ from virtual_company.workflows.engagement.schemas import (
 )
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+TEST_HYPOTHESIS_IDS: dict[UUID, UUID] = {}
 
 
 async def create_observations(
@@ -131,10 +142,25 @@ async def create_observations(
         session.add_all(observations)
         await session.flush()
         original, replacement = observations
+        original_hypothesis = ExplorationHypothesis(
+            exploration_company=original, statement="Original hypothesis"
+        )
+        replacement_hypothesis = ExplorationHypothesis(
+            exploration_company=replacement, statement="Replacement hypothesis"
+        )
+        session.add_all([original_hypothesis, replacement_hypothesis])
+        await session.flush()
+        TEST_HYPOTHESIS_IDS[original.id] = original_hypothesis.id
+        TEST_HYPOTHESIS_IDS[replacement.id] = replacement_hypothesis.id
         return (
             (original.run.exploration_id, original.id),
             (replacement.run.exploration_id, replacement.id),
         )
+
+
+async def hypothesis_for(session: AsyncSession, observation_id: UUID) -> UUID:
+    del session  # Keep fixture lookup from autobeginning the caller's transaction.
+    return TEST_HYPOTHESIS_IDS[observation_id]
 
 
 @pytest.fixture(scope="module")
@@ -192,7 +218,7 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
         ):
             (exploration_id, observation_id), _ = await create_observations(session)
             service = EngagementService(session)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(
                     name="Execution preparation", exploration_id=exploration_id
                 )
@@ -200,7 +226,14 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
             campaign_id = campaign.id
             data = EngagementRunCreate(
                 engagement_id=campaign_id,
-                targets=[{"exploration_company_id": observation_id}],
+                targets=[
+                    {
+                        "exploration_company_id": observation_id,
+                        "hypothesis_ids": [
+                            await hypothesis_for(session, observation_id)
+                        ],
+                    }
+                ],
             )
             create_queued = WorkflowExecutionRepository.create_queued
             rolled_back_run_id: UUID | None = None
@@ -287,6 +320,328 @@ async def test_engagement_execution_preparation_commits_run_target_and_execution
             assert await service.delete_run(campaign_id, run_id)
             async with observer.begin():
                 assert await observer.get(WorkflowExecution, execution_id) is not None
+    finally:
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_phase_8b1_eligible_source_and_historical_run_projection(
+    migrated_database_url: str,
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    query_count = [0]
+
+    def count_query(*_args) -> None:
+        query_count[0] += 1
+
+    event.listen(engine.sync_engine, "before_cursor_execute", count_query)
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            async with session.begin():
+                extra_hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id,
+                    statement="Second selectable hypothesis",
+                )
+                session.add(extra_hypothesis)
+                await session.flush()
+                extra_hypothesis_id = extra_hypothesis.id
+                empty_hypothesis_run = ExplorationRun(
+                    exploration_id=exploration_id,
+                    research_run=ResearchRun(
+                        campaign=Campaign(
+                            name="No hypotheses",
+                            target_count=1,
+                            max_companies_to_research=1,
+                            keywords=[],
+                        ),
+                        status="COMPLETED",
+                        companies_found=0,
+                    ),
+                    status="COMPLETED",
+                )
+                empty_hypothesis_run.companies.append(
+                    ExplorationCompany(
+                        company=ResearchCompany(name="No hypothesis company")
+                    )
+                )
+                session.add(empty_hypothesis_run)
+                ineligible_exploration = Exploration(
+                    name="Completed source without selectable hypotheses",
+                    business_context="Context",
+                )
+                session.add(
+                    ExplorationRun(
+                        exploration=ineligible_exploration,
+                        research_run=ResearchRun(
+                            campaign=Campaign(
+                                name="No selectable hypotheses",
+                                target_count=1,
+                                max_companies_to_research=1,
+                                keywords=[],
+                            ),
+                            status="COMPLETED",
+                            companies_found=0,
+                        ),
+                        status="COMPLETED",
+                        companies=[
+                            ExplorationCompany(
+                                company=ResearchCompany(name="No hypothesis")
+                            )
+                        ],
+                    )
+                )
+                await session.flush()
+                empty_run_id = empty_hypothesis_run.id
+                ineligible_exploration_id = ineligible_exploration.id
+
+            exploration_runs, run_total = await ExplorationRunRepository(
+                session
+            ).list_eligible_page(exploration_id, 1, 0)
+            assert run_total == 1
+            assert exploration_runs[0][0].status == "COMPLETED"
+            assert exploration_runs[0][0].id != empty_run_id
+            await session.commit()
+
+            eligible_companies, company_total = await ExplorationCompanyRepository(
+                session
+            ).list_page_by_run(
+                exploration_id,
+                exploration_runs[0][0].id,
+                1,
+                0,
+                eligible_for_engagement=True,
+            )
+            assert company_total == 1
+            assert eligible_companies[0][2] == 2
+            await session.commit()
+            ineligible_companies, ineligible_total = await ExplorationCompanyRepository(
+                session
+            ).list_page_by_run(
+                exploration_id,
+                empty_run_id,
+                10,
+                0,
+                eligible_for_engagement=True,
+            )
+            assert ineligible_companies == []
+            assert ineligible_total == 0
+            wrong_campaign, wrong_campaign_total = await ExplorationCompanyRepository(
+                session
+            ).list_page_by_run(
+                uuid4(),
+                exploration_runs[0][0].id,
+                10,
+                0,
+                eligible_for_engagement=True,
+            )
+            assert wrong_campaign == []
+            assert wrong_campaign_total == 0
+            await session.commit()
+
+            service = EngagementService(session)
+            with pytest.raises(EngagementValidationError, match="not eligible"):
+                await service.create_campaign(
+                    EngagementCreate(
+                        name="Rejected ineligible source",
+                        exploration_id=ineligible_exploration_id,
+                    )
+                )
+            campaign = await service.create_campaign(
+                EngagementCreate(name="Persisted source", exploration_id=exploration_id)
+            )
+            created_runs = [
+                await service.create_run(
+                    EngagementRunCreate(
+                        engagement_id=campaign.id,
+                        targets=[
+                            EngagementRunTargetCreate(
+                                exploration_company_id=observation_id,
+                                hypothesis_ids=[
+                                    TEST_HYPOTHESIS_IDS[observation_id],
+                                    extra_hypothesis_id,
+                                ],
+                            )
+                        ],
+                    )
+                )
+                for _ in range(3)
+            ]
+            created = created_runs[-1]
+            target_id = created.targets[0].id
+            await service.save_proposed_strategies(
+                target_id,
+                [
+                    StrategyInput(
+                        name=f"Strategy {index}",
+                        value_proposition="value",
+                        outreach_angle="angle",
+                        hypothesis_ids=[TEST_HYPOTHESIS_IDS[observation_id]],
+                    )
+                    for index in (1, 2)
+                ],
+            )
+
+            query_count[0] = 0
+            async with AsyncSession(engine, expire_on_commit=False) as history_session:
+                page = await EngagementService(history_session).list_run_summaries(
+                    campaign.id, 100, 0
+                )
+            summary_query_count = query_count[0]
+            query_count[0] = 0
+            async with AsyncSession(engine, expire_on_commit=False) as single_session:
+                await EngagementService(single_session).list_run_summaries(
+                    campaign.id, 1, 0
+                )
+            single_item_summary_query_count = query_count[0]
+            query_count[0] = 0
+            assert page.total == 3
+            summary = page.items[0]
+            assert summary.id == created.run.id
+            assert summary.selected_hypothesis_count == 2
+            assert summary.generated_strategy_count == 2
+            assert summary.target_companies[0].company_name == "Original"
+            async with AsyncSession(engine, expire_on_commit=False) as detail_session:
+                details = await EngagementService(detail_session).get_run_detail(
+                    campaign.id, created.run.id
+                )
+            detail_query_count = query_count[0]
+            assert summary_query_count == 9
+            assert single_item_summary_query_count == summary_query_count
+            assert details is not None
+            assert detail_query_count == 10
+            assert details.targets[0].exploration_company_id == observation_id
+            assert len(details.targets[0].hypotheses) == 2
+            assert details.selected_hypothesis_count == 2
+            assert details.generated_strategy_count == 2
+            assert details.exploration_id == exploration_id
+    finally:
+        event.remove(engine.sync_engine, "before_cursor_execute", count_query)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_eligible_exploration_run_pagination_maps_campaign_and_company_counts(
+    migrated_database_url: str,
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    now = datetime.now(UTC)
+    try:
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            exploration = Exploration(
+                name="Paginated eligible exploration", business_context="Context"
+            )
+            session.add(exploration)
+            await session.flush()
+            run_ids: list[UUID] = []
+            expected_counts = (3, 2, 1)
+            for index, count in enumerate(expected_counts):
+                research_run = ResearchRun(
+                    campaign=Campaign(
+                        name=f"Source campaign {index}",
+                        target_count=1,
+                        max_companies_to_research=1,
+                        keywords=[],
+                    ),
+                    status="COMPLETED",
+                    companies_found=count,
+                )
+                company_links = [
+                    ExplorationCompany(
+                        company=ResearchCompany(name=f"Company {index}-{n}")
+                    )
+                    for n in range(count)
+                ]
+                company_links[0].hypotheses = [
+                    ExplorationHypothesis(
+                        statement=f"Selectable hypothesis for {index}"
+                    )
+                ]
+                run = ExplorationRun(
+                    exploration=exploration,
+                    research_run=research_run,
+                    status="COMPLETED",
+                    created_at=now - timedelta(minutes=index),
+                    companies=company_links,
+                )
+                session.add(run)
+                await session.flush()
+                run_ids.append(run.id)
+
+            ineligible_run = ExplorationRun(
+                exploration=exploration,
+                research_run=ResearchRun(
+                    campaign=Campaign(
+                        name="Ineligible source",
+                        target_count=1,
+                        max_companies_to_research=1,
+                        keywords=[],
+                    ),
+                    status="COMPLETED",
+                    companies_found=0,
+                ),
+                status="COMPLETED",
+                created_at=now + timedelta(minutes=1),
+                companies=[
+                    ExplorationCompany(
+                        company=ResearchCompany(name=f"No hypothesis {n}")
+                    )
+                    for n in range(4)
+                ],
+            )
+            other_exploration = Exploration(
+                name="Other exploration", business_context="Context"
+            )
+            other_company_link = ExplorationCompany(
+                company=ResearchCompany(name="Other company")
+            )
+            other_company_link.hypotheses = [
+                ExplorationHypothesis(statement="Other hypothesis")
+            ]
+            other_run = ExplorationRun(
+                exploration=other_exploration,
+                research_run=ResearchRun(
+                    campaign=Campaign(
+                        name="Other source",
+                        target_count=1,
+                        max_companies_to_research=1,
+                        keywords=[],
+                    ),
+                    status="COMPLETED",
+                    companies_found=1,
+                ),
+                status="COMPLETED",
+                companies=[other_company_link],
+            )
+            session.add_all([ineligible_run, other_run])
+            exploration_id = exploration.id
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            service = ExplorationService(session, generator=MagicMock())
+            first_page = await service.list_runs(
+                exploration_id, 2, 0, eligible_for_engagement=True
+            )
+            second_page = await service.list_runs(
+                exploration_id, 2, 1, eligible_for_engagement=True
+            )
+            empty_page = await service.list_runs(
+                exploration_id, 2, 3, eligible_for_engagement=True
+            )
+
+        assert first_page is not None and first_page.total == 3
+        assert [item.id for item in first_page.items] == run_ids[:2]
+        assert [item.campaign_name for item in first_page.items] == [
+            "Source campaign 0",
+            "Source campaign 1",
+        ]
+        assert [item.selected_company_count for item in first_page.items] == [3, 2]
+        assert second_page is not None and second_page.total == 3
+        assert [(item.id, item.selected_company_count) for item in second_page.items] == [
+            (run_ids[1], 2),
+            (run_ids[2], 1),
+        ]
+        assert empty_page is not None and empty_page.total == 3
+        assert empty_page.items == []
     finally:
         await engine.dispose()
 
@@ -407,7 +762,7 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
                 session.add(hypothesis)
                 await session.flush()
                 hypothesis_id = hypothesis.id
-            campaign = await EngagementService(session).create(
+            campaign = await EngagementService(session).create_campaign(
                 EngagementCreate(
                     name="Engagement worker", exploration_id=exploration_id
                 )
@@ -535,6 +890,117 @@ async def test_engagement_api_to_taskiq_strategy_graph_postgres(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("publication", "compensation_fails", "status_code", "expected_state"),
+    [
+        ("success", False, 201, "QUEUED"),
+        ("definitive", False, 503, "FAILED"),
+        ("ambiguous", False, 503, "QUEUED"),
+        ("definitive", True, 503, "QUEUED"),
+    ],
+)
+async def test_strategy_run_publication_is_service_owned_and_compensated_postgres(
+    migrated_database_url: str,
+    monkeypatch: pytest.MonkeyPatch,
+    publication: str,
+    compensation_fails: bool,
+    status_code: int,
+    expected_state: str,
+) -> None:
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    request_sessions: list[int] = []
+    published_run_ids: list[UUID] = []
+    calls = 0
+
+    async def request_session_dependency():
+        async with sessions() as session:
+            request_sessions.append(id(session))
+            yield session
+
+    async def publish(workflow_type: str, raw_run_id: str) -> None:
+        nonlocal calls
+        calls += 1
+        run_id = UUID(raw_run_id)
+        assert workflow_type == WorkflowType.ENGAGEMENT_STRATEGY.value
+        async with sessions() as observer:
+            run = await observer.get(EngagementRun, run_id)
+            execution = await observer.scalar(
+                select(WorkflowExecution).where(
+                    WorkflowExecution.workflow_type == workflow_type,
+                    WorkflowExecution.run_id == run_id,
+                )
+            )
+            assert run is not None and execution is not None
+            assert run.status == execution.status == "QUEUED"
+            published_run_ids.append(run_id)
+        if publication == "definitive":
+            error = SendTaskError()
+            error.__cause__ = ResponseError("broker rejected message")
+            raise error
+        if publication == "ambiguous":
+            raise TimeoutError("broker response was lost")
+
+    async def fail_compensation(_service, _run_id: UUID) -> bool:
+        raise RuntimeError("Injected compensation failure")
+
+    monkeypatch.setitem(
+        app.dependency_overrides, get_session, request_session_dependency
+    )
+    monkeypatch.setattr(execute_workflow, "kiq", publish)
+    if compensation_fails:
+        monkeypatch.setattr(
+            EngagementService, "fail_queued_execution", fail_compensation
+        )
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            hypothesis_id = await hypothesis_for(session, observation_id)
+            campaign = await EngagementService(session).create_campaign(
+                EngagementCreate(
+                    name="Queue transaction", exploration_id=exploration_id
+                )
+            )
+            campaign_id = campaign.id
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            response = await client.post(
+                f"/api/v1/engagements/{campaign_id}/runs",
+                json={
+                    "targets": [
+                        {
+                            "exploration_company_id": str(observation_id),
+                            "hypothesis_ids": [str(hypothesis_id)],
+                        }
+                    ]
+                },
+            )
+        assert response.status_code == status_code
+        assert calls == 1
+        assert len(request_sessions) == 1
+        assert len(published_run_ids) == 1
+        run_id = published_run_ids[0]
+        async with sessions() as observer:
+            run = await observer.get(EngagementRun, run_id)
+            execution = await observer.scalar(
+                select(WorkflowExecution).where(WorkflowExecution.run_id == run_id)
+            )
+            assert run is not None and execution is not None
+            assert run.status == execution.status == expected_state
+            if expected_state == "FAILED":
+                assert run.error_message == "Execution could not be scheduled"
+                assert execution.completed_at is not None
+            else:
+                assert run.error_message is None
+                assert execution.completed_at is None
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_engagement_strategy_write_holds_ownership_through_commit_postgres(
     migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -560,9 +1026,14 @@ async def test_engagement_strategy_write_holds_ownership_through_commit_postgres
     )
     try:
         async with sessions() as session:
+            async with session.begin():
+                cutoff = datetime.now(UTC)
+                await WorkflowExecutionRepository(session).fail_stale(
+                    queued_before=cutoff, running_before=cutoff
+                )
             (exploration_id, observation_id), _ = await create_observations(session)
             service = EngagementService(session)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(
                     name="Execution lock test", exploration_id=exploration_id
                 )
@@ -571,7 +1042,14 @@ async def test_engagement_strategy_write_holds_ownership_through_commit_postgres
             prepared = await service.prepare_queued_run(
                 EngagementRunCreate(
                     engagement_id=campaign_id,
-                    targets=[{"exploration_company_id": observation_id}],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [
+                                await hypothesis_for(session, observation_id)
+                            ],
+                        }
+                    ],
                 )
             )
             run_id, target_id = prepared.run.id, prepared.targets[0].id
@@ -650,12 +1128,19 @@ async def test_engagement_shared_lifecycle_fences_claims_and_terminal_updates(
         async with sessions() as session:
             (exploration_id, observation_id), _ = await create_observations(session)
             service = EngagementService(session)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(name="Shared lifecycle", exploration_id=exploration_id)
             )
             data = EngagementRunCreate(
                 engagement_id=campaign.id,
-                targets=[{"exploration_company_id": observation_id}],
+                targets=[
+                    {
+                        "exploration_company_id": observation_id,
+                        "hypothesis_ids": [
+                            await hypothesis_for(session, observation_id)
+                        ],
+                    }
+                ],
             )
             # Public creation leaves a deletable Run until a real adapter is available.
             saved = await service.create_run(data)
@@ -801,11 +1286,19 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 exploration_ids = [item.id for item in explorations]
                 observation_ids = [item.id for item in observations]
                 hypothesis_ids = [item.id for item in hypotheses]
+                TEST_HYPOTHESIS_IDS.update(
+                    {
+                        observation.id: hypothesis.id
+                        for observation, hypothesis in zip(
+                            observations, hypotheses, strict=True
+                        )
+                    }
+                )
 
             engagement_service = EngagementService(
                 session, settings=Settings(engagement_max_strategies=5)
             )
-            engagement = await engagement_service.create(
+            engagement = await engagement_service.create_campaign(
                 EngagementCreate(
                     name="Example engagement",
                     exploration_id=explorations[0].id,
@@ -861,11 +1354,16 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await engagement_service.create_run(
                     EngagementRunCreate(
                         engagement_id=engagement_id,
-                        targets=[{"exploration_company_id": uuid4()}],
+                        targets=[
+                            {
+                                "exploration_company_id": uuid4(),
+                                "hypothesis_ids": [uuid4()],
+                            }
+                        ],
                     )
                 )
             async with session.begin():
-                assert await engagement_service.list_runs(engagement_id) == []
+                assert (await engagement_service.list_run_summaries(engagement_id, 100, 0)).items == []
             started = await engagement_service.create_run(
                 EngagementRunCreate(
                     engagement_id=engagement_id,
@@ -1012,7 +1510,14 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await engagement_service.create_run(
                     EngagementRunCreate(
                         engagement_id=engagement_id,
-                        targets=[{"exploration_company_id": observation_ids[0]}],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_ids[0],
+                                "hypothesis_ids": [
+                                    await hypothesis_for(session, observation_ids[0])
+                                ],
+                            }
+                        ],
                         max_strategies=value,
                     )
                 )
@@ -1025,7 +1530,14 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await engagement_service.create_run(
                     EngagementRunCreate(
                         engagement_id=engagement_id,
-                        targets=[{"exploration_company_id": observation_ids[1]}],
+                        targets=[
+                            {
+                                "exploration_company_id": observation_ids[1],
+                                "hypothesis_ids": [
+                                    await hypothesis_for(session, observation_ids[1])
+                                ],
+                            }
+                        ],
                     )
                 )
 
@@ -1091,13 +1603,13 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                     engagement_id, run_id, target_id
                 )
 
-            updated_engagement = await engagement_service.update(
+            updated_engagement = await engagement_service.update_campaign(
                 engagement_id, EngagementUpdate(name="Renamed engagement")
             )
             assert updated_engagement is not None
             assert updated_engagement.name == "Renamed engagement"
             with pytest.raises(EngagementConflictError):
-                await engagement_service.update(
+                await engagement_service.update_campaign(
                     engagement_id,
                     EngagementUpdate(exploration_id=exploration_ids[1]),
                 )
@@ -1106,7 +1618,9 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             discovery = await contact_service.create_discovery_run(
                 ContactDiscoveryRunCreate(
                     engagement_strategy_id=strategy_ids[0],
-                )
+                ),
+                engagement_id=engagement_id,
+                engagement_run_id=run_id,
             )
             discovery_id = discovery.id
             assert discovery.status == "QUEUED"
@@ -1114,7 +1628,9 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             assert discovery.started_at is None
             assert discovery.completed_at is None
             repeat_discovery = await contact_service.create_discovery_run(
-                ContactDiscoveryRunCreate(engagement_strategy_id=strategy_ids[0])
+                ContactDiscoveryRunCreate(engagement_strategy_id=strategy_ids[0]),
+                engagement_id=engagement_id,
+                engagement_run_id=run_id,
             )
             repeat_discovery_id = repeat_discovery.id
             assert repeat_discovery_id != discovery_id
@@ -1129,7 +1645,9 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             assert repeat_contact.created_at.utcoffset() is not None
             async with session.begin():
                 assert await contact_service.get_discovery_run(discovery_id)
-                assert await contact_service.list_discovery_runs(strategy_ids[0])
+                assert await contact_service.list_discovery_runs(
+                    strategy_ids[0], engagement_id=engagement_id, engagement_run_id=run_id
+                )
             contact = await contact_service.create_contact(
                 discovery_id,
                 ContactCreate(
@@ -1174,13 +1692,22 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             async with session.begin():
                 assert await contact_service.get_contact(discovery_id, contact_id)
                 assert await contact_service.list_contacts(discovery_id)
-                assert await contact_service.get_draft(
-                    discovery_id, contact_id, draft_id
+                assert await contact_service.get_nested_draft(
+                    engagement_id, run_id, strategy_ids[0], discovery_id, draft_id
                 )
-                assert await contact_service.list_drafts(discovery_id, contact_id)
-            updated_draft = await contact_service.update_draft(
+                assert await contact_service.list_nested_drafts(
+                    engagement_id,
+                    run_id,
+                    strategy_ids[0],
+                    discovery_id,
+                    limit=50,
+                    offset=0,
+                )
+            updated_draft = await contact_service.update_nested_draft(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
                 discovery_id,
-                contact_id,
                 draft_id,
                 OutreachDraftUpdate(body="Edited message body."),
             )
@@ -1197,9 +1724,7 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 await session.flush()
 
             class FakeOutreachProvider:
-                async def generate_structured(
-                    self, *, response_model, **_kwargs
-                ):
+                async def generate_structured(self, *, response_model, **_kwargs):
                     assert not session.in_transaction()
                     return response_model(
                         subject="A supported introduction",
@@ -1222,42 +1747,79 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             generated_draft_id = generated.results[0].draft_id
             assert generated_draft_id is not None
             async with session.begin():
-                saved_generated_draft = await contact_service.get_draft(
-                    discovery_id, contact_id, generated_draft_id
+                saved_generated_draft = await contact_service.get_nested_draft(
+                    engagement_id,
+                    run_id,
+                    strategy_ids[0],
+                    discovery_id,
+                    generated_draft_id,
                 )
                 assert saved_generated_draft is not None
                 assert saved_generated_draft.reason == (
                     "The approved integration angle is relevant to this role."
                 )
                 assert (
-                    len(await contact_service.list_drafts(discovery_id, contact_id))
+                    (await contact_service.list_nested_drafts(
+                        engagement_id,
+                        run_id,
+                        strategy_ids[0],
+                        discovery_id,
+                        limit=50,
+                        offset=0,
+                    ))[1]
                     == 2
                 )
-            run_drafts, run_draft_count = await contact_service.list_drafts_for_run(
-                discovery_id, limit=1, offset=0
+            run_drafts, run_draft_count = await contact_service.list_nested_drafts(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
+                discovery_id,
+                limit=1,
+                offset=0,
             )
-            all_contact_drafts = await contact_service.list_drafts(
-                discovery_id, contact_id
+            all_drafts, all_draft_count = await contact_service.list_nested_drafts(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
+                discovery_id,
+                limit=50,
+                offset=0,
             )
+            assert all_draft_count == 2
             assert run_draft_count == 2
             assert len(run_drafts) == 1
-            assert run_drafts[0].id == max(
-                all_contact_drafts,
-                key=lambda item: (item.created_at, str(item.id)),
-            ).id
-            assert await contact_service.get_draft_for_run(
-                discovery_id, generated_draft_id
+            assert (
+                run_drafts[0].id
+                == max(
+                    all_drafts,
+                    key=lambda item: (item.created_at, str(item.id)),
+                ).id
             )
-            batch_loaded_drafts = await contact_service.get_drafts_for_run_ids(
+            assert await contact_service.get_nested_draft(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
+                discovery_id,
+                generated_draft_id,
+            )
+            batch_loaded_drafts = await contact_service._contacts.get_drafts_for_run_ids(
                 discovery_id, [generated_draft_id]
             )
             assert [item.id for item in batch_loaded_drafts] == [generated_draft_id]
-            assert await contact_service.list_drafts_for_run(
-                repeat_discovery_id, limit=10, offset=0
+            assert await contact_service.list_nested_drafts(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
+                repeat_discovery_id,
+                limit=10,
+                offset=0,
             ) == ([], 0)
 
             await session.commit()
-            edited_generated_draft = await contact_service.update_draft_for_run(
+            edited_generated_draft = await contact_service.update_nested_draft(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
                 discovery_id,
                 generated_draft_id,
                 OutreachDraftUpdate(reason="Edited user-facing explanation"),
@@ -1276,12 +1838,16 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             with pytest.raises(EngagementConflictError):
                 await engagement_service.delete(engagement_id)
 
-            assert await contact_service.delete_draft(
-                discovery_id, contact_id, draft_id
+            assert await contact_service.delete_nested_draft(
+                engagement_id, run_id, strategy_ids[0], discovery_id, draft_id
             )
             assert generated_draft_id is not None
-            assert await contact_service.delete_draft(
-                discovery_id, contact_id, generated_draft_id
+            assert await contact_service.delete_nested_draft(
+                engagement_id,
+                run_id,
+                strategy_ids[0],
+                discovery_id,
+                generated_draft_id,
             )
             assert await contact_service.delete_contact(discovery_id, contact_id)
             assert await contact_service.delete_discovery_run(discovery_id)
@@ -1321,7 +1887,7 @@ async def test_run_deletion_preserves_strategies_and_cleans_empty_target_hypothe
                     session.add(hypothesis)
                     await session.flush()
                 service = EngagementService(session)
-                campaign = await service.create(
+                campaign = await service.create_campaign(
                     EngagementCreate(
                         name="Deletion guard", exploration_id=exploration_id
                     )
@@ -1473,7 +2039,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 await session.flush()
                 hypothesis_id = hypothesis.id
             service = EngagementService(session)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(
                     name="Integration campaign", exploration_id=exploration_id
                 )
@@ -1513,9 +2079,18 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             discovery_runs = EngagementContactService(session)
             data = ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
             first, second, third, fourth = [
-                (await discovery_runs.create_discovery_run(data)).id for _ in range(4)
+                (
+                    await discovery_runs.create_discovery_run(
+                        data, engagement_id=campaign_id, engagement_run_id=run_id
+                    )
+                ).id
+                for _ in range(4)
             ]
-            scheduled_run = (await discovery_runs.create_discovery_run(data)).id
+            scheduled_run = (
+                await discovery_runs.create_discovery_run(
+                    data, engagement_id=campaign_id, engagement_run_id=run_id
+                )
+            ).id
 
             async def assert_committed_before_publish(workflow_type, published_run_id):
                 assert workflow_type == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value
@@ -1536,7 +2111,23 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             monkeypatch.setattr(
                 execute_workflow, "kiq", assert_committed_before_publish
             )
-            await discovery_runs.schedule_discovery_run(scheduled_run, strategy_id)
+            schedule_result = await discovery_runs.schedule_discovery_run(
+                scheduled_run,
+                strategy_id,
+                engagement_id=campaign_id,
+                engagement_run_id=run_id,
+            )
+            assert schedule_result.id == scheduled_run
+            assert schedule_result.engagement_strategy_id == strategy_id
+            assert schedule_result.status.value == "QUEUED"
+            assert schedule_result.workflow_execution_id is not None
+            async with sessions() as observer:
+                persisted = await observer.get(
+                    EngagementContactDiscoveryRun, scheduled_run
+                )
+                assert persisted is not None
+                assert schedule_result.created_at == persisted.created_at
+                assert schedule_result.updated_at == persisted.updated_at
             claim = await claim_workflow_run(
                 sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, scheduled_run
             )
@@ -1564,12 +2155,21 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 "COMPLETED",
             )
             with pytest.raises(EngagementConflictError, match="not eligible"):
-                await discovery_runs.schedule_discovery_run(scheduled_run, strategy_id)
+                await discovery_runs.schedule_discovery_run(
+                    scheduled_run,
+                    strategy_id,
+                    engagement_id=campaign_id,
+                    engagement_run_id=run_id,
+                )
             empty_role_data = ContactDiscoveryRunCreate(
                 engagement_strategy_id=second_strategy_id
             )
             with pytest.raises(EngagementConflictError, match="approved strategy"):
-                await discovery_runs.create_discovery_run(empty_role_data)
+                await discovery_runs.create_discovery_run(
+                    empty_role_data,
+                    engagement_id=campaign_id,
+                    engagement_run_id=run_id,
+                )
             async with session.begin():
                 empty_role_strategy = await session.get(
                     EngagementStrategy, second_strategy_id
@@ -1577,7 +2177,11 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 assert empty_role_strategy is not None
                 empty_role_strategy.status = "APPROVED"
             with pytest.raises(ContactDiscoveryTargetRolesRequiredError):
-                await discovery_runs.create_discovery_run(empty_role_data)
+                await discovery_runs.create_discovery_run(
+                    empty_role_data,
+                    engagement_id=campaign_id,
+                    engagement_run_id=run_id,
+                )
             assert (
                 await session.scalar(
                     select(func.count())
@@ -1745,7 +2349,7 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
                 session.add(hypothesis)
                 await session.flush()
             service = EngagementService(session)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(
                     name="Strategy management", exploration_id=exploration_id
                 )
@@ -1827,7 +2431,9 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
 
             contact_service = EngagementContactService(session)
             discovery = await contact_service.create_discovery_run(
-                ContactDiscoveryRunCreate(engagement_strategy_id=first_id)
+                ContactDiscoveryRunCreate(engagement_strategy_id=first_id),
+                engagement_id=campaign_id,
+                engagement_run_id=run_id,
             )
             discovery_id = discovery.id
             assert discovery.status == "QUEUED"
@@ -1853,7 +2459,14 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
             empty_run = await service.create_run(
                 EngagementRunCreate(
                     engagement_id=campaign_id,
-                    targets=[{"exploration_company_id": observation_id}],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [
+                                await hypothesis_for(session, observation_id)
+                            ],
+                        }
+                    ],
                 )
             )
             (unblocked_strategy,) = await service.save_proposed_strategies(
@@ -1884,13 +2497,9 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
     allow_dispatch_return = asyncio.Event()
     deliveries: list[tuple[str, str]] = []
 
-    async def engagement_dependency():
+    async def request_session_dependency():
         async with sessions() as session:
-            yield EngagementService(session)
-
-    async def contact_dependency():
-        async with sessions() as session:
-            yield EngagementContactService(session)
+            yield session
 
     async def publish(workflow_type: str, discovery_run_id: str) -> None:
         assert workflow_type == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value
@@ -1910,8 +2519,7 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
         dispatch_entered.set()
         await allow_dispatch_return.wait()
 
-    app.dependency_overrides[get_engagement_service] = engagement_dependency
-    app.dependency_overrides[get_engagement_contact_service] = contact_dependency
+    app.dependency_overrides[get_session] = request_session_dependency
     monkeypatch.setattr(execute_workflow, "kiq", publish)
     try:
         async with sessions() as session:
@@ -1924,7 +2532,7 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
                 session.add(hypothesis)
                 await session.flush()
                 hypothesis_id = hypothesis.id
-            engagement = await EngagementService(session).create(
+            engagement = await EngagementService(session).create_campaign(
                 EngagementCreate(
                     name="Contact Discovery API",
                     exploration_id=exploration_id,
@@ -1982,6 +2590,23 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
                 campaign_id, engagement_run_id, roleless_strategy_id
             )
 
+            # Reproduce the original shared-session failure: a scoped ownership
+            # read autobegins the request session before the service begins its
+            # own transaction. The corrected route performs the scoped lookup
+            # inside the Contact service's transaction.
+            await EngagementService(session).get_strategy(
+                campaign_id, engagement_run_id, strategy_id
+            )
+            with pytest.raises(
+                InvalidRequestError, match="transaction is already begun"
+            ):
+                await EngagementContactService(session).create_discovery_run(
+                    ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id),
+                    engagement_id=campaign_id,
+                    engagement_run_id=engagement_run_id,
+                )
+            await session.rollback()
+
         base = (
             f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
             f"/strategies/{strategy_id}/contact-discovery-runs"
@@ -2009,13 +2634,9 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
                 "CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED"
             )
             async with sessions() as session, session.begin():
-                observation = await session.get(
-                    ExplorationCompany, observation_id
-                )
+                observation = await session.get(ExplorationCompany, observation_id)
                 assert observation is not None
-                company = await session.get(
-                    ResearchCompany, observation.company_id
-                )
+                company = await session.get(ResearchCompany, observation.company_id)
                 assert company is not None
                 company.name = "   "
             invalid_context = await client.post(base)
@@ -2040,6 +2661,9 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
             scheduled = await first_execute
             assert scheduled.status_code == 202
             execution_id = UUID(scheduled.json()["workflow_execution_id"])
+            assert scheduled.json()["id"] == str(discovery_run_id)
+            assert scheduled.json()["engagement_strategy_id"] == str(strategy_id)
+            assert scheduled.json()["status"] == "QUEUED"
             assert scheduled.headers["location"] == f"{base}/{discovery_run_id}"
             assert len(deliveries) == 1
             async with sessions() as observer:
@@ -2049,6 +2673,12 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
                 )
                 assert execution is not None and discovery is not None
                 assert execution.status == discovery.status == "QUEUED"
+                assert scheduled.json()["created_at"].replace("Z", "+00:00") == (
+                    discovery.created_at.isoformat()
+                )
+                assert scheduled.json()["updated_at"].replace("Z", "+00:00") == (
+                    discovery.updated_at.isoformat()
+                )
 
             claim = await claim_workflow_run(
                 sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, discovery_run_id
@@ -2126,12 +2756,197 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
             ).json() == []
             history = await client.get(base)
             assert history.status_code == 200
-            assert [item["id"] for item in history.json()] == [
-                str(discovery_run_id),
+            assert [item["id"] for item in history.json()["items"]] == [
                 str(failed_run_id),
+                str(discovery_run_id),
             ]
+            assert history.json()["items"][0]["contact_count"] == 1
+            assert history.json()["total"] == 2
     finally:
         allow_dispatch_return.set()
+        app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_outreach_draft_nested_mutations_use_service_transactions_postgres(
+    migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Exercise draft routes with production service dependencies and one request session."""
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    request_session_ids: list[int] = []
+
+    async def request_session_dependency():
+        async with sessions() as session:
+            request_session_ids.append(id(session))
+            yield session
+
+    app.dependency_overrides[get_session] = request_session_dependency
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            campaign = await EngagementService(session).create_campaign(
+                EngagementCreate(
+                    name="Draft API transaction", exploration_id=exploration_id
+                )
+            )
+            hypothesis_id = await hypothesis_for(session, observation_id)
+            started = await EngagementService(session).create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign.id,
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
+                )
+            )
+            (strategy,) = await EngagementService(session).save_proposed_strategies(
+                started.targets[0].id,
+                [
+                    StrategyInput(
+                        name="Draft test strategy",
+                        value_proposition="A useful benefit",
+                        outreach_angle="Discuss the benefit",
+                        target_roles=[
+                            {"role": "CTO", "priority": 1, "reason": "Technical owner"}
+                        ],
+                    )
+                ],
+            )
+            await EngagementService(session).approve_strategy(
+                campaign.id, started.run.id, strategy.id
+            )
+            contacts = EngagementContactService(session)
+            discovery = await contacts.create_discovery_run(
+                ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+                engagement_id=campaign.id,
+                engagement_run_id=started.run.id,
+            )
+            contact = await contacts.create_contact(
+                discovery.id,
+                ContactCreate(full_name="Alex Smith", verification_status="VERIFIED"),
+            )
+            draft = await contacts.create_draft(
+                discovery.id,
+                contact.id,
+                OutreachDraftCreate(
+                    message_type="INITIAL",
+                    channel="EMAIL",
+                    subject="Original subject",
+                    body="Original body",
+                ),
+            )
+            rollback_draft = await contacts.create_draft(
+                discovery.id,
+                contact.id,
+                OutreachDraftCreate(
+                    message_type="INITIAL",
+                    channel="EMAIL",
+                    subject="Rollback subject",
+                    body="Rollback body",
+                ),
+            )
+            campaign_id, engagement_run_id = campaign.id, started.run.id
+            strategy_id, discovery_run_id = strategy.id, discovery.id
+            draft_id, rollback_draft_id = draft.id, rollback_draft.id
+
+        base = (
+            f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
+            f"/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}"
+            "/outreach-drafts"
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            for invalid_path in (
+                (
+                    f"/api/v1/engagements/{uuid4()}/runs/{engagement_run_id}"
+                    f"/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}"
+                    f"/outreach-drafts/{draft_id}"
+                ),
+                (
+                    f"/api/v1/engagements/{campaign_id}/runs/{uuid4()}"
+                    f"/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}"
+                    f"/outreach-drafts/{draft_id}"
+                ),
+                (
+                    f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
+                    f"/strategies/{uuid4()}/contact-discovery-runs/{discovery_run_id}"
+                    f"/outreach-drafts/{draft_id}"
+                ),
+                base.replace(
+                    f"/contact-discovery-runs/{discovery_run_id}/",
+                    f"/contact-discovery-runs/{uuid4()}/",
+                )
+                + f"/{draft_id}",
+            ):
+                before = len(request_session_ids)
+                assert (await client.get(invalid_path)).status_code == 404
+                assert len(request_session_ids) == before + 1
+
+            invalid_edit = await client.patch(
+                f"{base}/{draft_id}", json={"subject": None}
+            )
+            assert invalid_edit.status_code == 422
+            async with sessions() as observer:
+                persisted = await observer.get(EngagementOutreachDraft, draft_id)
+                assert persisted is not None
+                assert (persisted.subject, persisted.body) == (
+                    "Original subject",
+                    "Original body",
+                )
+
+            original_update = EngagementContactRepository.update_draft
+
+            async def update_then_fail(repository, persisted, data):
+                await original_update(repository, persisted, data)
+                raise RuntimeError("Injected draft update failure")
+
+            monkeypatch.setattr(
+                EngagementContactRepository, "update_draft", update_then_fail
+            )
+            failed_update = await client.patch(
+                f"{base}/{draft_id}", json={"body": "Must roll back"}
+            )
+            assert failed_update.status_code == 500
+            monkeypatch.setattr(
+                EngagementContactRepository, "update_draft", original_update
+            )
+            async with sessions() as observer:
+                persisted = await observer.get(EngagementOutreachDraft, draft_id)
+                assert persisted is not None and persisted.body == "Original body"
+
+            updated = await client.patch(
+                f"{base}/{draft_id}", json={"body": "Saved through service"}
+            )
+            assert updated.status_code == 200
+            assert updated.json()["body"] == "Saved through service"
+
+            original_delete = EngagementContactRepository.delete_draft
+
+            async def delete_then_fail(repository, persisted):
+                await original_delete(repository, persisted)
+                raise RuntimeError("Injected draft deletion failure")
+
+            monkeypatch.setattr(
+                EngagementContactRepository, "delete_draft", delete_then_fail
+            )
+            failed_delete = await client.delete(f"{base}/{rollback_draft_id}")
+            assert failed_delete.status_code == 500
+            monkeypatch.setattr(
+                EngagementContactRepository, "delete_draft", original_delete
+            )
+            async with sessions() as observer:
+                assert await observer.get(EngagementOutreachDraft, rollback_draft_id)
+
+            deleted = await client.delete(f"{base}/{draft_id}")
+            assert deleted.status_code == 204
+            assert (await client.delete(f"{base}/{draft_id}")).status_code == 404
+    finally:
         app.dependency_overrides.clear()
         await engine.dispose()
 
@@ -2145,7 +2960,7 @@ async def test_strategy_delete_serializes_with_discovery_creation_postgres(
         async with AsyncSession(engine, expire_on_commit=False) as session:
             (exploration_id, observation_id), _ = await create_observations(session)
             service = EngagementService(session)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(
                     name="Strategy deletion race", exploration_id=exploration_id
                 )
@@ -2154,7 +2969,14 @@ async def test_strategy_delete_serializes_with_discovery_creation_postgres(
             started = await service.create_run(
                 EngagementRunCreate(
                     engagement_id=campaign_id,
-                    targets=[{"exploration_company_id": observation_id}],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [
+                                await hypothesis_for(session, observation_id)
+                            ],
+                        }
+                    ],
                 )
             )
             (strategy,) = await service.save_proposed_strategies(
@@ -2184,7 +3006,9 @@ async def test_strategy_delete_serializes_with_discovery_creation_postgres(
             async with AsyncSession(engine, expire_on_commit=False) as session:
                 await ready.wait()
                 return await EngagementContactService(session).create_discovery_run(
-                    ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
+                    ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id),
+                    engagement_id=campaign_id,
+                    engagement_run_id=run_id,
                 )
 
         async def delete_strategy():
@@ -2284,7 +3108,7 @@ async def test_strategy_generation_persists_proposed_strategy_and_selected_hypot
                     hypothesis_id = hypothesis.id
 
                 engagement_service = EngagementService(session)
-                campaign = await engagement_service.create(
+                campaign = await engagement_service.create_campaign(
                     EngagementCreate(
                         name="Generation test", exploration_id=exploration_id
                     )
@@ -2469,7 +3293,7 @@ async def test_concurrent_strategy_generations_only_persist_once(
                 await setup.flush()
                 hypothesis_id = hypothesis.id
             engagement_service = EngagementService(setup)
-            campaign = await engagement_service.create(
+            campaign = await engagement_service.create_campaign(
                 EngagementCreate(
                     name="Concurrent generation", exploration_id=exploration_id
                 )
@@ -2537,13 +3361,13 @@ async def test_engagement_writes_use_current_state_across_sessions(
 
             service = EngagementService(first)
             other = EngagementService(second)
-            engagement = await service.create(
+            engagement = await service.create_campaign(
                 EngagementCreate(
                     name="Cross-session campaign", exploration_id=old_source_id
                 )
             )
             engagement_id = engagement.id
-            moved = await other.update(
+            moved = await other.update_campaign(
                 engagement_id, EngagementUpdate(exploration_id=new_source_id)
             )
             assert moved is not None and moved.exploration_id == new_source_id
@@ -2552,13 +3376,27 @@ async def test_engagement_writes_use_current_state_across_sessions(
                 await service.create_run(
                     EngagementRunCreate(
                         engagement_id=engagement_id,
-                        targets=[{"exploration_company_id": old_observation_id}],
+                        targets=[
+                            {
+                                "exploration_company_id": old_observation_id,
+                                "hypothesis_ids": [
+                                    await hypothesis_for(first, old_observation_id)
+                                ],
+                            }
+                        ],
                     )
                 )
             started = await service.create_run(
                 EngagementRunCreate(
                     engagement_id=engagement_id,
-                    targets=[{"exploration_company_id": new_observation_id}],
+                    targets=[
+                        {
+                            "exploration_company_id": new_observation_id,
+                            "hypothesis_ids": [
+                                await hypothesis_for(first, new_observation_id)
+                            ],
+                        }
+                    ],
                 )
             )
             target_id, run_id = started.targets[0].id, started.run.id
@@ -2604,7 +3442,9 @@ async def test_engagement_writes_use_current_state_across_sessions(
 
             contacts = EngagementContactService(first)
             discovery = await contacts.create_discovery_run(
-                ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id)
+                ContactDiscoveryRunCreate(engagement_strategy_id=strategy_id),
+                engagement_id=engagement_id,
+                engagement_run_id=run_id,
             )
             contact = await contacts.create_contact(
                 discovery.id,
@@ -2617,16 +3457,23 @@ async def test_engagement_writes_use_current_state_across_sessions(
                     message_type="INITIAL", channel="EMAIL", body="Original"
                 ),
             )
-            edited = await EngagementContactService(second).update_draft(
+            edited = await EngagementContactService(second).update_nested_draft(
+                engagement_id,
+                run_id,
+                strategy_id,
                 discovery.id,
-                contact.id,
                 draft.id,
                 OutreachDraftUpdate(body="Replacement"),
             )
             assert edited is not None and edited.body == "Replacement"
             assert draft.body == "Original"
-            restored = await contacts.update_draft(
-                discovery.id, contact.id, draft.id, OutreachDraftUpdate(body="Original")
+            restored = await contacts.update_nested_draft(
+                engagement_id,
+                run_id,
+                strategy_id,
+                discovery.id,
+                draft.id,
+                OutreachDraftUpdate(body="Original"),
             )
             assert restored is not None and restored.body == "Original"
     finally:
@@ -2651,19 +3498,24 @@ async def test_campaign_reparenting_tracks_current_run_count(
             (source_a, _), (source_b, observation_id) = await create_observations(first)
             service = EngagementService(first, settings=configured)
             other = EngagementService(second, settings=defaults)
-            campaign = await service.create(
+            campaign = await service.create_campaign(
                 EngagementCreate(name="Reparent", exploration_id=source_a)
             )
             campaign_id = campaign.id
-            assert not hasattr(campaign, "sealed_at")
+            assert not hasattr(Engagement, "sealed_at")
             assert "sealed_at" not in Engagement.__table__.c
-            moved = await other.update(
+            moved = await other.update_campaign(
                 campaign_id, EngagementUpdate(exploration_id=source_b)
             )
             assert moved and moved.exploration_id == source_b
             run_data = EngagementRunCreate(
                 engagement_id=campaign_id,
-                targets=[{"exploration_company_id": observation_id}],
+                targets=[
+                    {
+                        "exploration_company_id": observation_id,
+                        "hypothesis_ids": [await hypothesis_for(first, observation_id)],
+                    }
+                ],
             )
 
             async def fail_after_insert(
@@ -2678,7 +3530,7 @@ async def test_campaign_reparenting_tracks_current_run_count(
                 with pytest.raises(RuntimeError, match="Injected first Run failure"):
                     await service.create_run(run_data)
             async with observer.begin():
-                assert await EngagementService(observer).list_runs(campaign_id) == []
+                assert (await EngagementService(observer).list_run_summaries(campaign_id, 100, 0)).items == []
 
             ready, release = asyncio.Event(), asyncio.Event()
             update_pid: asyncio.Future[int] = asyncio.get_running_loop().create_future()
@@ -2698,7 +3550,7 @@ async def test_campaign_reparenting_tracks_current_run_count(
 
             async def expect_conflict() -> None:
                 with pytest.raises(EngagementConflictError, match="Runs exist"):
-                    await other.update(
+                    await other.update_campaign(
                         campaign_id, EngagementUpdate(exploration_id=source_a)
                     )
 
@@ -2723,17 +3575,24 @@ async def test_campaign_reparenting_tracks_current_run_count(
 
             second_run = await service.create_run(run_data)
             with pytest.raises(EngagementConflictError, match="Runs exist"):
-                await other.update(
+                await other.update_campaign(
                     campaign_id, EngagementUpdate(exploration_id=source_a)
                 )
-            noop = await other.update(
+            noop = await other.update_campaign(
                 campaign_id, EngagementUpdate(exploration_id=source_b, name="Renamed")
             )
             assert noop and noop.name == "Renamed"
             explicit = await service.create_run(
                 EngagementRunCreate(
                     engagement_id=campaign_id,
-                    targets=[{"exploration_company_id": observation_id}],
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [
+                                await hypothesis_for(first, observation_id)
+                            ],
+                        }
+                    ],
                     max_strategies=3,
                 )
             )
@@ -2751,10 +3610,10 @@ async def test_campaign_reparenting_tracks_current_run_count(
                 assert await service.delete_run(campaign_id, run_id)
                 if run_id == first_run.id:
                     with pytest.raises(EngagementConflictError, match="Runs exist"):
-                        await other.update(
+                        await other.update_campaign(
                             campaign_id, EngagementUpdate(exploration_id=source_a)
                         )
-            reparented = await other.update(
+            reparented = await other.update_campaign(
                 campaign_id,
                 EngagementUpdate(exploration_id=source_a, description="Updated"),
             )
@@ -2765,35 +3624,27 @@ async def test_campaign_reparenting_tracks_current_run_count(
 
 
 @pytest.mark.asyncio
-async def test_exploration_deletion_conflicts_with_engagement_without_runs(
+async def test_exploration_deletion_conflicts_with_a_completed_source_run(
     migrated_database_url: str,
 ) -> None:
     engine = create_async_engine(migrated_database_url)
     try:
         async with AsyncSession(engine, expire_on_commit=False) as session:
-            async with session.begin():
-                exploration = Exploration(
-                    name="Pre-run source", business_context="Context"
-                )
-                session.add(exploration)
-                await session.flush()
-                exploration_id = exploration.id
+            (eligible_source, _), _ = await create_observations(session)
+            exploration_id = eligible_source
             engagements = EngagementService(session)
-            engagement = await engagements.create(
+            await engagements.create(
                 EngagementCreate(
                     name="References source", exploration_id=exploration_id
                 )
             )
-            engagement_id = engagement.id
             explorations = ExplorationService(
                 session, MagicMock(spec=ObligationGenerator)
             )
             with pytest.raises(
-                ExplorationLifecycleConflictError, match="Engagement Campaigns"
+                ExplorationLifecycleConflictError, match="already been run"
             ):
                 await explorations.delete(exploration_id)
-            assert await engagements.delete(engagement_id)
-            assert await explorations.delete(exploration_id)
     finally:
         await engine.dispose()
 

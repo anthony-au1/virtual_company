@@ -11,19 +11,31 @@ describe("Exploration API", () => {
       {
         id: "run/1",
         exploration_id: "exploration/1",
+        research_run_id: "research-run/1",
+        campaign_name: "Source Research",
+        selected_company_count: 1,
+        created_at: "2026-11-08T09:00:00Z",
         status: "RUNNING",
         started_at: "2026-11-08T10:00:00Z",
         completed_at: null,
       },
-      [
-        {
-          id: "link/1",
-          company_id: "company/1",
-          name: "Example",
-          website: "https://example.test",
-          domain: "example.test",
-        },
-      ],
+      {
+        items: [
+          {
+            id: "link/1",
+            company_id: "company/1",
+            name: "Example",
+            website: "https://example.test",
+            domain: "example.test",
+            selectable_hypothesis_count: 2,
+          },
+        ],
+        total: 1,
+        limit: 50,
+        offset: 0,
+      },
+      { items: [], total: 0, limit: 10, offset: 20 },
+      { items: [], total: 0, limit: 10, offset: 20 },
       [
         {
           id: "evidence-1",
@@ -67,6 +79,16 @@ describe("Exploration API", () => {
     await explorationApi.executeExplorationRun("exploration/1", "run/1");
     await explorationApi.getExplorationRun("exploration/1", "run/1");
     await explorationApi.listExplorationRunCompanies("exploration/1", "run/1");
+    await explorationApi.listExplorationRuns("exploration/1", {
+      limit: 10,
+      offset: 20,
+      eligibleForEngagement: true,
+    });
+    await explorationApi.listExplorationRunCompanies("exploration/1", "run/1", {
+      limit: 10,
+      offset: 20,
+      eligibleForEngagement: true,
+    });
     await explorationApi.listExplorationCompanyEvidence(
       "exploration/1",
       "link/1",
@@ -86,6 +108,8 @@ describe("Exploration API", () => {
       "/api/backend/api/v1/explorations/exploration%2F1/runs/run%2F1/execute",
       "/api/backend/api/v1/explorations/exploration%2F1/runs/run%2F1",
       "/api/backend/api/v1/explorations/exploration%2F1/runs/run%2F1/companies",
+      "/api/backend/api/v1/explorations/exploration%2F1/runs?limit=10&offset=20&eligible_for_engagement=true",
+      "/api/backend/api/v1/explorations/exploration%2F1/runs/run%2F1/companies?limit=10&offset=20&eligible_for_engagement=true",
       "/api/backend/api/v1/explorations/exploration%2F1/companies/link%2F1/evidence",
       "/api/backend/api/v1/explorations/exploration%2F1/companies/link%2F1/facts",
       "/api/backend/api/v1/explorations/exploration%2F1/companies/link%2F1/hypotheses",
@@ -97,6 +121,12 @@ describe("Exploration API", () => {
 
   it("lists Exploration runs and starts a run with only its ResearchRun and companies", async () => {
     const responsePayload = {
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+    };
+    const startedPayload = {
       id: "exploration-run-1",
       exploration_id: "exploration/1",
       research_run_id: "research-run-1",
@@ -105,13 +135,20 @@ describe("Exploration API", () => {
       completed_at: null,
       company_ids: ["company-1", "company-2"],
     };
-    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(
-      async () =>
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
         new Response(JSON.stringify(responsePayload), {
           status: 200,
           headers: { "content-type": "application/json" },
         }),
-    );
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(startedPayload), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
 
     await explorationApi.listExplorationRuns("exploration/1");
     await explorationApi.startExplorationRun("exploration/1", {

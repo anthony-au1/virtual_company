@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+from datetime import datetime
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -10,6 +12,7 @@ from virtual_company.domain.engagement.contracts import (
     DEFAULT_ENGAGEMENT_STRATEGIES,
     MAX_ENGAGEMENT_STRATEGIES,
     MIN_ENGAGEMENT_STRATEGIES,
+    ContactDiscoveryRunStatus,
     OutreachChannel,
     OutreachMessageType,
     VerificationStatus,
@@ -42,7 +45,7 @@ class EngagementUpdate(_EngagementInput):
 
 class EngagementRunTargetCreate(_EngagementInput):
     exploration_company_id: UUID
-    hypothesis_ids: list[UUID] = Field(default_factory=list)
+    hypothesis_ids: list[UUID] = Field(min_length=1)
 
     @field_validator("hypothesis_ids")
     @classmethod
@@ -61,6 +64,126 @@ class EngagementRunCreate(_EngagementInput):
         ge=MIN_ENGAGEMENT_STRATEGIES,
         le=MAX_ENGAGEMENT_STRATEGIES,
     )
+
+
+@dataclass(frozen=True)
+class EngagementCampaignProjection:
+    id: UUID
+    name: str
+    description: str | None
+    exploration_id: UUID
+    exploration_name: str
+    run_count: int
+    created_at: datetime
+    updated_at: datetime
+
+
+@dataclass(frozen=True)
+class EngagementRunTargetSummaryProjection:
+    id: UUID
+    exploration_company_id: UUID
+    company_id: UUID
+    company_name: str
+
+
+@dataclass(frozen=True)
+class EngagementRunSelectedHypothesisProjection:
+    id: UUID
+    statement: str
+
+
+@dataclass(frozen=True)
+class EngagementRunSummaryProjection:
+    id: UUID
+    engagement_id: UUID
+    max_strategies: int
+    status: str
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+    engagement_name: str
+    exploration_id: UUID
+    exploration_name: str
+    source_exploration_run_id: UUID
+    source_exploration_run_status: str
+    source_exploration_run_started_at: datetime
+    source_exploration_run_completed_at: datetime | None
+    target_companies: list[EngagementRunTargetSummaryProjection]
+    selected_hypothesis_count: int
+    generated_strategy_count: int
+
+
+@dataclass(frozen=True)
+class EngagementRunDetailTargetProjection(EngagementRunTargetSummaryProjection):
+    hypotheses: list[EngagementRunSelectedHypothesisProjection]
+
+
+@dataclass(frozen=True)
+class EngagementRunDetailProjection:
+    id: UUID
+    engagement_id: UUID
+    max_strategies: int
+    status: str
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+    engagement_name: str
+    exploration_id: UUID
+    exploration_name: str
+    source_exploration_run_id: UUID
+    source_exploration_run_status: str
+    source_exploration_run_started_at: datetime
+    source_exploration_run_completed_at: datetime | None
+    selected_hypothesis_count: int
+    generated_strategy_count: int
+    targets: list[EngagementRunDetailTargetProjection]
+
+
+@dataclass(frozen=True)
+class EngagementRunProjectionPage:
+    items: list[EngagementRunSummaryProjection]
+    total: int
+    limit: int
+    offset: int
+
+
+@dataclass(frozen=True)
+class ContactDiscoveryRunSummary:
+    id: UUID
+    engagement_strategy_id: UUID
+    status: ContactDiscoveryRunStatus
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+    contact_count: int
+
+
+@dataclass(frozen=True)
+class ContactDiscoveryExecutionResult:
+    id: UUID
+    engagement_strategy_id: UUID
+    status: ContactDiscoveryRunStatus
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+    workflow_execution_id: UUID
+
+
+@dataclass(frozen=True)
+class ContactDiscoveryRunPage:
+    items: list[ContactDiscoveryRunSummary]
+    total: int
+    limit: int
+    offset: int
+
 
 class TargetRoleInput(_EngagementInput):
     role: str = Field(min_length=1)
@@ -175,11 +298,32 @@ class OutreachGenerationContactResult(_EngagementInput):
     def require_success_or_failure(self) -> OutreachGenerationContactResult:
         succeeded = self.draft_id is not None
         failed = self.error_category is not None and self.error_message is not None
-        if succeeded and (self.error_category is not None or self.error_message is not None):
+        if succeeded and (
+            self.error_category is not None or self.error_message is not None
+        ):
             raise ValueError("successful result cannot contain failure details")
         if not succeeded and not failed:
             raise ValueError("result must contain either a draft or a failure")
         return self
+
+
+class OutreachDraftProjection(_EngagementInput):
+    id: UUID
+    contact_id: UUID
+    contact_discovery_run_id: UUID
+    message_type: OutreachMessageType
+    channel: OutreachChannel
+    subject: str | None
+    body: str
+    reason: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class OutreachDraftFailure(_EngagementInput):
+    contact_id: UUID
+    error_category: str
+    error: str
 
 
 class OutreachGenerationBatchResult(_EngagementInput):
@@ -188,6 +332,8 @@ class OutreachGenerationBatchResult(_EngagementInput):
     successful_count: int
     failed_count: int
     results: list[OutreachGenerationContactResult]
+    drafts: list[OutreachDraftProjection] = Field(default_factory=list)
+    failures: list[OutreachDraftFailure] = Field(default_factory=list)
 
 
 class OutreachDraftUpdate(_EngagementInput):

@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 export function ExplorationsPage() {
   const query = useQuery({
     queryKey: explorationsQueryKey,
-    queryFn: listExplorations,
+    queryFn: () => listExplorations(),
   });
 
   return (
@@ -66,7 +66,7 @@ export function ExplorationsPage() {
             Try again
           </Button>
         </div>
-      ) : query.data.length === 0 ? (
+      ) : query.data.items.length === 0 ? (
         <div className="rounded-lg border border-dashed p-10 text-center">
           <h2 className="text-sm font-semibold">No Explorations yet</h2>
           <p className="text-muted-foreground mt-1 text-sm">
@@ -94,7 +94,7 @@ export function ExplorationsPage() {
                 </tr>
               </thead>
               <tbody className="divide-y">
-                {[...query.data]
+                {[...query.data.items]
                   .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
                   .map((item) => (
                     <tr className="hover:bg-muted/20" key={item.id}>

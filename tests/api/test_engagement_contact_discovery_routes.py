@@ -12,11 +12,16 @@ from virtual_company.api.dependencies import (
     get_engagement_service,
 )
 from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryRunStatus,
     ContactDiscoveryTargetRolesRequiredError,
     EngagementConflictError,
     EngagementNotFoundError,
+    EngagementOwnershipError,
 )
-from virtual_company.domain.engagement.dtos import ContactDiscoveryRunCreate
+from virtual_company.domain.engagement.dtos import (
+    ContactDiscoveryExecutionResult,
+    ContactDiscoveryRunCreate,
+)
 from virtual_company.main import app
 from virtual_company.task_queue.tasks import execute_workflow
 
@@ -46,6 +51,10 @@ class ContactStub:
         self.scheduled = []
         self.create_calls = []
         self.execution_id = uuid4()
+        self.owner_matches = True
+        self.parent_ids: tuple[UUID, UUID, UUID] | None = None
+        self.schedule_calls = 0
+        self.get_run_calls = 0
 
     @staticmethod
     def run(strategy_id, *, status="QUEUED", error_message=None, created_at=None):
@@ -61,7 +70,9 @@ class ContactStub:
             updated_at=now,
         )
 
-    async def create_discovery_run(self, data: ContactDiscoveryRunCreate):
+    async def create_discovery_run(self, data: ContactDiscoveryRunCreate, **context):
+        if context and not self.owner_matches:
+            raise EngagementOwnershipError("Engagement strategy context not found")
         self.create_calls.append(data)
         if self.create_error:
             raise self.create_error
@@ -69,12 +80,24 @@ class ContactStub:
         self.runs.append(run)
         return run
 
-    async def list_discovery_runs(self, strategy_id):
+    async def list_discovery_runs(self, strategy_id, limit=50, offset=0, **_context):
         if strategy_id != self.strategy_id:
             raise EngagementNotFoundError("Engagement strategy not found")
-        return sorted(self.runs, key=lambda item: (item.created_at, str(item.id)))
+        items = sorted(
+            self.runs, key=lambda item: (item.created_at, str(item.id)), reverse=True
+        )
+        return SimpleNamespace(
+            items=[
+                SimpleNamespace(**item.__dict__, contact_count=0)
+                for item in items[offset : offset + limit]
+            ],
+            total=len(items),
+            limit=limit,
+            offset=offset,
+        )
 
     async def get_discovery_run_for_strategy(self, run_id, strategy_id):
+        self.get_run_calls += 1
         return next(
             (
                 item
@@ -84,14 +107,49 @@ class ContactStub:
             None,
         )
 
-    async def schedule_discovery_run(self, run_id, strategy_id):
+    async def get_nested_discovery_run(
+        self, engagement_id, engagement_run_id, strategy_id, run_id
+    ):
+        if not self.owner_matches or self.parent_ids != (
+            engagement_id,
+            engagement_run_id,
+            strategy_id,
+        ):
+            raise EngagementNotFoundError("Engagement Strategy not found")
+        result = await self.get_discovery_run_for_strategy(run_id, strategy_id)
+        if result is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        return result
+
+    async def schedule_discovery_run(self, run_id, strategy_id, **context):
+        self.schedule_calls += 1
+        if context and not self.owner_matches:
+            raise EngagementOwnershipError("Engagement strategy context not found")
         if self.schedule_error:
             raise self.schedule_error
         self.scheduled.append((run_id, strategy_id))
-        return self.execution_id
+        run = next(item for item in self.runs if item.id == run_id)
+        return ContactDiscoveryExecutionResult(
+            id=run.id,
+            engagement_strategy_id=run.engagement_strategy_id,
+            status=ContactDiscoveryRunStatus(run.status),
+            error_message=run.error_message,
+            created_at=run.created_at,
+            started_at=run.started_at,
+            completed_at=run.completed_at,
+            updated_at=run.updated_at,
+            workflow_execution_id=self.execution_id,
+        )
 
-    async def list_contacts_for_strategy(self, run_id, strategy_id):
-        if await self.get_discovery_run_for_strategy(run_id, strategy_id) is None:
+    async def list_nested_contacts(
+        self, engagement_id, engagement_run_id, strategy_id, run_id
+    ):
+        if (
+            await self.get_nested_discovery_run(
+                engagement_id, engagement_run_id, strategy_id, run_id
+            )
+            is None
+        ):
             return None
         return [item for item in self.contacts if item.discovery_run_id == run_id]
 
@@ -109,6 +167,11 @@ def clear_dependency_overrides(monkeypatch: pytest.MonkeyPatch):
 
 
 def mount_services(engagement: EngagementStub, contacts: ContactStub) -> None:
+    contacts.parent_ids = (
+        engagement.engagement_id,
+        engagement.run_id,
+        engagement.strategy_id,
+    )
     app.dependency_overrides[get_engagement_service] = lambda: engagement
     app.dependency_overrides[get_engagement_contact_service] = lambda: contacts
 
@@ -137,7 +200,12 @@ def test_create_run_is_separate_from_execution_and_preserves_history():
         item.engagement_strategy_id == engagement.strategy_id
         for item in contacts.create_calls
     )
-    assert client.get(base_path(engagement)).json() == [first.json(), second.json()]
+    history = client.get(base_path(engagement)).json()
+    assert [item["id"] for item in history["items"]] == [
+        second.json()["id"],
+        first.json()["id"],
+    ]
+    assert (history["total"], history["limit"], history["offset"]) == (2, 50, 0)
     assert contacts.scheduled == []
 
 
@@ -147,9 +215,9 @@ def test_nested_ownership_missing_resources_and_role_contract():
     mount_services(engagement, contacts)
     client = TestClient(app)
 
-    engagement.strategy_exists = False
+    contacts.owner_matches = False
     assert client.post(base_path(engagement)).status_code == 404
-    engagement.strategy_exists = True
+    contacts.owner_matches = True
     contacts.create_error = EngagementConflictError(
         "Contact Discovery requires an approved strategy"
     )
@@ -183,6 +251,8 @@ def test_execute_returns_accepted_status_and_stable_poll_location():
     assert response.json()["id"] == str(run.id)
     assert response.headers["location"] == f"{base_path(engagement)}/{run.id}"
     assert contacts.scheduled == [(run.id, engagement.strategy_id)]
+    assert contacts.schedule_calls == 1
+    assert contacts.get_run_calls == 0
 
 
 def test_execute_maps_conflict_and_queue_failure_without_leaking_details():

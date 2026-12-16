@@ -1,5 +1,24 @@
 # Exploration Workflow
 
+The Exploration collection uses the paginated `items`, `total`, `limit`, and
+`offset` response (default limit 50, maximum 100). The optional
+`eligible_for_engagement=true` filter returns definitions with a completed Run
+containing a company with a persisted Hypothesis, evaluated with a bounded
+database `EXISTS` predicate.
+
+For a campaign, `GET /{exploration_id}/runs?eligible_for_engagement=true`
+returns a bounded `items/total/limit/offset` page of completed Runs containing
+at least one company with a Hypothesis. It orders Runs by `created_at DESC,
+id DESC` and includes Run timestamps and selected-company counts. Eligible
+items retain the source Research Run identifier and campaign name from the
+ordinary Run summary. Both ordinary and eligible requests return the same
+`{items,total,limit,offset}` envelope. Run and company collections use SQL
+pagination; Run order is `created_at DESC, id DESC`. Eligible company results
+are scoped to that Exploration and Run, require a completed source Run, and
+include the company reference plus `selectable_hypothesis_count`. Both filters
+use SQL `EXISTS` and grouped hypothesis counts; neither performs per-company
+hypothesis queries.
+
 ## Purpose and definition
 
 An Exploration investigates Research companies to address a business decision,

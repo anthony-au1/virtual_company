@@ -6,19 +6,22 @@ import logging
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from redis.exceptions import ResponseError
 from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import get_exploration_service
 from virtual_company.api.models import (
-    ExplorationCompanyResultResponse,
+    ExplorationCollectionResponse,
     ExplorationCreateRequest,
     ExplorationEvidenceResponse,
     ExplorationFactResponse,
     ExplorationHypothesisResponse,
     ExplorationObligationResponse,
     ExplorationResponse,
+    ExplorationRunCollectionResponse,
+    ExplorationRunCompanyPageResponse,
+    ExplorationRunCompanyResponse,
     ExplorationRunExecutionResponse,
     ExplorationRunResponse,
     ExplorationRunStartRequest,
@@ -62,7 +65,9 @@ async def execute_run(
 ) -> ExplorationRunExecutionResponse:
     try:
         get_observability().event(
-            "exploration_enqueue_requested", workflow_type="exploration", run_id=str(run_id)
+            "exploration_enqueue_requested",
+            workflow_type="exploration",
+            run_id=str(run_id),
         )
     except Exception as error:  # noqa: BLE001 - telemetry must not block enqueue
         logger.warning(
@@ -98,11 +103,18 @@ async def execute_run(
             except Exception as transition_error:  # noqa: BLE001 - retain publish failure as primary
                 logger.error(
                     "exploration_enqueue_compensation_failed",
-                    extra={"context": {"run_id": str(run_id), "error_type": type(transition_error).__name__}},
+                    extra={
+                        "context": {
+                            "run_id": str(run_id),
+                            "error_type": type(transition_error).__name__,
+                        }
+                    },
                 )
         try:
             get_observability().event(
-                "exploration_enqueue_failed" if definitive else "exploration_enqueue_outcome_unknown",
+                "exploration_enqueue_failed"
+                if definitive
+                else "exploration_enqueue_outcome_unknown",
                 workflow_type="exploration",
                 run_id=str(run_id),
                 error_type=type(error).__name__,
@@ -167,13 +179,18 @@ async def get_exploration_run(
     run_id: UUID,
     service: ExplorationServiceDependency,
 ) -> ExplorationRunStatusResponse:
-    run = await service.get_run(exploration_id, run_id)
-    if run is None:
+    summary = await service.get_run_status_summary(exploration_id, run_id)
+    if summary is None:
         raise HTTPException(status_code=404, detail="Exploration run not found")
+    run, campaign_name, selected_company_count = summary
     return ExplorationRunStatusResponse(
         id=run.id,
         exploration_id=run.exploration_id,
         status=run.status,
+        research_run_id=run.research_run_id,
+        campaign_name=campaign_name,
+        selected_company_count=selected_company_count,
+        created_at=run.created_at,
         started_at=run.started_at,
         completed_at=run.completed_at,
     )
@@ -181,26 +198,33 @@ async def get_exploration_run(
 
 @router.get(
     "/{exploration_id}/runs/{run_id}/companies",
-    response_model=list[ExplorationCompanyResultResponse],
+    response_model=ExplorationRunCompanyPageResponse,
 )
 async def list_exploration_run_companies(
     exploration_id: UUID,
     run_id: UUID,
     service: ExplorationServiceDependency,
-) -> list[ExplorationCompanyResultResponse]:
-    companies = await service.list_run_companies(exploration_id, run_id)
-    if companies is None:
+    eligible_for_engagement: bool = False,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ExplorationRunCompanyPageResponse:
+    page = await service.list_run_companies(
+        exploration_id,
+        run_id,
+        eligible_for_engagement=eligible_for_engagement,
+        limit=limit,
+        offset=offset,
+    )
+    if page is None:
         raise HTTPException(status_code=404, detail="Exploration run not found")
-    return [
-        ExplorationCompanyResultResponse(
-            id=item.id,
-            company_id=item.company_id,
-            name=item.company.name,
-            website=item.company.website,
-            domain=item.company.domain,
-        )
-        for item in companies
-    ]
+    return ExplorationRunCompanyPageResponse(
+        items=[
+            ExplorationRunCompanyResponse.model_validate(item) for item in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
 
 
 @router.get(
@@ -319,16 +343,31 @@ async def start_exploration_run(
 
 @router.get(
     "/{exploration_id}/runs",
-    response_model=list[ExplorationRunSummaryResponse],
+    response_model=ExplorationRunCollectionResponse,
 )
 async def list_exploration_runs(
     exploration_id: UUID,
     service: ExplorationServiceDependency,
-) -> list[ExplorationRunSummaryResponse]:
-    runs = await service.list_runs(exploration_id)
-    if runs is None:
+    eligible_for_engagement: bool = False,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+) -> ExplorationRunCollectionResponse:
+    page = await service.list_runs(
+        exploration_id,
+        limit,
+        offset,
+        eligible_for_engagement=eligible_for_engagement,
+    )
+    if page is None:
         raise HTTPException(status_code=404, detail="Exploration not found")
-    return [ExplorationRunSummaryResponse.model_validate(run) for run in runs]
+    return ExplorationRunCollectionResponse(
+        items=[
+            ExplorationRunSummaryResponse.model_validate(item) for item in page.items
+        ],
+        total=page.total,
+        limit=page.limit,
+        offset=page.offset,
+    )
 
 
 @router.post(
@@ -349,11 +388,20 @@ async def create_exploration(
     return ExplorationResponse.model_validate(exploration)
 
 
-@router.get("", response_model=list[ExplorationResponse])
+@router.get("", response_model=ExplorationCollectionResponse)
 async def list_explorations(
     service: ExplorationServiceDependency,
-) -> list[ExplorationResponse]:
-    return [ExplorationResponse.model_validate(item) for item in await service.list()]
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+    eligible_for_engagement: bool = False,
+) -> ExplorationCollectionResponse:
+    items, total = await service.list(limit, offset, eligible_for_engagement)
+    return ExplorationCollectionResponse(
+        items=[ExplorationResponse.model_validate(item) for item in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
 
 
 @router.get("/{exploration_id}", response_model=ExplorationResponse)

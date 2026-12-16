@@ -89,6 +89,9 @@ class EngagementRunRepositoryStub:
     async def exploration_id_for_observation(self, observation_id):
         return self.exploration_id
 
+    async def eligible_observation_for_engagement(self, observation_id, exploration_id):
+        return True
+
     async def hypothesis_ids_for_observation(self, observation_id, hypothesis_ids):
         return self.valid_hypotheses & set(hypothesis_ids)
 
@@ -110,7 +113,9 @@ class EngagementRunRepositoryStub:
 
     async def get_run_for_locked_target(self, target_id):
         if target_id == self.target.id:
-            return SimpleNamespace(max_strategies=self.max_strategies, status=self.run_status)
+            return SimpleNamespace(
+                max_strategies=self.max_strategies, status=self.run_status
+            )
         return None
 
 
@@ -202,13 +207,17 @@ def make_engagement_service(*, source_exploration_id, valid_hypotheses, settings
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("statuses", [["PROPOSED"], ["APPROVED"], ["DISCARDED"], ["PROPOSED", "APPROVED"]])
+@pytest.mark.parametrize(
+    "statuses", [["PROPOSED"], ["APPROVED"], ["DISCARDED"], ["PROPOSED", "APPROVED"]]
+)
 async def test_run_deletion_is_blocked_while_any_strategy_exists(statuses):
     service, _ = make_engagement_service(
         source_exploration_id=uuid4(), valid_hypotheses=set()
     )
     run_id = uuid4()
-    service._runs.run = SimpleNamespace(id=run_id, engagement_id=service._engagements.engagement.id)
+    service._runs.run = SimpleNamespace(
+        id=run_id, engagement_id=service._engagements.engagement.id
+    )
     service._runs.target.engagement_run_id = run_id
     service._strategies.items.extend(
         SimpleNamespace(
@@ -232,7 +241,9 @@ async def test_run_deletion_allows_empty_target_and_preserves_lifecycle_guards()
         source_exploration_id=uuid4(), valid_hypotheses=set()
     )
     run_id = uuid4()
-    service._runs.run = SimpleNamespace(id=run_id, engagement_id=service._engagements.engagement.id)
+    service._runs.run = SimpleNamespace(
+        id=run_id, engagement_id=service._engagements.engagement.id
+    )
     service._runs.target.engagement_run_id = run_id
 
     assert await service.delete_run(service._engagements.engagement.id, run_id)
@@ -277,10 +288,12 @@ async def test_run_creation_validates_exploration_and_persists_selected_hypothes
     result = await service.create_run(
         EngagementRunCreate(
             engagement_id=engagement_id,
-            targets=[{
-                "exploration_company_id": observation_id,
-                "hypothesis_ids": [hypothesis_id],
-            }],
+            targets=[
+                {
+                    "exploration_company_id": observation_id,
+                    "hypothesis_ids": [hypothesis_id],
+                }
+            ],
         )
     )
 
@@ -301,7 +314,9 @@ async def test_run_creation_rejects_cross_exploration_observation_and_rolls_back
         await service.create_run(
             EngagementRunCreate(
                 engagement_id=service._engagements.engagement.id,
-                targets=[{"exploration_company_id": uuid4()}],
+                targets=[
+                    {"exploration_company_id": uuid4(), "hypothesis_ids": [uuid4()]}
+                ],
             )
         )
 
@@ -321,10 +336,12 @@ async def test_run_creation_rejects_hypothesis_outside_target_observation():
         await service.create_run(
             EngagementRunCreate(
                 engagement_id=service._engagements.engagement.id,
-                targets=[{
-                    "exploration_company_id": uuid4(),
-                    "hypothesis_ids": [uuid4()],
-                }],
+                targets=[
+                    {
+                        "exploration_company_id": uuid4(),
+                        "hypothesis_ids": [uuid4()],
+                    }
+                ],
             )
         )
 
@@ -392,9 +409,7 @@ async def test_strategy_selection_cannot_finalize_while_generation_is_active():
         valid_hypotheses=set(),
     )
     target_id = service._runs.target.id
-    strategies = await service.save_proposed_strategies(
-        target_id, [strategy_input()]
-    )
+    strategies = await service.save_proposed_strategies(target_id, [strategy_input()])
     service._runs.run_status = "RUNNING"
 
     with pytest.raises(EngagementConflictError, match="generation is active"):
@@ -402,7 +417,9 @@ async def test_strategy_selection_cannot_finalize_while_generation_is_active():
 
 
 @pytest.mark.asyncio
-async def test_strategy_selection_requires_proposals_and_allows_discarding_them_all() -> None:
+async def test_strategy_selection_requires_proposals_and_allows_discarding_them_all() -> (
+    None
+):
     service, _ = make_engagement_service(
         source_exploration_id=uuid4(), valid_hypotheses=set()
     )
@@ -513,7 +530,9 @@ async def test_contact_discovery_requires_approved_strategy_and_starts_without_t
 
     with pytest.raises(EngagementConflictError, match="approved strategy"):
         await service.create_discovery_run(
-            ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
+            ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+            engagement_id=uuid4(),
+            engagement_run_id=uuid4(),
         )
 
     strategy.status = "APPROVED"
@@ -521,7 +540,9 @@ async def test_contact_discovery_requires_approved_strategy_and_starts_without_t
         {"role": "CTO", "priority": 1, "reason": "Technical decisions"}
     ]
     run = await service.create_discovery_run(
-        ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
+        ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+        engagement_id=uuid4(),
+        engagement_run_id=uuid4(),
     )
     assert run.started_at is None
     assert run.completed_at is None
@@ -541,7 +562,9 @@ async def test_contact_discovery_run_creation_rejects_missing_usable_roles(roles
 
     with pytest.raises(ContactDiscoveryTargetRolesRequiredError) as error:
         await service.create_discovery_run(
-            ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
+            ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+            engagement_id=uuid4(),
+            engagement_run_id=uuid4(),
         )
 
     assert error.value.code == "CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED"
@@ -571,7 +594,9 @@ async def test_blank_roles_are_ignored_when_a_usable_role_exists(
     service._strategies.items.append(strategy)
 
     await service.create_discovery_run(
-        ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id)
+        ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+        engagement_id=uuid4(),
+        engagement_run_id=uuid4(),
     )
     assert service._contacts.created == 1
 

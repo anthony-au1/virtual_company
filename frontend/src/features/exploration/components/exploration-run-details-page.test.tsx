@@ -23,7 +23,6 @@ import {
   listExplorationCompanyHypotheses,
   listExplorationObligations,
   listExplorationRunCompanies,
-  listExplorationRuns,
   type ExplorationEvidence,
   type ExplorationFact,
   type ExplorationHypothesis,
@@ -47,7 +46,6 @@ vi.mock("@/features/exploration/api/explorations", () => ({
   listExplorationCompanyHypotheses: vi.fn(),
   listExplorationObligations: vi.fn(),
   listExplorationRunCompanies: vi.fn(),
-  listExplorationRuns: vi.fn(),
 }));
 
 const mockExecute = vi.mocked(executeExplorationRun);
@@ -57,7 +55,6 @@ const mockFacts = vi.mocked(listExplorationCompanyFacts);
 const mockHypotheses = vi.mocked(listExplorationCompanyHypotheses);
 const mockObligations = vi.mocked(listExplorationObligations);
 const mockCompanies = vi.mocked(listExplorationRunCompanies);
-const mockRuns = vi.mocked(listExplorationRuns);
 
 const explorationId = "exploration-1";
 const runId = "run-1";
@@ -76,6 +73,10 @@ function runStatus(
   return {
     id,
     exploration_id: explorationId,
+    research_run_id: "source-research-run",
+    campaign_name: "Source campaign",
+    selected_company_count: companies.length,
+    created_at: "2026-11-08T09:00:00Z",
     status,
     started_at: "2026-11-08T10:00:00Z",
     completed_at:
@@ -95,6 +96,7 @@ const companies = [
     name: "Company One",
     website: "https://one.example.test",
     domain: "one.example.test",
+    selectable_hypothesis_count: 2,
   },
   {
     id: "exploration-company-link-2",
@@ -102,6 +104,7 @@ const companies = [
     name: "Company Two",
     website: null,
     domain: "two.example.test",
+    selectable_hypothesis_count: 1,
   },
 ];
 
@@ -180,18 +183,12 @@ beforeEach(() => {
     status: "QUEUED",
   });
   mockGetStatus.mockResolvedValue(runStatus("READY"));
-  mockRuns.mockResolvedValue([
-    {
-      id: runId,
-      research_run_id: "source-research-run",
-      status: "READY",
-      started_at: "2026-11-08T10:00:00Z",
-      completed_at: null,
-      campaign_name: "Source campaign",
-      selected_company_count: companies.length,
-    },
-  ]);
-  mockCompanies.mockResolvedValue(companies);
+  mockCompanies.mockResolvedValue({
+    items: companies,
+    total: companies.length,
+    limit: 50,
+    offset: 0,
+  });
   mockEvidence.mockResolvedValue([evidence]);
   mockFacts.mockResolvedValue([
     {

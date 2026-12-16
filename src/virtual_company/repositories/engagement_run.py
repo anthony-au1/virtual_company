@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import delete, exists, select
+from sqlalchemy import delete, exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -25,6 +25,9 @@ from virtual_company.domain.engagement.contracts import (
     EngagementRunStatus,
     EngagementTargetStatus,
 )
+from virtual_company.domain.exploration.run import ExplorationRunStatus
+from virtual_company.repositories.workflow_execution import WorkflowExecutionStatus
+from virtual_company.task_queue.workflow_types import WorkflowType
 
 
 class EngagementRunRepository:
@@ -33,7 +36,9 @@ class EngagementRunRepository:
     def __init__(self, session: AsyncSession) -> None:
         self._session = session
 
-    async def create(self, engagement_id: UUID, *, max_strategies: int) -> EngagementRun:
+    async def create(
+        self, engagement_id: UUID, *, max_strategies: int
+    ) -> EngagementRun:
         run = EngagementRun(
             engagement_id=engagement_id,
             max_strategies=max_strategies,
@@ -43,7 +48,9 @@ class EngagementRunRepository:
         await self._session.flush()
         return run
 
-    async def create_target(self, run: EngagementRun, observation_id: UUID) -> EngagementTarget:
+    async def create_target(
+        self, run: EngagementRun, observation_id: UUID
+    ) -> EngagementTarget:
         target = EngagementTarget(
             engagement_run_id=run.id,
             exploration_company_id=observation_id,
@@ -72,9 +79,7 @@ class EngagementRunRepository:
 
     async def get_by_id_for_update(self, run_id: UUID) -> EngagementRun | None:
         statement = (
-            select(EngagementRun)
-            .where(EngagementRun.id == run_id)
-            .with_for_update()
+            select(EngagementRun).where(EngagementRun.id == run_id).with_for_update()
         )
         return await self._session.scalar(statement)
 
@@ -87,17 +92,123 @@ class EngagementRunRepository:
         )
         return await self._session.scalar(statement)
 
-    async def list_by_engagement_id(self, engagement_id: UUID) -> list[EngagementRun]:
-        statement = (
-            select(EngagementRun)
+    async def list_summary_page(
+        self, engagement_id: UUID, limit: int, offset: int
+    ) -> tuple[list[tuple[EngagementRun, int, int]], int]:
+        total = int(
+            await self._session.scalar(
+                select(func.count())
+                .select_from(EngagementRun)
+                .where(EngagementRun.engagement_id == engagement_id)
+            )
+            or 0
+        )
+        run_page = (
+            select(EngagementRun.id)
             .where(EngagementRun.engagement_id == engagement_id)
             .order_by(EngagementRun.created_at.desc(), EngagementRun.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .subquery()
         )
-        return list(await self._session.scalars(statement))
+        target_hypotheses = (
+            select(
+                EngagementTarget.engagement_run_id.label("run_id"),
+                func.count(EngagementTargetHypothesis.exploration_hypothesis_id).label(
+                    "count"
+                ),
+            )
+            .join(
+                EngagementTargetHypothesis,
+                EngagementTargetHypothesis.engagement_target_id == EngagementTarget.id,
+            )
+            .join(run_page, run_page.c.id == EngagementTarget.engagement_run_id)
+            .group_by(EngagementTarget.engagement_run_id)
+            .subquery()
+        )
+        strategy_counts = (
+            select(
+                EngagementTarget.engagement_run_id.label("run_id"),
+                func.count(EngagementStrategy.id).label("count"),
+            )
+            .join(
+                EngagementStrategy,
+                EngagementStrategy.engagement_target_id == EngagementTarget.id,
+            )
+            .join(run_page, run_page.c.id == EngagementTarget.engagement_run_id)
+            .group_by(EngagementTarget.engagement_run_id)
+            .subquery()
+        )
+        statement = (
+            select(
+                EngagementRun,
+                func.coalesce(target_hypotheses.c.count, 0),
+                func.coalesce(strategy_counts.c.count, 0),
+            )
+            .outerjoin(
+                target_hypotheses, target_hypotheses.c.run_id == EngagementRun.id
+            )
+            .outerjoin(strategy_counts, strategy_counts.c.run_id == EngagementRun.id)
+            .join(run_page, run_page.c.id == EngagementRun.id)
+            .options(
+                selectinload(EngagementRun.engagement).selectinload(
+                    Engagement.exploration
+                ),
+                selectinload(EngagementRun.targets)
+                .selectinload(EngagementTarget.exploration_company)
+                .selectinload(ExplorationCompany.company),
+                selectinload(EngagementRun.targets)
+                .selectinload(EngagementTarget.exploration_company)
+                .selectinload(ExplorationCompany.run),
+            )
+            .order_by(EngagementRun.created_at.desc(), EngagementRun.id.desc())
+        )
+        rows = (await self._session.execute(statement)).all()
+        return rows, total
 
-    async def exploration_id_for_observation(
-        self, observation_id: UUID
-    ) -> UUID | None:
+    async def get_detail(
+        self, run_id: UUID, engagement_id: UUID
+    ) -> tuple[EngagementRun, int] | None:
+        statement = (
+            select(EngagementRun)
+            .where(
+                EngagementRun.id == run_id, EngagementRun.engagement_id == engagement_id
+            )
+            .options(
+                selectinload(EngagementRun.engagement).selectinload(
+                    Engagement.exploration
+                ),
+                selectinload(EngagementRun.targets)
+                .selectinload(EngagementTarget.exploration_company)
+                .selectinload(ExplorationCompany.company),
+                selectinload(EngagementRun.targets)
+                .selectinload(EngagementTarget.exploration_company)
+                .selectinload(ExplorationCompany.run),
+                selectinload(EngagementRun.targets)
+                .selectinload(EngagementTarget.hypothesis_associations)
+                .selectinload(EngagementTargetHypothesis.exploration_hypothesis),
+            )
+        )
+        run = await self._session.scalar(statement)
+        if run is None:
+            return None
+        from virtual_company.db.models import EngagementStrategy
+
+        strategy_count = int(
+            await self._session.scalar(
+                select(func.count())
+                .select_from(EngagementStrategy)
+                .join(
+                    EngagementTarget,
+                    EngagementTarget.id == EngagementStrategy.engagement_target_id,
+                )
+                .where(EngagementTarget.engagement_run_id == run_id)
+            )
+            or 0
+        )
+        return run, strategy_count
+
+    async def exploration_id_for_observation(self, observation_id: UUID) -> UUID | None:
         statement = (
             select(ExplorationRun.exploration_id)
             .join(
@@ -107,6 +218,30 @@ class EngagementRunRepository:
             .where(ExplorationCompany.id == observation_id)
         )
         return await self._session.scalar(statement)
+
+    async def eligible_observation_for_engagement(
+        self, observation_id: UUID, exploration_id: UUID
+    ) -> bool:
+        statement = select(
+            exists(
+                select(ExplorationHypothesis.id)
+                .join(
+                    ExplorationCompany,
+                    ExplorationCompany.id
+                    == ExplorationHypothesis.exploration_company_id,
+                )
+                .join(
+                    ExplorationRun,
+                    ExplorationRun.id == ExplorationCompany.exploration_run_id,
+                )
+                .where(
+                    ExplorationCompany.id == observation_id,
+                    ExplorationRun.exploration_id == exploration_id,
+                    ExplorationRun.status == ExplorationRunStatus.COMPLETED.value,
+                )
+            )
+        )
+        return bool(await self._session.scalar(statement))
 
     async def hypothesis_ids_for_observation(
         self, observation_id: UUID, hypothesis_ids: list[UUID]
@@ -156,7 +291,9 @@ class EngagementRunRepository:
     async def get_run_for_locked_target(self, target_id: UUID) -> EngagementRun | None:
         statement = (
             select(EngagementRun)
-            .join(EngagementTarget, EngagementTarget.engagement_run_id == EngagementRun.id)
+            .join(
+                EngagementTarget, EngagementTarget.engagement_run_id == EngagementRun.id
+            )
             .where(EngagementTarget.id == target_id)
             .with_for_update(of=EngagementTarget)
             .execution_options(populate_existing=True)
@@ -207,9 +344,14 @@ class EngagementRunRepository:
     async def has_active_execution(self, run_id: UUID) -> bool:
         statement = select(
             exists().where(
-                WorkflowExecution.workflow_type == "engagement_strategy",
+                WorkflowExecution.workflow_type == WorkflowType.ENGAGEMENT_STRATEGY.value,
                 WorkflowExecution.run_id == run_id,
-                WorkflowExecution.status.in_(("QUEUED", "RUNNING")),
+                WorkflowExecution.status.in_(
+                    (
+                        WorkflowExecutionStatus.QUEUED.value,
+                        WorkflowExecutionStatus.RUNNING.value,
+                    )
+                ),
             )
         )
         return bool(await self._session.scalar(statement))

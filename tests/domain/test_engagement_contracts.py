@@ -22,7 +22,7 @@ from virtual_company.domain.engagement.dtos import (
 def test_engagement_run_strategy_limit_default_and_bounds() -> None:
     base = {
         "engagement_id": uuid4(),
-        "targets": [{"exploration_company_id": uuid4()}],
+        "targets": [{"exploration_company_id": uuid4(), "hypothesis_ids": [uuid4()]}],
     }
     omitted = EngagementRunCreate(**base)
     assert omitted.max_strategies == DEFAULT_ENGAGEMENT_STRATEGIES

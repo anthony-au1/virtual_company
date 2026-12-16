@@ -4,17 +4,49 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import exists, select
+from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import InstrumentedAttribute
+from sqlalchemy.sql.elements import ColumnElement
 
 from virtual_company.db.models import (
     Engagement,
     Exploration,
+    ExplorationCompany,
+    ExplorationHypothesis,
     ExplorationObligation,
     ExplorationRun,
 )
+from virtual_company.domain.exploration.run import ExplorationRunStatus
 from virtual_company.repositories._helpers import apply_updates, create_values
 from virtual_company.repositories.dtos import ExplorationCreate, ExplorationUpdate
+
+
+def eligible_exploration_source_predicate(
+    exploration_id: UUID | InstrumentedAttribute[UUID],
+) -> ColumnElement[bool]:
+    """SQL predicate for an Exploration with a completed, selectable source."""
+    return exists(
+        select(ExplorationRun.id)
+        .where(
+            ExplorationRun.exploration_id == exploration_id,
+            ExplorationRun.status == ExplorationRunStatus.COMPLETED.value,
+        )
+        .where(
+            exists(
+                select(ExplorationCompany.id)
+                .where(ExplorationCompany.exploration_run_id == ExplorationRun.id)
+                .where(
+                    exists(
+                        select(ExplorationHypothesis.id).where(
+                            ExplorationHypothesis.exploration_company_id
+                            == ExplorationCompany.id
+                        )
+                    )
+                )
+            )
+        )
+    )
 
 
 class ExplorationRepository:
@@ -41,8 +73,25 @@ class ExplorationRepository:
         )
         return await self._session.scalar(statement)
 
-    async def list(self) -> list[Exploration]:
-        return list(await self._session.scalars(select(Exploration)))
+    async def list(
+        self, limit: int = 50, offset: int = 0, eligible_for_engagement: bool = False
+    ) -> tuple[list[Exploration], int]:
+        eligible = eligible_exploration_source_predicate(Exploration.id)
+        filters = [eligible] if eligible_for_engagement else []
+        total = int(
+            await self._session.scalar(
+                select(func.count()).select_from(Exploration).where(*filters)
+            )
+            or 0
+        )
+        statement = (
+            select(Exploration)
+            .where(*filters)
+            .order_by(Exploration.created_at.desc(), Exploration.id.desc())
+            .limit(limit)
+            .offset(offset)
+        )
+        return list(await self._session.scalars(statement)), total
 
     async def update(
         self, exploration_id: UUID, data: ExplorationUpdate
@@ -68,11 +117,5 @@ class ExplorationRepository:
     ) -> list[ExplorationObligation]:
         statement = select(ExplorationObligation).where(
             ExplorationObligation.exploration_id == exploration_id
-        )
-        return list(await self._session.scalars(statement))
-
-    async def list_runs(self, exploration_id: UUID) -> list[ExplorationRun]:
-        statement = select(ExplorationRun).where(
-            ExplorationRun.exploration_id == exploration_id
         )
         return list(await self._session.scalars(statement))

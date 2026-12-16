@@ -9,6 +9,13 @@ export type Exploration = {
   updated_at: string;
 };
 
+export type ExplorationPage<T = Exploration> = {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+};
+
 export type ExplorationObligation = {
   id: string;
   exploration_id: string;
@@ -27,8 +34,10 @@ export type ExplorationRunStatus =
 
 export type ExplorationRunSummary = {
   id: string;
+  exploration_id: string;
   research_run_id: string;
   status: ExplorationRunStatus;
+  created_at: string;
   started_at: string;
   completed_at: string | null;
   campaign_name: string;
@@ -59,6 +68,10 @@ export type ExplorationRunDetails = {
   id: string;
   exploration_id: string;
   status: ExplorationRunStatus;
+  research_run_id: string;
+  campaign_name: string;
+  selected_company_count: number;
+  created_at: string;
   started_at: string;
   completed_at: string | null;
 };
@@ -69,7 +82,9 @@ export type ExplorationRunCompany = {
   name: string;
   website: string | null;
   domain: string | null;
+  selectable_hypothesis_count: number;
 };
+export type ExplorationRunCompanyPage = ExplorationPage<ExplorationRunCompany>;
 
 export type ExplorationEvidence = {
   id: string;
@@ -107,8 +122,20 @@ export type CreateExplorationPayload = {
 
 export type UpdateExplorationPayload = Partial<CreateExplorationPayload>;
 
-export function listExplorations(): Promise<Exploration[]> {
-  return apiFetch<Exploration[]>("/api/v1/explorations");
+export function listExplorations(
+  options: {
+    limit?: number;
+    offset?: number;
+    eligibleForEngagement?: boolean;
+  } = {},
+): Promise<ExplorationPage> {
+  const query = new URLSearchParams();
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  if (options.offset !== undefined) query.set("offset", String(options.offset));
+  if (options.eligibleForEngagement)
+    query.set("eligible_for_engagement", "true");
+  const suffix = query.size ? `?${query.toString()}` : "";
+  return apiFetch<ExplorationPage>(`/api/v1/explorations${suffix}`);
 }
 
 export function getExploration(explorationId: string): Promise<Exploration> {
@@ -153,9 +180,20 @@ export function listExplorationObligations(
 
 export function listExplorationRuns(
   explorationId: string,
-): Promise<ExplorationRunSummary[]> {
-  return apiFetch<ExplorationRunSummary[]>(
-    `/api/v1/explorations/${encodeURIComponent(explorationId)}/runs`,
+  options: {
+    limit?: number;
+    offset?: number;
+    eligibleForEngagement?: boolean;
+  } = {},
+): Promise<ExplorationPage<ExplorationRunSummary>> {
+  const query = new URLSearchParams();
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  if (options.offset !== undefined) query.set("offset", String(options.offset));
+  if (options.eligibleForEngagement)
+    query.set("eligible_for_engagement", "true");
+  const suffix = query.size ? `?${query.toString()}` : "";
+  return apiFetch(
+    `/api/v1/explorations/${encodeURIComponent(explorationId)}/runs${suffix}`,
   );
 }
 
@@ -191,9 +229,20 @@ export function getExplorationRun(
 export function listExplorationRunCompanies(
   explorationId: string,
   runId: string,
-): Promise<ExplorationRunCompany[]> {
-  return apiFetch<ExplorationRunCompany[]>(
-    `/api/v1/explorations/${encodeURIComponent(explorationId)}/runs/${encodeURIComponent(runId)}/companies`,
+  options: {
+    limit?: number;
+    offset?: number;
+    eligibleForEngagement?: boolean;
+  } = {},
+): Promise<ExplorationRunCompanyPage> {
+  const query = new URLSearchParams();
+  if (options.limit !== undefined) query.set("limit", String(options.limit));
+  if (options.offset !== undefined) query.set("offset", String(options.offset));
+  if (options.eligibleForEngagement)
+    query.set("eligible_for_engagement", "true");
+  const suffix = query.size ? `?${query.toString()}` : "";
+  return apiFetch(
+    `/api/v1/explorations/${encodeURIComponent(explorationId)}/runs/${encodeURIComponent(runId)}/companies${suffix}`,
   );
 }
 

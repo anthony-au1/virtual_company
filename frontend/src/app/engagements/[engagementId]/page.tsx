@@ -1,6 +1,8 @@
-import { EngagementRoutePage } from "@/features/engagement/engagement-route-page";
+import { EngagementCampaignDetailsPage } from "@/features/engagement/components/engagement-campaign-details-page";
 
-export default async function EngagementDetailsRoute({ params }: PageProps<"/engagements/[engagementId]">) {
+export default async function EngagementDetailsRoute({
+  params,
+}: PageProps<"/engagements/[engagementId]">) {
   const { engagementId } = await params;
-  return <EngagementRoutePage title="Engagement Campaign" resourceId={engagementId} />;
+  return <EngagementCampaignDetailsPage campaignId={engagementId} />;
 }

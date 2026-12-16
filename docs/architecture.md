@@ -57,13 +57,41 @@ Engagement Phase 4A adds a callable Strategy generation service at
 `src/virtual_company/services/engagement_strategy_generation.py`. It reads
 persisted Target and Exploration context, calls the configured structured LLM
 provider, validates output, and delegates atomic persistence to the existing
-Engagement service. The Run create route registers execution and publishes
-after commit. The Engagement adapter invokes the generation service through
-a two-node LangGraph under the shared worker lifecycle.
+Engagement service. The Engagement service owns Run validation and persistence,
+registers the execution in that transaction, commits, then publishes the
+identifier-only task. It classifies definitive and ambiguous publication
+failures and compensates a definitively rejected queued execution. The
+Engagement adapter invokes the generation service through a two-node LangGraph
+under the shared worker lifecycle.
 See [Engagement Strategy integration](workflow-execution.md#engagement-strategy-integration).
 Contact Discovery uses the same worker lifecycle to invoke the existing Phase
 6A engine through a small LangGraph, with no duplicate provider or persistence
 path. See [Contact Discovery execution](workflow-execution.md#engagement-contact-discovery-integration).
+
+Engagement HTTP handlers convert request DTOs, invoke application services,
+map application errors to HTTP responses, and convert typed service results
+to public response models. The handlers do not commit request sessions,
+publish tasks, validate the nested Campaign → Run → Strategy → Contact
+Discovery Run hierarchy, or assemble Run history/detail projections.
+`EngagementService` returns typed Campaign, Run history, and Run detail
+projections; its repositories own page queries, aggregate SQL, and eager
+loading scoped to those projection needs. Missing persisted source or target
+relationships raise an application integrity error rather than generating
+placeholder provenance. The small Strategy response mapper serializes an
+already loaded Strategy and its eagerly loaded, deterministically ordered
+Hypothesis associations.
+
+`EngagementContactService` performs scoped nested ownership checks, owns
+Outreach Draft update/delete transactions, and coordinates Contact Discovery
+execution registration, post-commit publication, compensation and its typed
+execution result. The HTTP route only sets the polling `Location` header and
+converts that result to the response model.
+`EngagementOutreachGenerationService`
+validates the complete batch and prepares prompt context in a short transaction,
+calls providers outside transactions, persists each successful Draft in its
+own transaction, and returns ordered typed Draft and failure results. The
+router maps that result into the HTTP response; it does not reload Drafts or
+assemble counts and partial-failure collections.
 
 ## Application and API entry points
 

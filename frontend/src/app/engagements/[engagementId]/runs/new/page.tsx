@@ -1,6 +1,8 @@
-import { EngagementRoutePage } from "@/features/engagement/engagement-route-page";
+import { NewEngagementRunPage } from "@/features/engagement/components/new-engagement-run-page";
 
-export default async function NewEngagementRunRoute({ params }: PageProps<"/engagements/[engagementId]/runs/new">) {
+export default async function NewEngagementRunRoute({
+  params,
+}: PageProps<"/engagements/[engagementId]/runs/new">) {
   const { engagementId } = await params;
-  return <EngagementRoutePage title="Create Engagement Run" parentHref={`/engagements/${engagementId}`} />;
+  return <NewEngagementRunPage campaignId={engagementId} />;
 }

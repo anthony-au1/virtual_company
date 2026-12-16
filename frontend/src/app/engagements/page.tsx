@@ -1,5 +1,5 @@
-import { EngagementHomePage } from "@/features/engagement/components/engagement-home-page";
+import { EngagementCampaignsPage } from "@/features/engagement/components/campaigns-page";
 
 export default function EngagementsRoute() {
-  return <EngagementHomePage />;
+  return <EngagementCampaignsPage />;
 }

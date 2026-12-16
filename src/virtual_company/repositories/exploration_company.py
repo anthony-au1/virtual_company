@@ -4,11 +4,17 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from virtual_company.db.models import ExplorationCompany
+from virtual_company.db.models import (
+    ExplorationCompany,
+    ExplorationHypothesis,
+    ExplorationRun,
+    ResearchCompany,
+)
+from virtual_company.domain.exploration.run import ExplorationRunStatus
 from virtual_company.repositories._helpers import create_values
 from virtual_company.repositories.dtos import ExplorationCompanyCreate
 
@@ -48,11 +54,11 @@ class ExplorationCompanyRepository:
     ) -> ExplorationCompany | None:
         statement = (
             select(ExplorationCompany)
-            .join(ExplorationCompany.run)
+            .join(ExplorationRun)
             .options(selectinload(ExplorationCompany.company))
             .where(
                 ExplorationCompany.id == link_id,
-                ExplorationCompany.run.has(exploration_id=exploration_id),
+                ExplorationRun.exploration_id == exploration_id,
             )
         )
         return await self._session.scalar(statement)
@@ -78,3 +84,75 @@ class ExplorationCompanyRepository:
             .order_by(ExplorationCompany.id.asc())
         )
         return list(await self._session.scalars(statement))
+
+    async def list_page_by_run(
+        self,
+        exploration_id: UUID,
+        run_id: UUID,
+        limit: int,
+        offset: int,
+        *,
+        eligible_for_engagement: bool,
+    ) -> tuple[list[tuple[ExplorationCompany, ResearchCompany, int]], int]:
+        """Return one scoped page with selectable-hypothesis counts."""
+        from sqlalchemy import func
+
+        filters = [
+            ExplorationCompany.exploration_run_id == run_id,
+            ExplorationRun.id == run_id,
+            ExplorationRun.exploration_id == exploration_id,
+        ]
+        has_hypothesis = exists(
+            select(ExplorationHypothesis.id).where(
+                ExplorationHypothesis.exploration_company_id == ExplorationCompany.id
+            )
+        )
+        if eligible_for_engagement:
+            filters.extend(
+                [
+                    ExplorationRun.status == ExplorationRunStatus.COMPLETED.value,
+                    has_hypothesis,
+                ]
+            )
+        base = (
+            select(ExplorationCompany.id)
+            .join(
+                ExplorationRun,
+                ExplorationRun.id == ExplorationCompany.exploration_run_id,
+            )
+            .where(*filters)
+        )
+        total = int(
+            await self._session.scalar(
+                select(func.count()).select_from(base.subquery())
+            )
+            or 0
+        )
+        page = (
+            base.order_by(ExplorationCompany.id.asc())
+            .limit(limit)
+            .offset(offset)
+            .subquery()
+        )
+        counts = (
+            select(
+                ExplorationHypothesis.exploration_company_id.label("company_link_id"),
+                func.count(ExplorationHypothesis.id).label("hypothesis_count"),
+            )
+            .join(page, page.c.id == ExplorationHypothesis.exploration_company_id)
+            .group_by(ExplorationHypothesis.exploration_company_id)
+            .subquery()
+        )
+        statement = (
+            select(
+                ExplorationCompany,
+                ResearchCompany,
+                func.coalesce(counts.c.hypothesis_count, 0),
+            )
+            .join(page, page.c.id == ExplorationCompany.id)
+            .join(ResearchCompany, ResearchCompany.id == ExplorationCompany.company_id)
+            .outerjoin(counts, counts.c.company_link_id == ExplorationCompany.id)
+            .order_by(ExplorationCompany.id.asc())
+        )
+        rows = (await self._session.execute(statement)).all()
+        return [(link, company, count) for link, company, count in rows], total

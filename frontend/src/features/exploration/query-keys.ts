@@ -3,8 +3,12 @@ export const explorationQueryKey = (explorationId: string) =>
   ["exploration", explorationId] as const;
 export const explorationObligationsQueryKey = (explorationId: string) =>
   ["exploration-obligations", explorationId] as const;
-export const explorationRunsQueryKey = (explorationId: string) =>
-  ["exploration-runs", explorationId] as const;
+export const explorationRunsQueryKey = (
+  explorationId: string,
+  offset = 0,
+  eligibleForEngagement = false,
+) =>
+  ["exploration-runs", explorationId, offset, eligibleForEngagement] as const;
 export const explorationRunStatusQueryKey = (
   explorationId: string,
   runId: string,
@@ -12,7 +16,16 @@ export const explorationRunStatusQueryKey = (
 export const explorationRunCompaniesQueryKey = (
   explorationId: string,
   runId: string,
-) => ["exploration-run-companies", explorationId, runId] as const;
+  offset = 0,
+  eligibleForEngagement = false,
+) =>
+  [
+    "exploration-run-companies",
+    explorationId,
+    runId,
+    offset,
+    eligibleForEngagement,
+  ] as const;
 export const explorationCompanyEvidenceQueryKey = (
   explorationId: string,
   runId: string,

@@ -21,6 +21,8 @@ from virtual_company.domain.engagement.dtos import (
     OutreachDraftUpdate,
 )
 from virtual_company.repositories._helpers import apply_updates
+from virtual_company.repositories.workflow_execution import WorkflowExecutionStatus
+from virtual_company.task_queue.workflow_types import WorkflowType
 
 
 class EngagementContactRepository:
@@ -45,6 +47,19 @@ class EngagementContactRepository:
     ) -> EngagementContactDiscoveryRun | None:
         return await self._session.get(EngagementContactDiscoveryRun, run_id)
 
+    async def get_discovery_run_for_strategy(
+        self, run_id: UUID, strategy_id: UUID, *, for_update: bool = False
+    ) -> EngagementContactDiscoveryRun | None:
+        statement = select(EngagementContactDiscoveryRun).where(
+            EngagementContactDiscoveryRun.id == run_id,
+            EngagementContactDiscoveryRun.engagement_strategy_id == strategy_id,
+        )
+        if for_update:
+            statement = statement.with_for_update().execution_options(
+                populate_existing=True
+            )
+        return await self._session.scalar(statement)
+
     async def get_discovery_run_for_update(
         self, run_id: UUID
     ) -> EngagementContactDiscoveryRun | None:
@@ -64,25 +79,68 @@ class EngagementContactRepository:
         )
 
     async def list_discovery_runs(
-        self, strategy_id: UUID
-    ) -> list[EngagementContactDiscoveryRun]:
-        statement = (
-            select(EngagementContactDiscoveryRun)
+        self, strategy_id: UUID, limit: int = 50, offset: int = 0
+    ) -> tuple[list[tuple[EngagementContactDiscoveryRun, int]], int]:
+        total = int(
+            await self._session.scalar(
+                select(func.count())
+                .select_from(EngagementContactDiscoveryRun)
+                .where(
+                    EngagementContactDiscoveryRun.engagement_strategy_id == strategy_id
+                )
+            )
+            or 0
+        )
+        page = (
+            select(EngagementContactDiscoveryRun.id)
             .where(EngagementContactDiscoveryRun.engagement_strategy_id == strategy_id)
             .order_by(
-                EngagementContactDiscoveryRun.created_at.asc(),
-                EngagementContactDiscoveryRun.id.asc(),
+                EngagementContactDiscoveryRun.created_at.desc(),
+                EngagementContactDiscoveryRun.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+            .subquery()
+        )
+        contact_counts = (
+            select(
+                EngagementContact.discovery_run_id.label("run_id"),
+                func.count(EngagementContact.id).label("contact_count"),
+            )
+            .join(page, page.c.id == EngagementContact.discovery_run_id)
+            .group_by(EngagementContact.discovery_run_id)
+            .subquery()
+        )
+        statement = (
+            select(
+                EngagementContactDiscoveryRun,
+                func.coalesce(contact_counts.c.contact_count, 0),
+            )
+            .outerjoin(
+                contact_counts,
+                contact_counts.c.run_id == EngagementContactDiscoveryRun.id,
+            )
+            .join(page, page.c.id == EngagementContactDiscoveryRun.id)
+            .order_by(
+                EngagementContactDiscoveryRun.created_at.desc(),
+                EngagementContactDiscoveryRun.id.desc(),
             )
         )
-        return list(await self._session.scalars(statement))
+        return (await self._session.execute(statement)).all(), total
 
     async def has_active_execution(self, run_id: UUID) -> bool:
         # Read-only compatibility lookup for the Phase 6 discovery workflow type.
         statement = select(
             exists().where(
-                WorkflowExecution.workflow_type == "engagement_contact_discovery",
+                WorkflowExecution.workflow_type
+                == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value,
                 WorkflowExecution.run_id == run_id,
-                WorkflowExecution.status.in_(("QUEUED", "RUNNING")),
+                WorkflowExecution.status.in_(
+                    (
+                        WorkflowExecutionStatus.QUEUED.value,
+                        WorkflowExecutionStatus.RUNNING.value,
+                    )
+                ),
             )
         )
         return bool(await self._session.scalar(statement))
@@ -93,7 +151,7 @@ class EngagementContactRepository:
                 select(
                     exists().where(
                         WorkflowExecution.workflow_type
-                        == "engagement_contact_discovery",
+                        == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value,
                         WorkflowExecution.run_id == run_id,
                     )
                 )
@@ -226,42 +284,13 @@ class EngagementContactRepository:
         await self._session.flush()
         return draft
 
-    async def get_draft(
-        self,
-        draft_id: UUID,
-        contact_id: UUID | None = None,
-        *,
-        for_update: bool = False,
-    ) -> EngagementOutreachDraft | None:
-        statement = select(EngagementOutreachDraft).where(
-            EngagementOutreachDraft.id == draft_id
-        )
-        if contact_id is not None:
-            statement = statement.where(
-                EngagementOutreachDraft.engagement_contact_id == contact_id
-            )
-        if for_update:
-            statement = statement.with_for_update().execution_options(
-                populate_existing=True
-            )
-        return await self._session.scalar(statement)
-
-    async def list_drafts(self, contact_id: UUID) -> list[EngagementOutreachDraft]:
-        statement = (
-            select(EngagementOutreachDraft)
-            .where(EngagementOutreachDraft.engagement_contact_id == contact_id)
-            .order_by(
-                EngagementOutreachDraft.created_at.asc(),
-                EngagementOutreachDraft.id.asc(),
-            )
-        )
-        return list(await self._session.scalars(statement))
-
     async def list_drafts_for_run(
         self, run_id: UUID, *, limit: int, offset: int
     ) -> tuple[list[EngagementOutreachDraft], int]:
-        base = select(EngagementOutreachDraft).join(EngagementContact).where(
-            EngagementContact.discovery_run_id == run_id
+        base = (
+            select(EngagementOutreachDraft)
+            .join(EngagementContact)
+            .where(EngagementContact.discovery_run_id == run_id)
         )
         total = int(
             await self._session.scalar(
@@ -269,10 +298,14 @@ class EngagementContactRepository:
             )
             or 0
         )
-        statement = base.order_by(
-            EngagementOutreachDraft.created_at.desc(),
-            EngagementOutreachDraft.id.desc(),
-        ).limit(limit).offset(offset)
+        statement = (
+            base.order_by(
+                EngagementOutreachDraft.created_at.desc(),
+                EngagementOutreachDraft.id.desc(),
+            )
+            .limit(limit)
+            .offset(offset)
+        )
         return list(await self._session.scalars(statement)), total
 
     async def get_draft_for_run(
@@ -287,7 +320,9 @@ class EngagementContactRepository:
             )
         )
         if for_update:
-            statement = statement.with_for_update().execution_options(
+            statement = statement.with_for_update(
+                of=EngagementOutreachDraft
+            ).execution_options(
                 populate_existing=True
             )
         return await self._session.scalar(statement)
@@ -304,7 +339,10 @@ class EngagementContactRepository:
                 EngagementContact.discovery_run_id == run_id,
                 EngagementOutreachDraft.id.in_(draft_ids),
             )
-            .order_by(EngagementOutreachDraft.created_at.desc(), EngagementOutreachDraft.id.desc())
+            .order_by(
+                EngagementOutreachDraft.created_at.desc(),
+                EngagementOutreachDraft.id.desc(),
+            )
         )
         return list(await self._session.scalars(statement))
 

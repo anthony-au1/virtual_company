@@ -1,6 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
 import { ArrowLeft, ArrowRight, Plus, Pencil, RefreshCw } from "lucide-react";
 import Link from "next/link";
 
@@ -20,11 +21,14 @@ import {
 import { cn } from "@/lib/utils";
 import { formatDate } from "@/lib/format-date";
 
+const RUN_PAGE_SIZE = 50;
+
 export function ExplorationDetailsPage({
   explorationId,
 }: {
   explorationId: string;
 }) {
+  const [runOffset, setRunOffset] = useState(0);
   const explorationQuery = useQuery({
     queryKey: explorationQueryKey(explorationId),
     queryFn: () => getExploration(explorationId),
@@ -34,8 +38,12 @@ export function ExplorationDetailsPage({
     queryFn: () => listExplorationObligations(explorationId),
   });
   const runsQuery = useQuery({
-    queryKey: explorationRunsQueryKey(explorationId),
-    queryFn: () => listExplorationRuns(explorationId),
+    queryKey: explorationRunsQueryKey(explorationId, runOffset),
+    queryFn: () =>
+      listExplorationRuns(explorationId, {
+        limit: RUN_PAGE_SIZE,
+        offset: runOffset,
+      }),
   });
 
   if (explorationQuery.isPending) {
@@ -84,7 +92,7 @@ export function ExplorationDetailsPage({
   const editLocked =
     runsQuery.isPending ||
     runsQuery.isError ||
-    Boolean(runsQuery.data && runsQuery.data.length > 0);
+    Boolean(runsQuery.data && runsQuery.data.total > 0);
 
   return (
     <section aria-labelledby="page-title" className="mx-auto max-w-5xl">
@@ -107,7 +115,7 @@ export function ExplorationDetailsPage({
             <Button
               disabled
               title={
-                runsQuery.data && runsQuery.data.length > 0
+                runsQuery.data && runsQuery.data.total > 0
                   ? "Exploration Name, Business Context, and obligation settings are locked after the first run."
                   : "Run status is being checked before editing."
               }
@@ -168,22 +176,24 @@ export function ExplorationDetailsPage({
               Try again
             </Button>
           </div>
-        ) : runsQuery.data.length === 0 ? (
+        ) : runsQuery.data.items.length === 0 && runOffset === 0 ? (
           <p className="text-muted-foreground mt-4 rounded-md border border-dashed p-4 text-sm">
             No Exploration Runs yet. Start one to save a company selection from
             Research.
           </p>
         ) : (
           <ul className="mt-4 space-y-2">
-            {runsQuery.data.map((run, index) => (
+            {runsQuery.data.items.map((run, index) => (
               <li className="rounded-md" key={run.id}>
                 <Link
-                  aria-label={`View Results for Run ${index + 1} from ${run.campaign_name}`}
+                  aria-label={`View Results for Run ${runOffset + index + 1} from ${run.campaign_name}`}
                   className="bg-muted/40 hover:bg-muted/70 focus-visible:ring-ring flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-3 transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
                   href={`/explorations/${explorationId}/runs/${run.id}`}
                 >
                   <span className="min-w-0">
-                    <span className="block font-medium">Run {index + 1}</span>
+                    <span className="block font-medium">
+                      Run {runOffset + index + 1}
+                    </span>
                     <span className="text-primary mt-1 inline-flex items-center gap-1 text-xs font-medium hover:underline">
                       View Results
                       <ArrowRight aria-hidden="true" className="size-3" />
@@ -215,6 +225,41 @@ export function ExplorationDetailsPage({
             ))}
           </ul>
         )}
+        {!runsQuery.isPending &&
+        !runsQuery.isError &&
+        runsQuery.data.total > RUN_PAGE_SIZE ? (
+          <nav
+            aria-label="Exploration Run history pagination"
+            className="mt-4 flex items-center justify-between gap-3"
+          >
+            <Button
+              disabled={runOffset === 0 || runsQuery.isFetching}
+              onClick={() =>
+                setRunOffset((offset) => Math.max(0, offset - RUN_PAGE_SIZE))
+              }
+              size="sm"
+              variant="outline"
+            >
+              Previous runs
+            </Button>
+            <span className="text-muted-foreground text-xs" aria-live="polite">
+              {runOffset + 1}–
+              {Math.min(runOffset + RUN_PAGE_SIZE, runsQuery.data.total)} of{" "}
+              {runsQuery.data.total}
+            </span>
+            <Button
+              disabled={
+                runOffset + RUN_PAGE_SIZE >= runsQuery.data.total ||
+                runsQuery.isFetching
+              }
+              onClick={() => setRunOffset((offset) => offset + RUN_PAGE_SIZE)}
+              size="sm"
+              variant="outline"
+            >
+              Next runs
+            </Button>
+          </nav>
+        ) : null}
       </section>
 
       <div className="mt-6 grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(18rem,0.85fr)]">

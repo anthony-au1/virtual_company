@@ -28,7 +28,6 @@ import {
   listExplorationCompanyHypotheses,
   listExplorationObligations,
   listExplorationRunCompanies,
-  listExplorationRuns,
   type ExplorationEvidence,
   type ExplorationFact,
   type ExplorationHypothesis,
@@ -48,6 +47,7 @@ import {
 
 const POLL_INTERVAL_MS = 2_500;
 const RESULT_PAGE_SIZE = 50;
+const COLLECTION_PAGE_SIZE = 50;
 const resultSections = ["evidence", "facts", "hypotheses"] as const;
 type ResultSection = (typeof resultSections)[number];
 type ResultPages = Record<ResultSection, number>;
@@ -89,6 +89,7 @@ function ExplorationRunDetailsContent({
   const queryClient = useQueryClient();
   const router = useRouter();
   const [companyLinkId, setCompanyLinkId] = useState("");
+  const [companyOffset, setCompanyOffset] = useState(0);
   const [resultPages, setResultPages] = useState<ResultPages>(firstResultPages);
   const resultsPanelRef = useRef<HTMLDivElement>(null);
   const scrollAfterPageChange = useRef(false);
@@ -123,18 +124,22 @@ function ExplorationRunDetailsContent({
       ),
     refetchOnWindowFocus: true,
   });
-  const runsQuery = useQuery({
-    queryKey: explorationRunsQueryKey(explorationId),
-    queryFn: () => listExplorationRuns(explorationId),
-  });
   const companiesQuery = useQuery({
-    queryKey: explorationRunCompaniesQueryKey(explorationId, runId),
-    queryFn: () => listExplorationRunCompanies(explorationId, runId),
+    queryKey: explorationRunCompaniesQueryKey(
+      explorationId,
+      runId,
+      companyOffset,
+    ),
+    queryFn: () =>
+      listExplorationRunCompanies(explorationId, runId, {
+        limit: COLLECTION_PAGE_SIZE,
+        offset: companyOffset,
+      }),
     enabled: Boolean(statusQuery.data),
   });
 
   const selectedCompany = useMemo(() => {
-    const companies = companiesQuery.data ?? [];
+    const companies = companiesQuery.data?.items ?? [];
     return (
       companies.find((company) => company.id === companyLinkId) ?? companies[0]
     );
@@ -195,7 +200,7 @@ function ExplorationRunDetailsContent({
       behavior: "smooth",
     });
   }, [resultPages]);
-  const runSummary = runsQuery.data?.find((run) => run.id === runId);
+  const runSummary = statusQuery.data;
   const status = statusQuery.data?.status;
   const executionMutation = useMutation({
     mutationFn: () => executeExplorationRun(explorationId, runId),
@@ -356,10 +361,6 @@ function ExplorationRunDetailsContent({
               Source Research Run
               <ExternalLink aria-hidden="true" className="size-3" />
             </Link>
-          ) : runsQuery.isError ? (
-            <span className="text-muted-foreground">
-              Source Research Run details are unavailable.
-            </span>
           ) : (
             <span className="text-muted-foreground" role="status">
               Loading source Research Run…
@@ -475,7 +476,7 @@ function ExplorationRunDetailsContent({
               Try again
             </Button>
           </div>
-        ) : companiesQuery.data.length === 0 ? (
+        ) : companiesQuery.data.items.length === 0 && companyOffset === 0 ? (
           <p className="text-muted-foreground mt-3 rounded-lg border border-dashed p-5 text-sm">
             No companies were selected for this run.
           </p>
@@ -497,7 +498,7 @@ function ExplorationRunDetailsContent({
                   }}
                   value={selectedCompanyLinkId}
                 >
-                  {companiesQuery.data.map((company) => (
+                  {companiesQuery.data.items.map((company) => (
                     <option key={company.id} value={company.id}>
                       {company.name}
                     </option>
@@ -508,6 +509,47 @@ function ExplorationRunDetailsContent({
                   className="text-muted-foreground pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2"
                 />
               </div>
+              {companiesQuery.data.total > COLLECTION_PAGE_SIZE ? (
+                <div className="mt-3 flex items-center justify-between gap-2 text-xs">
+                  <Button
+                    disabled={companyOffset === 0 || companiesQuery.isFetching}
+                    onClick={() => {
+                      setCompanyOffset((offset) =>
+                        Math.max(0, offset - COLLECTION_PAGE_SIZE),
+                      );
+                      setCompanyLinkId("");
+                    }}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Previous companies
+                  </Button>
+                  <span className="text-muted-foreground" aria-live="polite">
+                    {companyOffset + 1}–
+                    {Math.min(
+                      companyOffset + COLLECTION_PAGE_SIZE,
+                      companiesQuery.data.total,
+                    )}{" "}
+                    of {companiesQuery.data.total}
+                  </span>
+                  <Button
+                    disabled={
+                      companyOffset + COLLECTION_PAGE_SIZE >=
+                        companiesQuery.data.total || companiesQuery.isFetching
+                    }
+                    onClick={() => {
+                      setCompanyOffset(
+                        (offset) => offset + COLLECTION_PAGE_SIZE,
+                      );
+                      setCompanyLinkId("");
+                    }}
+                    size="sm"
+                    variant="outline"
+                  >
+                    Next companies
+                  </Button>
+                </div>
+              ) : null}
               {selectedCompany ? (
                 <div className="mt-3 space-y-1 text-sm">
                   {selectedCompany.website ? (

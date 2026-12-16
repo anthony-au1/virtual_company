@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
@@ -16,6 +17,91 @@ from virtual_company.services.exploration import (
     ExplorationGenerationConflictError,
     ExplorationObligationGenerationError,
 )
+
+
+def test_engagement_eligible_run_and_company_collections_return_paginated_projections():
+    exploration_id, run_id = uuid4(), uuid4()
+    now = datetime.now(UTC)
+
+    class EligibleService(ExplorationServiceStub):
+        async def list_runs(
+            self, requested_id, limit, offset, *, eligible_for_engagement
+        ):
+            assert requested_id == exploration_id
+            assert eligible_for_engagement is True
+            assert (limit, offset) == (10, 20)
+            run = SimpleNamespace(
+                id=run_id,
+                exploration_id=exploration_id,
+                status="COMPLETED",
+                research_run_id=uuid4(),
+                created_at=now,
+                started_at=now,
+                completed_at=now,
+                campaign_name="Source Campaign",
+                selected_company_count=3,
+            )
+            return SimpleNamespace(items=[run], total=21, limit=limit, offset=offset)
+
+        async def list_run_companies(
+            self,
+            requested_exploration_id,
+            requested_run_id,
+            *,
+            eligible_for_engagement=False,
+            limit=50,
+            offset=0,
+        ):
+            assert (requested_exploration_id, requested_run_id) == (
+                exploration_id,
+                run_id,
+            )
+            assert eligible_for_engagement is True
+            assert (limit, offset) == (10, 20)
+            company = SimpleNamespace(
+                id=uuid4(),
+                name="Eligible Co",
+                website=None,
+                domain="eligible.example",
+            )
+            link = SimpleNamespace(id=uuid4())
+            return SimpleNamespace(
+                items=[
+                    SimpleNamespace(
+                        id=link.id,
+                        company_id=company.id,
+                        name=company.name,
+                        website=company.website,
+                        domain=company.domain,
+                        selectable_hypothesis_count=2,
+                    )
+                ],
+                total=11,
+                limit=limit,
+                offset=offset,
+            )
+
+    service = EligibleService()
+    app.dependency_overrides[get_exploration_service] = lambda: service
+    try:
+        client = TestClient(app)
+        runs = client.get(
+            f"/api/v1/explorations/{exploration_id}/runs",
+            params={"eligible_for_engagement": "true", "limit": 10, "offset": 20},
+        )
+        companies = client.get(
+            f"/api/v1/explorations/{exploration_id}/runs/{run_id}/companies",
+            params={"eligible_for_engagement": "true", "limit": 10, "offset": 20},
+        )
+    finally:
+        app.dependency_overrides.clear()
+
+    assert runs.status_code == 200
+    assert runs.json()["total"] == 21
+    assert runs.json()["items"][0]["selected_company_count"] == 3
+    assert companies.status_code == 200
+    assert companies.json()["total"] == 11
+    assert companies.json()["items"][0]["selectable_hypothesis_count"] == 2
 
 
 class ExplorationServiceStub:
@@ -44,8 +130,9 @@ class ExplorationServiceStub:
     async def get_by_id(self, exploration_id: UUID) -> Exploration | None:
         return self.explorations.get(exploration_id)
 
-    async def list(self) -> list[Exploration]:
-        return list(self.explorations.values())
+    async def list(self, limit=50, offset=0, eligible_for_engagement=False):
+        rows = list(self.explorations.values())
+        return rows[offset : offset + limit], len(rows)
 
     async def update(
         self, exploration_id: UUID, data: ExplorationUpdate
@@ -71,10 +158,12 @@ class ExplorationServiceStub:
             if item.exploration_id == exploration_id
         ]
 
-    async def list_runs(self, exploration_id):
+    async def list_runs(
+        self, exploration_id, limit=50, offset=0, *, eligible_for_engagement=False
+    ):
         if exploration_id not in self.explorations:
             return None
-        return []
+        return SimpleNamespace(items=[], total=0, limit=limit, offset=offset)
 
     async def delete(self, exploration_id: UUID) -> bool:
         item = self.explorations.get(exploration_id)
@@ -119,9 +208,9 @@ def test_exploration_lifecycle_and_restricted_fields() -> None:
     assert exploration["name"] == "Payment provider fit"
     assert exploration["max_obligations"] == 10
     assert client.get(f"/api/v1/explorations/{exploration_id}").json() == exploration
-    assert [item["id"] for item in client.get("/api/v1/explorations").json()] == [
-        exploration_id
-    ]
+    assert [
+        item["id"] for item in client.get("/api/v1/explorations").json()["items"]
+    ] == [exploration_id]
     minimum = client.post(
         "/api/v1/explorations",
         json={

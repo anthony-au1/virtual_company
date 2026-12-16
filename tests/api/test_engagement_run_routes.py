@@ -4,13 +4,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from redis.exceptions import ResponseError
-from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import get_engagement_service
 from virtual_company.db.models import EngagementRun
@@ -18,10 +15,18 @@ from virtual_company.domain.engagement.contracts import (
     EngagementConflictError,
     EngagementNotFoundError,
     EngagementOwnershipError,
+    EngagementStrategyDispatchError,
 )
-from virtual_company.domain.engagement.dtos import EngagementRunCreate
+from virtual_company.domain.engagement.dtos import (
+    EngagementRunCreate,
+    EngagementRunDetailProjection,
+    EngagementRunDetailTargetProjection,
+    EngagementRunProjectionPage,
+    EngagementRunSelectedHypothesisProjection,
+    EngagementRunSummaryProjection,
+    EngagementRunTargetSummaryProjection,
+)
 from virtual_company.main import app
-from virtual_company.task_queue.tasks import execute_workflow
 
 
 class EngagementRunServiceStub:
@@ -35,8 +40,10 @@ class EngagementRunServiceStub:
         self.create_error: Exception | None = None
         self.delete_error: Exception | None = None
         self.failed_publications: list[UUID] = []
+        self.malformed_run = False
+        self.dispatch_error: EngagementStrategyDispatchError | None = None
 
-    async def prepare_queued_run(self, data: EngagementRunCreate) -> object:
+    async def create_and_schedule_run(self, data: EngagementRunCreate) -> object:
         self.create_data = data
         if self.create_error:
             raise self.create_error
@@ -46,19 +53,102 @@ class EngagementRunServiceStub:
             id=self.target_id,
             exploration_company_id=data.targets[0].exploration_company_id,
         )
+        if self.dispatch_error is not None:
+            if not self.dispatch_error.outcome_unknown:
+                self.failed_publications.append(run.id)
+            raise self.dispatch_error
         return SimpleNamespace(run=run, targets=[target])
 
-    async def fail_queued_execution(self, run_id: UUID) -> bool:
-        self.failed_publications.append(run_id)
-        return True
-
-    async def get_run(
-        self, engagement_id: UUID, run_id: UUID
-    ) -> EngagementRun | None:
+    async def get_run(self, engagement_id: UUID, run_id: UUID) -> EngagementRun | None:
         run = self.runs.get(run_id)
         if run is None or run.engagement_id != engagement_id:
             return None
         return run
+
+    async def get_run_detail(self, engagement_id: UUID, run_id: UUID):
+        run = await self.get_run(engagement_id, run_id)
+        if run is None:
+            return None
+        exploration_id = uuid4()
+        if self.malformed_run:
+            from virtual_company.domain.engagement.contracts import (
+                EngagementIntegrityError,
+            )
+
+            raise EngagementIntegrityError(
+                "Persisted Engagement Run has no source target"
+            )
+        started_at = datetime.now(UTC)
+        return EngagementRunDetailProjection(
+            id=run.id,
+            engagement_id=run.engagement_id,
+            max_strategies=run.max_strategies,
+            status=run.status,
+            error_message=run.error_message,
+            created_at=run.created_at,
+            started_at=run.started_at,
+            completed_at=run.completed_at,
+            updated_at=run.updated_at,
+            engagement_name="Campaign",
+            exploration_id=exploration_id,
+            exploration_name="Exploration",
+            source_exploration_run_id=uuid4(),
+            source_exploration_run_status="COMPLETED",
+            source_exploration_run_started_at=started_at,
+            source_exploration_run_completed_at=started_at,
+            selected_hypothesis_count=1,
+            generated_strategy_count=0,
+            targets=[
+                EngagementRunDetailTargetProjection(
+                    id=uuid4(),
+                    exploration_company_id=uuid4(),
+                    company_id=uuid4(),
+                    company_name="Source Co",
+                    hypotheses=[
+                        EngagementRunSelectedHypothesisProjection(
+                            id=uuid4(), statement="Selected hypothesis"
+                        )
+                    ],
+                )
+            ],
+        )
+
+    async def list_run_summaries(self, engagement_id: UUID, limit: int, offset: int):
+        runs = await self.list_runs(engagement_id)
+        projected = []
+        for run in runs[offset : offset + limit]:
+            started_at = run.created_at
+            projected.append(
+                EngagementRunSummaryProjection(
+                    id=run.id,
+                    engagement_id=run.engagement_id,
+                    max_strategies=run.max_strategies,
+                    status=run.status,
+                    error_message=run.error_message,
+                    created_at=run.created_at,
+                    started_at=run.started_at,
+                    completed_at=run.completed_at,
+                    updated_at=run.updated_at,
+                    engagement_name="Campaign",
+                    exploration_id=uuid4(),
+                    exploration_name="Exploration",
+                    source_exploration_run_id=uuid4(),
+                    source_exploration_run_status="COMPLETED",
+                    source_exploration_run_started_at=started_at,
+                    source_exploration_run_completed_at=run.completed_at,
+                    target_companies=[
+                        EngagementRunTargetSummaryProjection(
+                            id=uuid4(),
+                            exploration_company_id=uuid4(),
+                            company_id=uuid4(),
+                            company_name="Source Co",
+                        )
+                    ],
+                    selected_hypothesis_count=0,
+                    generated_strategy_count=0,
+                )
+            )
+        return EngagementRunProjectionPage(projected, len(runs), limit, offset)
 
     async def list_runs(self, engagement_id: UUID) -> list[EngagementRun]:
         if engagement_id != self.campaign_id:
@@ -82,17 +172,14 @@ class EngagementRunServiceStub:
 
 
 @pytest.fixture(autouse=True)
-def clear_dependency_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+def clear_dependency_overrides() -> None:
     """Avoid leaking FastAPI dependency overrides between tests."""
     app.dependency_overrides.clear()
-    monkeypatch.setattr(execute_workflow, "kiq", AsyncMock())
     yield
     app.dependency_overrides.clear()
 
 
-def engagement_run(
-    engagement_id: UUID, *, max_strategies: int = 5
-) -> EngagementRun:
+def engagement_run(engagement_id: UUID, *, max_strategies: int = 5) -> EngagementRun:
     now = datetime.now(UTC)
     return EngagementRun(
         id=uuid4(),
@@ -107,7 +194,7 @@ def engagement_run(
     )
 
 
-def test_create_run_preserves_omitted_limit_and_dispatches_execution() -> None:
+def test_create_run_preserves_omitted_limit_and_delegates_dispatch_to_service() -> None:
     engagement_id = uuid4()
     service = EngagementRunServiceStub(engagement_id)
     app.dependency_overrides[get_engagement_service] = lambda: service
@@ -116,7 +203,14 @@ def test_create_run_preserves_omitted_limit_and_dispatches_execution() -> None:
 
     response = client.post(
         f"/api/v1/engagements/{engagement_id}/runs",
-        json={"targets": [{"exploration_company_id": str(exploration_company_id)}]},
+        json={
+            "targets": [
+                {
+                    "exploration_company_id": str(exploration_company_id),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ]
+        },
     )
 
     assert response.status_code == 201
@@ -125,36 +219,46 @@ def test_create_run_preserves_omitted_limit_and_dispatches_execution() -> None:
     assert response.json()["status"] == "QUEUED"
     assert response.json()["started_at"] is None
     assert response.json()["completed_at"] is None
-    assert response.json()["targets"] == [{
-        "id": str(service.target_id),
-        "exploration_company_id": str(exploration_company_id),
-    }]
+    assert response.json()["targets"] == [
+        {
+            "id": str(service.target_id),
+            "exploration_company_id": str(exploration_company_id),
+        }
+    ]
     assert "target_id" not in response.json()
     assert service.create_data is not None
     assert service.create_data.engagement_id == engagement_id
     assert service.create_data.max_strategies == 5
     assert "max_strategies" not in service.create_data.model_fields_set
-    execute_workflow.kiq.assert_awaited_once_with("engagement_strategy", response.json()["id"])
 
 
 @pytest.mark.parametrize("definitive", [True, False])
 def test_create_run_handles_failed_publication(definitive: bool) -> None:
     service = EngagementRunServiceStub(uuid4())
     app.dependency_overrides[get_engagement_service] = lambda: service
-    error = SendTaskError()
-    error.__cause__ = ResponseError("broker detail") if definitive else TimeoutError("broker detail")
-    execute_workflow.kiq.side_effect = error
+    service.dispatch_error = EngagementStrategyDispatchError(
+        outcome_unknown=not definitive
+    )
 
     response = TestClient(app).post(
         f"/api/v1/engagements/{service.campaign_id}/runs",
-        json={"targets": [{"exploration_company_id": str(uuid4())}]},
+        json={
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ]
+        },
     )
 
     assert response.status_code == 503
     assert response.json()["detail"] == (
-        "Execution could not be scheduled" if definitive else "Execution publish outcome is unknown"
+        "Execution could not be scheduled"
+        if definitive
+        else "Execution publish outcome is unknown"
     )
-    assert service.failed_publications == (list(service.runs) if definitive else [])
+    assert len(service.failed_publications) == (1 if definitive else 0)
 
 
 @pytest.mark.parametrize("max_strategies", [1, 3, 10])
@@ -166,7 +270,12 @@ def test_create_run_passes_explicit_strategy_limit(max_strategies: int) -> None:
     response = TestClient(app).post(
         f"/api/v1/engagements/{engagement_id}/runs",
         json={
-            "targets": [{"exploration_company_id": str(uuid4())}],
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ],
             "max_strategies": max_strategies,
         },
     )
@@ -187,7 +296,12 @@ def test_create_run_rejects_invalid_strategy_limits(max_strategies: object) -> N
     response = TestClient(app).post(
         f"/api/v1/engagements/{engagement_id}/runs",
         json={
-            "targets": [{"exploration_company_id": str(uuid4())}],
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ],
             "max_strategies": max_strategies,
         },
     )
@@ -201,7 +315,11 @@ def test_create_run_maps_missing_campaign_and_invalid_provenance() -> None:
     service = EngagementRunServiceStub(engagement_id)
     app.dependency_overrides[get_engagement_service] = lambda: service
     client = TestClient(app)
-    payload = {"targets": [{"exploration_company_id": str(uuid4())}]}
+    payload = {
+        "targets": [
+            {"exploration_company_id": str(uuid4()), "hypothesis_ids": [str(uuid4())]}
+        ]
+    }
 
     service.create_error = EngagementNotFoundError("Engagement not found")
     missing_campaign = client.post(
@@ -231,13 +349,28 @@ def test_create_run_rejects_invalid_payload_and_path_uuid() -> None:
 
     unknown_field = client.post(
         f"/api/v1/engagements/{service.campaign_id}/runs",
-        json={"targets": [{"exploration_company_id": str(uuid4())}], "status": "RUNNING"},
+        json={
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ],
+            "status": "RUNNING",
+        },
     )
     assert unknown_field.status_code == 422
 
     invalid_path = client.post(
         "/api/v1/engagements/not-a-uuid/runs",
-        json={"targets": [{"exploration_company_id": str(uuid4())}]},
+        json={
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ]
+        },
     )
     assert invalid_path.status_code == 422
 
@@ -247,15 +380,37 @@ def test_create_run_rejects_invalid_payload_and_path_uuid() -> None:
     [
         {},
         {"targets": []},
-        {"targets": [{"exploration_company_id": str(uuid4())}] * 2},
+        {
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ]
+            * 2
+        },
         {"exploration_company_id": str(uuid4())},
         {"targets": [{}]},
         {"targets": [{"exploration_company_id": "invalid"}]},
-        {"targets": [{"exploration_company_id": str(uuid4()), "hypothesis_ids": ["invalid"]}]},
-        {"targets": [{"exploration_company_id": str(uuid4())}], "exploration_id": str(uuid4())},
+        {
+            "targets": [
+                {"exploration_company_id": str(uuid4()), "hypothesis_ids": ["invalid"]}
+            ]
+        },
+        {
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [str(uuid4())],
+                }
+            ],
+            "exploration_id": str(uuid4()),
+        },
     ],
 )
-def test_create_run_rejects_invalid_target_collection(payload: dict[str, object]) -> None:
+def test_create_run_rejects_invalid_target_collection(
+    payload: dict[str, object],
+) -> None:
     service = EngagementRunServiceStub(uuid4())
     app.dependency_overrides[get_engagement_service] = lambda: service
 
@@ -275,10 +430,12 @@ def test_create_run_rejects_duplicate_target_hypotheses() -> None:
     response = TestClient(app).post(
         f"/api/v1/engagements/{service.campaign_id}/runs",
         json={
-            "targets": [{
-                "exploration_company_id": str(uuid4()),
-                "hypothesis_ids": [hypothesis_id, hypothesis_id],
-            }]
+            "targets": [
+                {
+                    "exploration_company_id": str(uuid4()),
+                    "hypothesis_ids": [hypothesis_id, hypothesis_id],
+                }
+            ]
         },
     )
 
@@ -294,26 +451,28 @@ def test_get_and_list_runs_enforce_campaign_ownership_and_empty_behavior() -> No
     app.dependency_overrides[get_engagement_service] = lambda: service
     client = TestClient(app)
 
-    retrieved = client.get(
-        f"/api/v1/engagements/{engagement_id}/runs/{run.id}"
-    )
+    retrieved = client.get(f"/api/v1/engagements/{engagement_id}/runs/{run.id}")
     assert retrieved.status_code == 200
     assert retrieved.json()["id"] == str(run.id)
     assert retrieved.json()["max_strategies"] == 5
 
-    assert client.get(
-        f"/api/v1/engagements/{engagement_id}/runs/{other_run.id}"
-    ).status_code == 404
-    assert client.get(
-        f"/api/v1/engagements/{engagement_id}/runs/{uuid4()}"
-    ).status_code == 404
+    assert (
+        client.get(
+            f"/api/v1/engagements/{engagement_id}/runs/{other_run.id}"
+        ).status_code
+        == 404
+    )
+    assert (
+        client.get(f"/api/v1/engagements/{engagement_id}/runs/{uuid4()}").status_code
+        == 404
+    )
 
     listed = client.get(f"/api/v1/engagements/{engagement_id}/runs")
     assert listed.status_code == 200
-    assert [item["id"] for item in listed.json()] == [str(run.id)]
+    assert [item["id"] for item in listed.json()["items"]] == [str(run.id)]
 
     service.runs.clear()
-    assert client.get(f"/api/v1/engagements/{engagement_id}/runs").json() == []
+    assert client.get(f"/api/v1/engagements/{engagement_id}/runs").json()["items"] == []
     assert client.get(f"/api/v1/engagements/{uuid4()}/runs").status_code == 404
 
 
@@ -339,6 +498,20 @@ def test_delete_run_maps_success_missing_and_lifecycle_conflict() -> None:
     assert run.id in service.runs
 
 
+def test_run_detail_rejects_missing_persisted_target_without_fabricated_provenance():
+    engagement_id = uuid4()
+    run = engagement_run(engagement_id)
+    service = EngagementRunServiceStub(engagement_id, [run])
+    service.malformed_run = True
+    app.dependency_overrides[get_engagement_service] = lambda: service
+
+    response = TestClient(app, raise_server_exceptions=False).get(
+        f"/api/v1/engagements/{engagement_id}/runs/{run.id}"
+    )
+
+    assert response.status_code == 500
+
+
 def test_run_endpoints_are_registered_in_openapi_without_execution_route() -> None:
     paths = app.openapi()["paths"]
     collection_path = "/api/v1/engagements/{engagement_id}/runs"
@@ -347,7 +520,9 @@ def test_run_endpoints_are_registered_in_openapi_without_execution_route() -> No
     assert set(paths[collection_path]) == {"get", "post"}
     assert set(paths[item_path]) == {"get", "delete"}
     assert "404" in paths[collection_path]["get"]["responses"]
-    schema_ref = paths[collection_path]["post"]["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    schema_ref = paths[collection_path]["post"]["requestBody"]["content"][
+        "application/json"
+    ]["schema"]["$ref"]
     schema_name = schema_ref.rsplit("/", maxsplit=1)[-1]
     schema = app.openapi()["components"]["schemas"][schema_name]
     assert "targets" in schema["required"]

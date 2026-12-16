@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from virtual_company.db.models import (
     Campaign,
     ExplorationCompany,
+    ExplorationHypothesis,
     ExplorationRun,
     ResearchRun,
 )
@@ -78,6 +79,29 @@ class ExplorationRunRepository:
 
     async def get_by_id(self, run_id: UUID) -> ExplorationRun | None:
         return await self._session.get(ExplorationRun, run_id)
+
+    async def get_status_summary(
+        self, exploration_id: UUID, run_id: UUID
+    ) -> tuple[ExplorationRun, str, int] | None:
+        statement = (
+            select(
+                ExplorationRun,
+                Campaign.name,
+                func.count(ExplorationCompany.id),
+            )
+            .join(ResearchRun, ResearchRun.id == ExplorationRun.research_run_id)
+            .join(Campaign, Campaign.id == ResearchRun.campaign_id)
+            .outerjoin(
+                ExplorationCompany,
+                ExplorationCompany.exploration_run_id == ExplorationRun.id,
+            )
+            .where(
+                ExplorationRun.id == run_id,
+                ExplorationRun.exploration_id == exploration_id,
+            )
+            .group_by(ExplorationRun.id, Campaign.id)
+        )
+        return (await self._session.execute(statement)).one_or_none()
 
     async def update(
         self, run_id: UUID, data: ExplorationRunUpdate
@@ -191,9 +215,16 @@ class ExplorationRunRepository:
         return list(await self._session.scalars(statement))
 
     async def list_with_summary(
-        self, exploration_id: UUID
-    ) -> list[tuple[ExplorationRun, str, int]]:
-        """Load run provenance and selected-company counts in one query."""
+        self, exploration_id: UUID, limit: int, offset: int
+    ) -> tuple[list[tuple[ExplorationRun, str, int]], int]:
+        """Load a deterministic page of run provenance and company counts."""
+        filters = (ExplorationRun.exploration_id == exploration_id,)
+        total = int(
+            await self._session.scalar(
+                select(func.count()).select_from(ExplorationRun).where(*filters)
+            )
+            or 0
+        )
         statement = (
             select(
                 ExplorationRun,
@@ -206,9 +237,73 @@ class ExplorationRunRepository:
                 ExplorationCompany,
                 ExplorationCompany.exploration_run_id == ExplorationRun.id,
             )
-            .where(ExplorationRun.exploration_id == exploration_id)
+            .where(*filters)
             .group_by(ExplorationRun.id, Campaign.id)
-            .order_by(ExplorationRun.started_at.desc())
+            .order_by(ExplorationRun.created_at.desc(), ExplorationRun.id.desc())
+            .limit(limit)
+            .offset(offset)
         )
         rows = (await self._session.execute(statement)).all()
-        return [(run, campaign_name, count) for run, campaign_name, count in rows]
+        return [
+            (run, campaign_name, count) for run, campaign_name, count in rows
+        ], total
+
+    async def list_eligible_page(
+        self, exploration_id: UUID, limit: int, offset: int
+    ) -> tuple[list[tuple[ExplorationRun, str, int]], int]:
+        has_hypothesis = exists(
+            select(ExplorationCompany.id)
+            .where(ExplorationCompany.exploration_run_id == ExplorationRun.id)
+            .where(
+                exists(
+                    select(ExplorationHypothesis.id).where(
+                        ExplorationHypothesis.exploration_company_id
+                        == ExplorationCompany.id
+                    )
+                )
+            )
+        )
+        filters = (
+            ExplorationRun.exploration_id == exploration_id,
+            ExplorationRun.status == ExplorationRunStatus.COMPLETED.value,
+            has_hypothesis,
+        )
+        total = int(
+            await self._session.scalar(
+                select(func.count()).select_from(ExplorationRun).where(*filters)
+            )
+            or 0
+        )
+        page = (
+            select(ExplorationRun.id)
+            .where(*filters)
+            .order_by(ExplorationRun.created_at.desc(), ExplorationRun.id.desc())
+            .limit(limit)
+            .offset(offset)
+            .subquery()
+        )
+        company_count = (
+            select(
+                ExplorationCompany.exploration_run_id,
+                func.count(ExplorationCompany.id).label("company_count"),
+            )
+            .join(page, page.c.id == ExplorationCompany.exploration_run_id)
+            .group_by(ExplorationCompany.exploration_run_id)
+            .subquery()
+        )
+        statement = (
+            select(
+                ExplorationRun,
+                Campaign.name,
+                func.coalesce(company_count.c.company_count, 0),
+            )
+            .join(ResearchRun, ResearchRun.id == ExplorationRun.research_run_id)
+            .join(Campaign, Campaign.id == ResearchRun.campaign_id)
+            .outerjoin(
+                company_count, company_count.c.exploration_run_id == ExplorationRun.id
+            )
+            .join(page, page.c.id == ExplorationRun.id)
+            .where(*filters)
+            .order_by(ExplorationRun.created_at.desc(), ExplorationRun.id.desc())
+        )
+        return list((await self._session.execute(statement)).all()), total

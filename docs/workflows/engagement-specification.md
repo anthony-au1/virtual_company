@@ -5,9 +5,16 @@ repositories/domain services, Phase 3 Campaign and Run APIs, Phase 4A Strategy
 generation and persistence, Phase 4B Strategy management APIs, and Phase 5
 asynchronous Strategy generation are implemented. Phase 6A implements the
 Contact Discovery engine, Phase 6B its TaskIQ/LangGraph execution, and Phase 6C
-its REST API. Phase 7A implements the Outreach Generation service. The
-Engagement frontend remains planned.
-This document is authoritative for Engagement business behavior.
+its REST API. Phase 7A implements the Outreach Generation service. Phase 8B.1
+and 8B.2 implement the canonical paginated APIs and corrections. Phase 8B.3
+implements Engagement Campaign management, paginated Run history, eligible
+source selection, Run creation, and persisted Run details in the frontend.
+Strategy management, Contact Discovery, and Outreach Draft frontend pages
+remain subsequent phases.
+This document is authoritative for Engagement business behavior. The original
+Phase 8B frontend implementation was discarded before Phase 8B.1; its
+implementation report is historical and superseded by the current typed API
+contracts and this specification.
 The canonical source for database table definitions is
 [`docs/database-schema.md`](../database-schema.md#engagement-entities-approved-schema-implemented).
 
@@ -34,20 +41,43 @@ existing FastAPI request/response, dependency-injection, validation, and error
 handling conventions. Authentication is not currently provided by the
 application's comparable API routes, and this API adds no separate mechanism.
 
-| Method   | Path                                        | Success | Purpose                                |
-|----------|---------------------------------------------|--------:|----------------------------------------|
-| `POST`   | `/api/v1/engagements`                       |   `201` | Create a Campaign                      |
-| `GET`    | `/api/v1/engagements?exploration_id={uuid}` |   `200` | List Campaigns for one Exploration     |
-| `GET`    | `/api/v1/engagements/{engagement_id}`       |   `200` | Retrieve one Campaign                  |
-| `PATCH`  | `/api/v1/engagements/{engagement_id}`       |   `200` | Update permitted Campaign fields       |
-| `DELETE` | `/api/v1/engagements/{engagement_id}`       |   `204` | Delete a Campaign with no current Runs |
+| Method   | Path                                  | Success | Purpose                                |
+|----------|---------------------------------------|--------:|----------------------------------------|
+| `POST`   | `/api/v1/engagements`                 |   `201` | Create a Campaign                      |
+| `GET`    | `/api/v1/engagements`                 |   `200` | Paginated Campaign collection          |
+| `GET`    | `/api/v1/engagements/{engagement_id}` |   `200` | Retrieve one Campaign                  |
+| `PATCH`  | `/api/v1/engagements/{engagement_id}` |   `200` | Update permitted Campaign fields       |
+| `DELETE` | `/api/v1/engagements/{engagement_id}` |   `204` | Delete a Campaign with no current Runs |
 
 Create requires `name` and `exploration_id`; `description` is optional and may
 be null. PATCH accepts any subset of `name`, `description`, and
-`exploration_id`; unsupported fields are rejected. The response contains
-`id`, `name`, `description`, `exploration_id`, `created_at`, and `updated_at`.
-The collection's `exploration_id` query parameter is required. No pagination
-parameters are currently used by the API.
+`exploration_id`; unsupported fields are rejected. Campaign responses contain
+`id`, `name`, `description`, `exploration_id`, an `exploration` `{id,name}`
+reference, `run_count`, `created_at`, and `updated_at`. The collection accepts
+optional `exploration_id`, `limit` (1–100, default 50), and `offset` (default
+0), and returns `items`, `total`, `limit`, and `offset`. Results are ordered
+newest first by creation timestamp and ID. Exploration name and grouped Run
+count are obtained with the collection query.
+
+`GET /api/v1/explorations?eligible_for_engagement=true` returns definitions
+with a completed Exploration Run containing a company with at least one
+persisted Hypothesis. The bounded database `EXISTS` predicate is consistent
+with Run creation validation, which also requires a completed source Run and
+at least one selected Hypothesis owned by the selected company.
+
+The same eligibility contract is available on
+`GET /api/v1/explorations/{exploration_id}/runs?eligible_for_engagement=true`
+and `GET /api/v1/explorations/{exploration_id}/runs/{run_id}/companies?eligible_for_engagement=true`.
+Both return bounded page envelopes when filtered. Eligible Runs must be
+COMPLETED and contain a company with a persisted Hypothesis; eligible companies
+must belong to the specified Exploration and Run, whose status is COMPLETED,
+and have at least one Hypothesis. SQL `EXISTS` predicates enforce the criteria.
+Run items include source Research Run ID and source Campaign name; company
+items include their selectable Hypothesis count. With or without the filter,
+each collection returns the same `{items,total,limit,offset}` envelope. Both
+are paginated in SQL; the Run collection is ordered newest first by timestamp
+and ID. The default page size is 50 and the maximum is 100. Filtering is
+applied before pagination.
 
 The referenced Exploration must exist. A Campaign's `exploration_id` can
 change only when it has no current Engagement Runs; deleting every Run makes
@@ -59,6 +89,38 @@ Exploration returns `404`, and run-protected update or deletion returns `409`.
 The Campaign API does not add cascading deletes or alter the Phase 2 service
 rules.
 
+### Campaign and Run frontend behavior
+
+The implemented frontend routes are `/engagements` for paginated Campaign
+history, `/engagements/new` for creation, `/engagements/{engagement_id}` for
+Campaign details/edit/delete and paginated Run history,
+`/engagements/{engagement_id}/runs/new` for Run creation, and
+`/engagements/{engagement_id}/runs/{run_id}` for persisted Run details.
+Campaign creation selects from the server-paginated
+`eligible_for_engagement=true` Exploration collection. It does not traverse
+history or start a Run. Campaign editing changes only name and description;
+the source Exploration remains read-only in the MVP frontend. Deletion requires
+confirmation and remains subject to the Campaign's no-Runs restriction.
+
+Run creation is a dependent selection flow: one eligible Exploration Run, one
+eligible company in that Run, then one or more persisted Hypotheses for that
+company. The user can inspect linked Facts and Evidence, including source URLs
+and excerpts, before selecting Hypotheses. Changing the Run clears company and
+Hypothesis selections; changing the company clears Hypothesis selections and
+supporting content. Collection pagination does not clear the chosen source
+record. Submission is explicit through **Generate Strategies** and posts
+exactly one target with selected Hypothesis identifiers. The UI omits
+`max_strategies`, preserving the configured backend default. The canonical
+POST creates the Run and queues Strategy Generation; there is no create-only
+or separate execute call in the frontend.
+
+Run details load from the persisted nested detail endpoint and display the
+Campaign, Exploration, source Run, target company, selected Hypotheses,
+configuration, status, error and execution timestamps. Direct navigation,
+refresh, and historical navigation do not depend on browser storage. Lists use
+server-side pagination and persisted summary fields, with no per-Run fetch to
+populate history.
+
 ### Engagement Run API
 
 Run operations are nested under their Campaign:
@@ -66,7 +128,7 @@ Run operations are nested under their Campaign:
 | Method   | Path                                                | Success | Purpose                                  |
 |----------|-----------------------------------------------------|--------:|------------------------------------------|
 | `POST`   | `/api/v1/engagements/{engagement_id}/runs`          |   `201` | Create a Run and its target collection   |
-| `GET`    | `/api/v1/engagements/{engagement_id}/runs`          |   `200` | List the Campaign's Runs                 |
+| `GET`    | `/api/v1/engagements/{engagement_id}/runs`          |   `200` | Paginated Run history summaries          |
 | `GET`    | `/api/v1/engagements/{engagement_id}/runs/{run_id}` |   `200` | Retrieve a Run owned by the Campaign     |
 | `DELETE` | `/api/v1/engagements/{engagement_id}/runs/{run_id}` |   `204` | Delete a Run when lifecycle checks allow |
 
@@ -74,22 +136,30 @@ Create takes a required `targets` collection and optional `max_strategies`.
 Each target contains an `exploration_company_id` and optional
 `hypothesis_ids`; `exploration_id` is inherited through the Campaign and is
 not client-supplied. The current MVP requires exactly one target in the
-collection. The create response contains the persisted Run fields and a
-`targets` collection with each created target's `id` and
-`exploration_company_id`. Get and list return Run fields: `id`, `engagement_id`, `max_strategies`, `status`,
-`error_message`, `created_at`, `started_at`, `completed_at`, and `updated_at`.
-An existing Campaign with no Runs returns an empty list; a missing Campaign
-returns `404`.
+collection. The create response contains persisted Run fields and target
+references. Get returns the Run configuration and lifecycle/error fields plus
+the parent Campaign and Exploration references, selected source Exploration
+Run summary, persisted Targets, company identifiers/names, and selected
+Hypothesis identifiers/statements. List accepts `limit` (1–100, default 50)
+and `offset` (default 0) and returns `{items,total,limit,offset}`. Each summary
+includes Run identifier, status, source Exploration Run reference/status and
+timestamps, persisted target company identifiers/names, selected Hypothesis
+count, generated Strategy count, and Run timestamps/error information. Ordering
+is newest first by `created_at DESC, id DESC`. Counts use independent grouped
+aggregates to prevent inflation across one-to-many relationships; target and
+Hypothesis records are loaded in bounded batches. An existing Campaign with no
+Runs returns an empty page; a missing Campaign returns `404`.
 
 Conceptually, one Engagement Run owns one or more Targets. Multi-target
 execution is not implemented; the API and service currently accept exactly one
 Target per Run. Run creation validates the Campaign, observation, and
-hypothesis ownership in the existing service, then transactionally persists a
-`QUEUED` Run, its one Target, and its selected hypothesis associations. The initial
-`started_at` and `completed_at` values are null. The creation transaction
-also registers the shared execution. After commit, the route publishes
-through TaskIQ and returns `201` with the queued snapshot. Publish failures
-return `503`. Runs saved by the Phase 5A public API still have no execution
+hypothesis ownership in the application service, then transactionally persists
+a `QUEUED` Run, its one Target, and its selected hypothesis associations. The
+initial `started_at` and `completed_at` values are null. The same service
+transaction registers the shared execution; the service commits before it
+publishes through TaskIQ and returns the typed creation result. The HTTP route
+maps definitive or ambiguous publish failures to the existing `503` contract.
+Runs saved by the Phase 5A service operation still have no execution
 registration or automatic dispatch.
 
 If `max_strategies` is omitted, the service uses `ENGAGEMENT_MAX_STRATEGIES`
@@ -352,22 +422,31 @@ validation error raised for Strategies without usable roles.
 Contact Discovery routes are nested under the owning Campaign, Engagement Run,
 and Strategy. The five operations are:
 
-| Method | Path suffix                                           | Success | Behavior                                                |
-|--------|-------------------------------------------------------|--------:|---------------------------------------------------------|
-| `POST` | `/contact-discovery-runs`                             |   `201` | Create a queued history record only                     |
-| `GET`  | `/contact-discovery-runs`                             |   `200` | List runs oldest first, ordered by creation time and ID |
-| `GET`  | `/contact-discovery-runs/{discovery_run_id}`          |   `200` | Retrieve persisted lifecycle status                     |
-| `POST` | `/contact-discovery-runs/{discovery_run_id}/execute`  |   `202` | Schedule the existing run asynchronously                |
-| `GET`  | `/contact-discovery-runs/{discovery_run_id}/contacts` |   `200` | List only persisted contacts for that run               |
+| Method | Path suffix                                           | Success | Behavior                                  |
+|--------|-------------------------------------------------------|--------:|-------------------------------------------|
+| `POST` | `/contact-discovery-runs`                             |   `201` | Create a queued history record only       |
+| `GET`  | `/contact-discovery-runs`                             |   `200` | Paginated newest-first history            |
+| `GET`  | `/contact-discovery-runs/{discovery_run_id}`          |   `200` | Retrieve persisted lifecycle status       |
+| `POST` | `/contact-discovery-runs/{discovery_run_id}/execute`  |   `202` | Schedule the existing run asynchronously  |
+| `GET`  | `/contact-discovery-runs/{discovery_run_id}/contacts` |   `200` | List only persisted contacts for that run |
 
 The full route prefix is
 `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`.
 Run creation has no request body and never dispatches a task. Execution has no
 request body; it returns the run lifecycle snapshot and `workflow_execution_id`
 with a `Location` header pointing to the Run detail resource. Clients poll that
-resource for status. Collections are unpaginated, matching the existing
-Engagement API conventions. A new POST creates a distinct Run and preserves
-prior history; the same Run cannot be scheduled twice.
+resource for status. Discovery history accepts `limit` (1–100, default 50)
+and `offset` (default 0), returns `{items,total,limit,offset}`, and orders by
+`created_at DESC, id DESC`. Each item includes its persisted contact count,
+computed with a page-scoped grouped query. A new POST creates a distinct Run
+and preserves prior history; the same Run cannot be scheduled twice.
+
+Contact Discovery create and execute services own their database transactions.
+Nested Campaign, Run, Strategy, and Discovery Run ownership checks occur within
+the service transaction using the request-scoped session. Execute locks the
+Discovery Run row to prevent duplicate scheduling, commits the queued shared
+execution before TaskIQ publication, and records definitive queue rejection
+through the existing failure transition.
 
 All operations validate Campaign → Run → Strategy ownership, and run detail,
 execution, and contact reads also validate the Discovery Run's Strategy. An
@@ -547,10 +626,11 @@ Deletion uses physical deletes and explicit service-level checks:
   Discovery Run exists. It removes Strategy-Hypothesis links and the Strategy,
   preserving Exploration Hypotheses, the Target, the Run, and unrelated
   Strategies.
-- A Contact Discovery Run can be deleted only if it has no active background
-  execution and none of its contacts has saved Outreach Drafts. When allowed,
-  delete its contacts and associated records in the same controlled operation.
-- A contact can be deleted only if it has no Outreach Drafts.
+- Campaign, Engagement Run, and Strategy deletion are supported user-facing
+  operations with the guards described above. Contact Discovery Run and
+  individual Contact deletion are not exposed by the current MVP API. Internal
+  persistence cleanup and foreign-key cascade behavior do not create public
+  deletion operations or erase history through ordinary workflow actions.
 - An Outreach Draft may be deleted at any time, subject to ownership checks.
 
 Reject protected deletion attempts with HTTP `409 Conflict`. Never silently
@@ -647,9 +727,11 @@ Phase 2 domain contracts and operation DTOs are in
 `engagement_contact.py`. `src/virtual_company/services/engagement.py` and
 `engagement_contact.py` coordinate transactions, ownership checks, approval,
 and controlled deletion. `EngagementService.prepare_queued_run()` registers a
-Strategy execution through the shared repository. Campaign HTTP handling and public
+Strategy execution through the shared repository, and
+`EngagementService.create_and_schedule_run()` publishes it after the transaction
+commits. Campaign HTTP handling and public
 request/response shapes are implemented in
 `src/virtual_company/api/engagements.py` and `src/virtual_company/api/models.py`.
-The Run API calls `EngagementService.prepare_queued_run()` and publishes
-through the shared TaskIQ task after commit. The graph lives in
+The Run API calls `EngagementService.create_and_schedule_run()`; the service
+publishes through the shared TaskIQ task after commit. The graph lives in
 `src/virtual_company/workflows/engagement/graph.py`.

@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from virtual_company.config import Settings, get_settings
 from virtual_company.db.models import (
     EngagementContact,
+    EngagementOutreachDraft,
     EngagementStrategy,
     ExplorationEvidence,
     ExplorationFact,
@@ -29,6 +30,8 @@ from virtual_company.domain.engagement.contracts import (
 )
 from virtual_company.domain.engagement.dtos import (
     OutreachDraftCreate,
+    OutreachDraftFailure,
+    OutreachDraftProjection,
     OutreachGenerationBatchResult,
     OutreachGenerationContactResult,
     OutreachGenerationRequest,
@@ -44,7 +47,6 @@ from virtual_company.repositories.engagement_contact import EngagementContactRep
 from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
-from virtual_company.services.engagement_contact import EngagementContactService
 from virtual_company.workflows.engagement.prompts import (
     GENERATE_ENGAGEMENT_OUTREACH_DRAFT_PROMPT,
     generate_engagement_outreach_draft_system_prompt,
@@ -153,6 +155,24 @@ def _contact_context(contact: EngagementContact) -> dict[str, object]:
     }
 
 
+def _draft_projection(
+    draft: EngagementOutreachDraft,
+    request: OutreachGenerationRequest,
+) -> OutreachDraftProjection:
+    return OutreachDraftProjection(
+        id=draft.id,
+        contact_id=draft.engagement_contact_id,
+        contact_discovery_run_id=request.contact_discovery_run_id,
+        message_type=request.message_type,
+        channel=request.channel,
+        subject=draft.subject,
+        body=draft.body,
+        reason=draft.reason,
+        created_at=draft.created_at,
+        updated_at=draft.updated_at,
+    )
+
+
 def _bounded_prompt_context(
     strategy: EngagementStrategy,
     contact: EngagementContact,
@@ -204,10 +224,14 @@ class EngagementOutreachGenerationService:
         self._settings = settings or get_settings()
         self._contacts = EngagementContactRepository(session)
         self._strategies = EngagementStrategyRepository(session)
-        self._contact_service = EngagementContactService(session)
 
     async def generate(
-        self, request: OutreachGenerationRequest
+        self,
+        request: OutreachGenerationRequest,
+        *,
+        engagement_id: UUID | None = None,
+        engagement_run_id: UUID | None = None,
+        strategy_id: UUID | None = None,
     ) -> OutreachGenerationBatchResult:
         """Validate the complete batch, generate independently, and persist successes."""
         if (
@@ -219,6 +243,8 @@ class EngagementOutreachGenerationService:
             )
 
         async with self._session.begin():
+            if (engagement_id is None) != (engagement_run_id is None):
+                raise ValueError("Both parent identifiers must be provided together")
             discovery_run = await self._contacts.get_discovery_run(
                 request.contact_discovery_run_id
             )
@@ -228,8 +254,20 @@ class EngagementOutreachGenerationService:
                 raise EngagementConflictError(
                     "Outreach generation requires a completed Contact Discovery Run"
                 )
+            expected_strategy_id = strategy_id or discovery_run.engagement_strategy_id
+            if discovery_run.engagement_strategy_id != expected_strategy_id:
+                raise EngagementNotFoundError("Contact Discovery Run not found")
+            if engagement_id is not None and engagement_run_id is not None:
+                if not await self._strategies.exists_for_run(
+                    expected_strategy_id, engagement_run_id, engagement_id
+                ):
+                    raise EngagementNotFoundError("Engagement Strategy not found")
+            elif strategy_id is not None:
+                strategy = await self._strategies.get_by_id(strategy_id)
+                if strategy is None:
+                    raise EngagementNotFoundError("Engagement Strategy not found")
             strategy = await self._strategies.get_discovery_context(
-                discovery_run.engagement_strategy_id
+                expected_strategy_id
             )
             if strategy is None:
                 raise EngagementNotFoundError("Engagement Strategy not found")
@@ -299,31 +337,65 @@ class EngagementOutreachGenerationService:
             *(generate_one(contact_id) for contact_id in request.contact_ids)
         )
         results: list[OutreachGenerationContactResult] = []
+        drafts: list[OutreachDraftProjection] = []
+        failures: list[OutreachDraftFailure] = []
         for contact_id, item in zip(request.contact_ids, generated, strict=True):
             if isinstance(item, OutreachGenerationContactResult):
                 results.append(item)
-                continue
-            try:
-                draft = await self._contact_service.create_draft(
-                    request.contact_discovery_run_id,
-                    contact_id,
-                    OutreachDraftCreate(
-                        message_type=request.message_type,
-                        channel=request.channel,
-                        subject=item.subject,
-                        body=item.body,
-                        reason=item.reason,
-                    ),
-                )
-                results.append(
-                    OutreachGenerationContactResult(
-                        contact_id=contact_id, draft_id=draft.id
+                failures.append(
+                    OutreachDraftFailure(
+                        contact_id=contact_id,
+                        error_category=item.error_category or "generation_error",
+                        error=item.error_message
+                        or "Draft generation could not be completed.",
                     )
                 )
+                continue
+            draft_projection: OutreachDraftProjection | None = None
+            try:
+                async with self._session.begin():
+                    run = await self._contacts.get_discovery_run_for_update(
+                        request.contact_discovery_run_id
+                    )
+                    contact = await self._contacts.get_contact_for_run_for_update(
+                        contact_id, request.contact_discovery_run_id
+                    )
+                    if run is None or contact is None:
+                        raise EngagementOwnershipError(
+                            "Selected contact no longer belongs to the requested Contact Discovery Run"
+                        )
+                    draft = await self._contacts.create_draft(
+                        contact_id,
+                        OutreachDraftCreate(
+                            message_type=request.message_type,
+                            channel=request.channel,
+                            subject=item.subject,
+                            body=item.body,
+                            reason=item.reason,
+                        ),
+                    )
+                    draft_projection = _draft_projection(draft, request)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - persistence errors are summarized safely
-                results.append(_failure(contact_id, "persistence_error"))
+                failure = _failure(contact_id, "persistence_error")
+                results.append(failure)
+                failures.append(
+                    OutreachDraftFailure(
+                        contact_id=contact_id,
+                        error_category=failure.error_category or "persistence_error",
+                        error=failure.error_message
+                        or "The generated draft could not be saved.",
+                    )
+                )
+                continue
+            assert draft_projection is not None
+            results.append(
+                OutreachGenerationContactResult(
+                    contact_id=contact_id, draft_id=draft_projection.id
+                )
+            )
+            drafts.append(draft_projection)
 
         successful = sum(result.draft_id is not None for result in results)
         get_observability().event(
@@ -342,6 +414,8 @@ class EngagementOutreachGenerationService:
             successful_count=successful,
             failed_count=len(results) - successful,
             results=results,
+            drafts=drafts,
+            failures=failures,
         )
 
 

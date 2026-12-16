@@ -32,6 +32,7 @@ async def test_summary_query_counts_companies_and_joins_research_campaign():
         exploration_id=exploration_id,
         research_run_id=uuid4(),
         status="RUNNING",
+        created_at=datetime.now(UTC),
         started_at=datetime.now(UTC),
         completed_at=None,
     )
@@ -39,10 +40,13 @@ async def test_summary_query_counts_companies_and_joins_research_campaign():
     session.execute = AsyncMock(
         return_value=SimpleNamespace(all=lambda: [(run, "Campaign name", 2)])
     )
+    session.scalar = AsyncMock(return_value=1)
 
-    result = await ExplorationRunRepository(session).list_with_summary(exploration_id)
+    result = await ExplorationRunRepository(session).list_with_summary(
+        exploration_id, 50, 0
+    )
 
-    assert result == [(run, "Campaign name", 2)]
+    assert result == ([(run, "Campaign name", 2)], 1)
     statement = session.execute.await_args.args[0]
     compiled = statement.compile(dialect=postgresql.dialect())
     sql = str(compiled)
@@ -50,6 +54,26 @@ async def test_summary_query_counts_companies_and_joins_research_campaign():
     assert "JOIN campaign" in sql
     assert "LEFT OUTER JOIN exploration_company" in sql
     assert "count(exploration_company.id)" in sql
+
+
+@pytest.mark.asyncio
+async def test_eligible_run_page_uses_completed_exists_and_stable_bounded_order():
+    session = MagicMock(spec=AsyncSession)
+    session.scalar = AsyncMock(return_value=3)
+    session.execute = AsyncMock(return_value=SimpleNamespace(all=list))
+    repository = ExplorationRunRepository(session)
+
+    rows, total = await repository.list_eligible_page(uuid4(), 20, 40)
+
+    assert rows == []
+    assert total == 3
+    statement = session.execute.await_args.args[0]
+    sql = str(statement.compile(dialect=postgresql.dialect())).lower()
+    assert "exists" in sql
+    assert "exploration_run.status =" in sql
+    assert "order by exploration_run.created_at desc, exploration_run.id desc" in sql
+    assert "limit" in sql and "offset" in sql
+    assert "join (select exploration_run.id" in sql
 
 
 def _session_with_execute_result(value):

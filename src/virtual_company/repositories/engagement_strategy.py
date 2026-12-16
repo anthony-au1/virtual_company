@@ -57,7 +57,9 @@ class EngagementStrategyRepository:
     async def get_by_id(self, strategy_id: UUID) -> EngagementStrategy | None:
         return await self._session.get(EngagementStrategy, strategy_id)
 
-    async def get_discovery_context(self, strategy_id: UUID) -> EngagementStrategy | None:
+    async def get_discovery_context(
+        self, strategy_id: UUID
+    ) -> EngagementStrategy | None:
         statement = (
             select(EngagementStrategy)
             .where(EngagementStrategy.id == strategy_id)
@@ -84,7 +86,9 @@ class EngagementStrategyRepository:
         )
         return await self._session.scalar(statement)
 
-    async def get_by_id_for_update(self, strategy_id: UUID) -> EngagementStrategy | None:
+    async def get_by_id_for_update(
+        self, strategy_id: UUID
+    ) -> EngagementStrategy | None:
         statement = (
             select(EngagementStrategy)
             .where(EngagementStrategy.id == strategy_id)
@@ -122,6 +126,24 @@ class EngagementStrategyRepository:
         statement = self._strategy_for_run_statement(strategy_id, run_id, engagement_id)
         return await self._session.scalar(statement)
 
+    async def exists_for_run(
+        self, strategy_id: UUID, run_id: UUID, engagement_id: UUID
+    ) -> bool:
+        statement = select(
+            exists(
+                select(1)
+                .select_from(EngagementStrategy)
+                .join(EngagementTarget)
+                .join(EngagementRun)
+                .where(
+                    EngagementStrategy.id == strategy_id,
+                    EngagementTarget.engagement_run_id == run_id,
+                    EngagementRun.engagement_id == engagement_id,
+                )
+            )
+        )
+        return bool(await self._session.scalar(statement))
+
     async def get_by_id_for_run_for_update(
         self, strategy_id: UUID, run_id: UUID, engagement_id: UUID
     ) -> EngagementStrategy | None:
@@ -152,9 +174,9 @@ class EngagementStrategyRepository:
         )
 
     async def update_status(
-        self, strategy: EngagementStrategy, status: str
+        self, strategy: EngagementStrategy, status: EngagementStrategyStatus
     ) -> EngagementStrategy:
-        strategy.status = status
+        strategy.status = status.value
         await self._session.flush()
         return strategy
 
@@ -177,7 +199,9 @@ class EngagementStrategyRepository:
         await self._session.delete(strategy)
         await self._session.flush()
 
-    async def lock_for_targets(self, target_ids: list[UUID]) -> list[EngagementStrategy]:
+    async def lock_for_targets(
+        self, target_ids: list[UUID]
+    ) -> list[EngagementStrategy]:
         if not target_ids:
             return []
         statement = (
@@ -191,7 +215,10 @@ class EngagementStrategyRepository:
         self, target_id: UUID, approved_ids: set[UUID]
     ) -> list[EngagementStrategy]:
         approved_case = case(
-            (EngagementStrategy.id.in_(approved_ids), EngagementStrategyStatus.APPROVED.value),
+            (
+                EngagementStrategy.id.in_(approved_ids),
+                EngagementStrategyStatus.APPROVED.value,
+            ),
             else_=EngagementStrategyStatus.DISCARDED.value,
         )
         statement = (
@@ -208,7 +235,7 @@ class EngagementStrategyRepository:
         return sorted(updated, key=lambda strategy: (strategy.created_at, strategy.id))
 
     async def hypothesis_ids_for_strategy(self, strategy_id: UUID) -> set[UUID]:
-        statement = select(EngagementStrategyHypothesis.exploration_hypothesis_id).where(
-            EngagementStrategyHypothesis.engagement_strategy_id == strategy_id
-        )
+        statement = select(
+            EngagementStrategyHypothesis.exploration_hypothesis_id
+        ).where(EngagementStrategyHypothesis.engagement_strategy_id == strategy_id)
         return set(await self._session.scalars(statement))

@@ -14,6 +14,7 @@ import { ExplorationFormPage } from "@/features/exploration/components/explorati
 import { ExplorationsPage } from "@/features/exploration/components/explorations-page";
 import type {
   Exploration,
+  ExplorationPage,
   ExplorationObligation,
   ExplorationRunSummary,
 } from "@/features/exploration/api/explorations";
@@ -89,28 +90,40 @@ function obligation(description: string): ExplorationObligation {
   };
 }
 
+function explorationPage(items: Exploration[]): ExplorationPage {
+  return { items, total: items.length, limit: 50, offset: 0 };
+}
+
+function runPage(
+  items: ExplorationRunSummary[],
+): ExplorationPage<ExplorationRunSummary> {
+  return { items, total: items.length, limit: 50, offset: 0 };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mockRuns.mockResolvedValue([]);
+  mockRuns.mockResolvedValue(runPage([]));
 });
 afterEach(() => cleanup());
 
 describe("ExplorationsPage", () => {
   it("lists Explorations and links to their detail and create routes", async () => {
-    mockList.mockResolvedValue([
-      exploration(
-        "e1",
-        "Find payment companies in Australia",
-        10,
-        "Australia market scan",
-      ),
-      exploration(
-        "e2",
-        "Understand regulation in New Zealand",
-        4,
-        "New Zealand regulations",
-      ),
-    ]);
+    mockList.mockResolvedValue(
+      explorationPage([
+        exploration(
+          "e1",
+          "Find payment companies in Australia",
+          10,
+          "Australia market scan",
+        ),
+        exploration(
+          "e2",
+          "Understand regulation in New Zealand",
+          4,
+          "New Zealand regulations",
+        ),
+      ]),
+    );
     renderWithQuery(<ExplorationsPage />);
 
     expect(
@@ -163,8 +176,8 @@ describe("ExplorationsPage", () => {
       "New Zealand regulations",
     );
     mockList
-      .mockResolvedValueOnce([first, second])
-      .mockResolvedValueOnce([second]);
+      .mockResolvedValueOnce(explorationPage([first, second]))
+      .mockResolvedValueOnce(explorationPage([second]));
     let resolveDelete!: () => void;
     mockDelete.mockReturnValue(
       new Promise<void>((resolve) => {
@@ -205,7 +218,9 @@ describe("ExplorationsPage", () => {
     expect(mockDelete).toHaveBeenCalledTimes(1);
     expect(mockDelete).toHaveBeenCalledWith("e1");
     expect(mockPush).not.toHaveBeenCalled();
-    expect(client.getQueryData(explorationsQueryKey)).toHaveLength(2);
+    expect(
+      client.getQueryData<ExplorationPage>(explorationsQueryKey)?.items,
+    ).toHaveLength(2);
 
     resolveDelete();
     await waitFor(() =>
@@ -221,9 +236,11 @@ describe("ExplorationsPage", () => {
   });
 
   it("keeps the row and shows the lifecycle message when deletion returns 409", async () => {
-    mockList.mockResolvedValue([
-      exploration("e1", "Find payment companies in Australia"),
-    ]);
+    mockList.mockResolvedValue(
+      explorationPage([
+        exploration("e1", "Find payment companies in Australia"),
+      ]),
+    );
     mockDelete.mockRejectedValue(
       new ApiError("conflict", 409, { detail: "internal lifecycle detail" }),
     );
@@ -253,9 +270,11 @@ describe("ExplorationsPage", () => {
   });
 
   it("keeps the row and shows a safe error for other delete failures", async () => {
-    mockList.mockResolvedValue([
-      exploration("e1", "Find payment companies in Australia"),
-    ]);
+    mockList.mockResolvedValue(
+      explorationPage([
+        exploration("e1", "Find payment companies in Australia"),
+      ]),
+    );
     mockDelete.mockRejectedValue(new ApiError("internal detail", 500, {}));
     renderWithQuery(<ExplorationsPage />);
 
@@ -281,13 +300,13 @@ describe("ExplorationsPage", () => {
   });
 
   it("shows loading, empty, and error states", async () => {
-    let resolve!: (items: Exploration[]) => void;
+    let resolve!: (items: ExplorationPage) => void;
     mockList.mockReturnValue(new Promise((done) => (resolve = done)));
     const view = renderWithQuery(<ExplorationsPage />);
     expect(screen.getByRole("status")).toHaveTextContent(
       "Loading Explorations",
     );
-    resolve([]);
+    resolve(explorationPage([]));
     expect(await screen.findByText("No Explorations yet")).toBeInTheDocument();
     view.unmount();
 
@@ -459,8 +478,10 @@ describe("ExplorationDetailsPage", () => {
     const runs: ExplorationRunSummary[] = [
       {
         id: "exploration-run-1",
+        exploration_id: "exploration-1",
         research_run_id: "research-run-1",
         status: "RUNNING",
+        created_at: "2026-10-10T09:00:00Z",
         started_at: "2026-10-10T10:00:00Z",
         completed_at: null,
         campaign_name: "Payments research",
@@ -469,7 +490,7 @@ describe("ExplorationDetailsPage", () => {
     ];
     mockGet.mockResolvedValue(exploration());
     mockObligations.mockResolvedValue([]);
-    mockRuns.mockResolvedValue(runs);
+    mockRuns.mockResolvedValue(runPage(runs));
 
     renderWithQuery(<ExplorationDetailsPage explorationId="exploration-1" />);
 
@@ -499,15 +520,19 @@ describe("ExplorationDetailsPage", () => {
     mockGet.mockResolvedValue(exploration());
     mockObligations.mockResolvedValue([]);
     mockRuns.mockResolvedValue(
-      statuses.map((status, index) => ({
-        id: `exploration-run-${index + 1}`,
-        research_run_id: `research-run-${index + 1}`,
-        status,
-        started_at: `2026-10-10T10:0${index}:00Z`,
-        completed_at: status === "COMPLETED" ? "2026-10-10T10:10:00Z" : null,
-        campaign_name: `Research campaign ${index + 1}`,
-        selected_company_count: index + 1,
-      })),
+      runPage(
+        statuses.map((status, index) => ({
+          id: `exploration-run-${index + 1}`,
+          exploration_id: "exploration-1",
+          research_run_id: `research-run-${index + 1}`,
+          status,
+          created_at: `2026-10-10T09:00:0${index}Z`,
+          started_at: `2026-10-10T10:0${index}:00Z`,
+          completed_at: status === "COMPLETED" ? "2026-10-10T10:10:00Z" : null,
+          campaign_name: `Research campaign ${index + 1}`,
+          selected_company_count: index + 1,
+        })),
+      ),
     );
 
     renderWithQuery(<ExplorationDetailsPage explorationId="exploration-1" />);

@@ -6,7 +6,7 @@ from itertools import permutations
 from types import SimpleNamespace
 from unicodedata import normalize
 from unittest.mock import AsyncMock, MagicMock
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +18,10 @@ from virtual_company.domain.engagement.contracts import (
 )
 from virtual_company.domain.engagement.dtos import TargetRoleInput
 from virtual_company.llm import LLMRateLimitError
+from virtual_company.services.engagement_contact import (
+    EngagementContactDiscoveryDispatchError,
+    EngagementContactService,
+)
 from virtual_company.services.engagement_contact_discovery import (
     EngagementContactDiscoveryService,
     _Context,
@@ -72,6 +76,89 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     assert isinstance(configured._extraction, InstrumentedLLMProvider)
     assert configured._extraction._provider is provider
     assert configured._extraction._capture_io_override is False
+
+
+@pytest.mark.parametrize(
+    ("publication", "compensation_fails", "outcome_unknown", "compensated"),
+    [
+        ("definitive", False, False, True),
+        ("ambiguous", False, True, False),
+        ("definitive", True, False, True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_contact_discovery_scheduling_failure_classification_and_compensation(
+    monkeypatch: pytest.MonkeyPatch,
+    publication: str,
+    compensation_fails: bool,
+    outcome_unknown: bool,
+    compensated: bool,
+) -> None:
+    from redis.exceptions import ResponseError
+    from taskiq import SendTaskError
+
+    from virtual_company.repositories.workflow_execution import (
+        WorkflowExecutionRepository,
+    )
+    from virtual_company.services import (
+        engagement_contact_discovery as discovery_module,
+    )
+    from virtual_company.task_queue.tasks import execute_workflow
+
+    @asynccontextmanager
+    async def transaction():
+        yield
+
+    session = MagicMock(spec=AsyncSession)
+    session.begin = MagicMock(side_effect=transaction)
+    service = EngagementContactService(session)
+    run_id, strategy_id, execution_id = uuid4(), uuid4(), uuid4()
+    service._contacts.get_discovery_run_for_update = AsyncMock(
+        return_value=SimpleNamespace(
+            id=run_id,
+            engagement_strategy_id=strategy_id,
+            status="QUEUED",
+        )
+    )
+    service._contacts.has_contacts = AsyncMock(return_value=False)
+    service._contacts.has_execution = AsyncMock(return_value=False)
+    service._strategies.exists_for_run = AsyncMock(return_value=True)
+    service._strategies.get_discovery_context = AsyncMock(
+        return_value=SimpleNamespace(status="APPROVED", target_roles=[])
+    )
+    monkeypatch.setattr(discovery_module, "_project_context", lambda _strategy: None)
+
+    async def create_queued(_repository, _workflow_type, _run_id):
+        return SimpleNamespace(id=execution_id)
+
+    compensation_calls: list[UUID] = []
+
+    async def fail_queued(_repository, _workflow_type, failed_run_id):
+        compensation_calls.append(failed_run_id)
+        if compensation_fails:
+            raise RuntimeError("Injected compensation failure")
+        return True
+
+    monkeypatch.setattr(WorkflowExecutionRepository, "create_queued", create_queued)
+    monkeypatch.setattr(WorkflowExecutionRepository, "fail_queued", fail_queued)
+
+    async def publish(*_args):
+        if publication == "definitive":
+            error = SendTaskError()
+            error.__cause__ = ResponseError("broker rejected message")
+            raise error
+        raise TimeoutError("broker response was lost")
+
+    monkeypatch.setattr(execute_workflow, "kiq", publish)
+    with pytest.raises(EngagementContactDiscoveryDispatchError) as captured:
+        await service.schedule_discovery_run(
+            run_id,
+            strategy_id,
+            engagement_id=uuid4(),
+            engagement_run_id=uuid4(),
+        )
+    assert captured.value.outcome_unknown is outcome_unknown
+    assert len(compensation_calls) == int(compensated)
 
 ROLES = [
     TargetRoleInput(role="Chief Technology Officer", priority=1, reason="Architecture"),

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -100,6 +101,24 @@ def _install_repositories(monkeypatch, strategy, contacts, status="COMPLETED"):
                 engagement_strategy_id=uuid4(),
             )
 
+        async def get_discovery_run_for_update(self, _run_id):
+            return SimpleNamespace(id=_run_id, engagement_strategy_id=uuid4())
+
+        async def get_contact_for_run_for_update(self, contact_id, _run_id):
+            return next((item for item in contacts if item.id == contact_id), None)
+
+        async def create_draft(self, contact_id, data):
+            now = datetime.now(UTC)
+            return SimpleNamespace(
+                id=uuid4(),
+                engagement_contact_id=contact_id,
+                subject=data.subject,
+                body=data.body,
+                reason=data.reason,
+                created_at=now,
+                updated_at=now,
+            )
+
         async def get_contacts_for_run_ids(self, _run_id, requested):
             return [contact for contact in contacts if contact.id in requested]
 
@@ -110,16 +129,8 @@ def _install_repositories(monkeypatch, strategy, contacts, status="COMPLETED"):
         async def get_discovery_context(self, _strategy_id):
             return strategy
 
-    class ContactService:
-        def __init__(self, _session):
-            pass
-
-        async def create_draft(self, _run_id, contact_id, data):
-            return SimpleNamespace(id=uuid4(), contact_id=contact_id, data=data)
-
     monkeypatch.setattr(generation, "EngagementContactRepository", Contacts)
     monkeypatch.setattr(generation, "EngagementStrategyRepository", Strategies)
-    monkeypatch.setattr(generation, "EngagementContactService", ContactService)
 
 
 class FakeProvider:
@@ -172,6 +183,8 @@ async def test_generates_each_contact_independently_and_persists_reason(monkeypa
         0,
     )
     assert all(item.draft_id is not None for item in result.results)
+    assert len(result.drafts) == 2
+    assert result.successful_count == len(result.drafts)
     assert all('"approved_strategy"' in prompt for prompt in provider.prompts)
     assert all('"source_attributions"' in prompt for prompt in provider.prompts)
 
@@ -197,6 +210,37 @@ async def test_generation_partial_success_uses_safe_provider_error(monkeypatch):
     assert failed.error_category == "provider_error"
     assert failed.error_message == "Draft generation could not be completed."
     assert "private provider detail" not in failed.error_message
+    assert len(result.drafts) == len(result.failures) == 1
+
+
+@pytest.mark.asyncio
+async def test_projection_failure_is_reported_before_draft_transaction_commits(monkeypatch):
+    strategy, contacts = _context()
+    _install_repositories(monkeypatch, strategy, contacts)
+    session = SessionStub()
+    service = generation.EngagementOutreachGenerationService(
+        session, FakeProvider(session)
+    )
+
+    def fail_projection(_draft, _request):
+        assert session.active
+        raise RuntimeError("projection failed")
+
+    monkeypatch.setattr(generation, "_draft_projection", fail_projection)
+    result = await service.generate(
+        OutreachGenerationRequest(
+            contact_discovery_run_id=uuid4(),
+            contact_ids=[contacts[0].id],
+            message_type="INITIAL",
+            channel="EMAIL",
+        )
+    )
+
+    assert not session.active
+    assert (result.successful_count, result.failed_count) == (0, 1)
+    assert result.drafts == []
+    assert len(result.failures) == 1
+    assert result.failures[0].error_category == "persistence_error"
 
 
 @pytest.mark.asyncio
@@ -428,9 +472,10 @@ def test_bounded_context_removes_only_required_fact_and_keeps_hypothesis(
 
     assert context == expected
     assert len(context["selected_hypotheses"]) == 1
-    assert [fact["statement"] for fact in context["selected_hypotheses"][0]["supporting_facts"]] == [
-        "Fact 11"
-    ]
+    assert [
+        fact["statement"]
+        for fact in context["selected_hypotheses"][0]["supporting_facts"]
+    ] == ["Fact 11"]
 
 
 def test_facts_are_removed_from_lower_priority_hypothesis_first(monkeypatch):
@@ -491,10 +536,7 @@ def test_actual_limit_output_is_valid_json_and_keeps_mandatory_fields(monkeypatc
         [
             (
                 hypothesis_id,
-                [
-                    (hypothesis_id * 10 + index, "é" * 1_800)
-                    for index in range(1, 6)
-                ],
+                [(hypothesis_id * 10 + index, "é" * 1_800) for index in range(1, 6)],
             )
             for hypothesis_id in range(1, 9)
         ]
@@ -535,7 +577,9 @@ def test_context_trimming_is_deterministic_and_does_not_mutate_entities(monkeypa
     )
     monkeypatch.setattr(generation, "_MAX_CONTEXT_CHARS", 1_000_000)
     original = _build_context(strategy, contact)
-    monkeypatch.setattr(generation, "_MAX_CONTEXT_CHARS", _serialized_size(original) - 100)
+    monkeypatch.setattr(
+        generation, "_MAX_CONTEXT_CHARS", _serialized_size(original) - 100
+    )
     first = _build_context(strategy, contact)
     second = _build_context(strategy, contact)
 
