@@ -21,7 +21,7 @@ import type { ResearchRunListItem } from "@/features/research/api/research";
 const { mockPush } = vi.hoisted(() => ({ mockPush: vi.fn() }));
 
 vi.mock("next/navigation", () => ({
-  usePathname: () => "/campaigns",
+  usePathname: () => "/research",
   useRouter: () => ({ push: mockPush }),
 }));
 
@@ -138,13 +138,13 @@ describe("CampaignsPage", () => {
     expect(await screen.findByText("Australian Fintech")).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Open Australian Fintech" }),
-    ).toHaveAttribute("href", "/campaigns/campaign-a");
+    ).toHaveAttribute("href", "/research/campaigns/campaign-a");
     expect(
       screen.getByRole("link", { name: "Open AI Companies" }),
-    ).toHaveAttribute("href", "/campaigns/campaign-b");
+    ).toHaveAttribute("href", "/research/campaigns/campaign-b");
     expect(
       screen.getByRole("link", { name: "Create Campaign" }),
-    ).toHaveAttribute("href", "/campaigns/new");
+    ).toHaveAttribute("href", "/research/campaigns/new");
     expect(
       screen.getByRole("navigation", { name: "Research sections" }),
     ).toBeInTheDocument();
@@ -487,7 +487,7 @@ describe("CampaignFormPage", () => {
       }),
     );
     await waitFor(() =>
-      expect(mockPush).toHaveBeenCalledWith("/campaigns/campaign-created"),
+      expect(mockPush).toHaveBeenCalledWith("/research/campaigns/campaign-created"),
     );
   });
 
@@ -576,7 +576,7 @@ describe("CampaignDetailsPage", () => {
     ).toHaveAttribute("href", "/research/run-a2");
     expect(screen.getByRole("link", { name: "Edit Campaign" })).toHaveAttribute(
       "href",
-      "/campaigns/campaign-a/edit",
+      "/research/campaigns/campaign-a/edit",
     );
     expect(
       within(historyRows[2]).getByRole("link", {

@@ -99,9 +99,9 @@ describe("AppShell", () => {
     "/research",
     "/research/runs",
     "/research/run-123",
-    "/campaigns/new",
-    "/campaigns/campaign-123",
-    "/campaigns/campaign-123/edit",
+    "/research/campaigns/new",
+    "/research/campaigns/campaign-123",
+    "/research/campaigns/campaign-123/edit",
   ])("marks Research active at %s without marking Exploration active", async (path) => {
     pathname.value = path;
     renderShell();

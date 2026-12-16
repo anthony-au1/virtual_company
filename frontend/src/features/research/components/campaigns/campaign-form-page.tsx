@@ -117,7 +117,7 @@ export function CampaignFormPage({ campaignId }: { campaignId?: string } = {}) {
     onSuccess: (campaign) => {
       queryClient.setQueryData(campaignQueryKey(campaign.id), campaign);
       void queryClient.invalidateQueries({ queryKey: campaignsQueryKey });
-      router.push(`/campaigns/${campaign.id}`);
+      router.push(`/research/campaigns/${campaign.id}`);
     },
     onError: (error) => setServerError(apiErrorMessages(error)),
   });
@@ -184,7 +184,7 @@ export function CampaignFormPage({ campaignId }: { campaignId?: string } = {}) {
         </p>
         <Link
           className="text-primary mt-4 inline-block text-sm underline"
-          href={`/campaigns/${campaignId}`}
+          href={`/research/campaigns/${campaignId}`}
         >
           Back to Campaign
         </Link>

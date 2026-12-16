@@ -52,7 +52,7 @@ export function ResearchResultsPage({ runId }: { runId: string }) {
     });
   }, [filter, query.data?.companies, search]);
   const campaignHref = query.data?.campaign.id.trim()
-    ? `/campaigns/${encodeURIComponent(query.data.campaign.id)}`
+    ? `/research/campaigns/${encodeURIComponent(query.data.campaign.id)}`
     : "/research/runs";
 
   if (query.isPending) {

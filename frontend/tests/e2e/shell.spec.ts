@@ -29,14 +29,10 @@ test("shows the global run list at the All Runs route", async ({ page }) => {
   );
 });
 
-test("redirects the legacy Campaign list route to Research", async ({ page }) => {
-  await page.goto("/campaigns");
-
-  await expect(page).toHaveURL(/\/research$/);
-  await expect(page.getByRole("heading", { name: "Campaigns" })).toBeVisible();
-});
-
 test("keeps the mobile primary navigation usable", async ({ page }) => {
+  await page.route("**/api/backend/api/v1/workflows/availability", (route) =>
+    route.fulfill({ json: { research: true, exploration: true, engagement: true } }),
+  );
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/research");
 

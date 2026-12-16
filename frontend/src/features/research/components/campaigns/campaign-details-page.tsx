@@ -157,7 +157,7 @@ export function CampaignDetailsPage({ campaignId }: { campaignId: string }) {
               {campaign.sealed_at === null ? (
                 <Link
                   className={cn(buttonVariants({ variant: "outline" }))}
-                  href={`/campaigns/${campaignId}/edit`}
+                  href={`/research/campaigns/${campaignId}/edit`}
                 >
                   <Pencil aria-hidden="true" data-icon="inline-start" />
                   Edit Campaign

@@ -15,7 +15,9 @@ export function ResearchSectionNav() {
   const runsSelected =
     pathname === "/research/runs" ||
     pathname.startsWith("/research/runs/") ||
-    (pathname.startsWith("/research/") && pathname !== "/research/");
+    (pathname.startsWith("/research/") &&
+      pathname !== "/research/" &&
+      !pathname.startsWith("/research/campaigns/"));
   const selectedHref = runsSelected ? "/research/runs" : "/research";
 
   return (

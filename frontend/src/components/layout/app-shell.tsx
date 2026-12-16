@@ -23,8 +23,7 @@ function isNavigationItemActive(
   if (label === "Research") {
     return (
       pathname === href ||
-      pathname.startsWith(`${href}/`) ||
-      pathname.startsWith("/campaigns/")
+      pathname.startsWith(`${href}/`)
     );
   }
   return pathname === href || pathname.startsWith(`${href}/`);

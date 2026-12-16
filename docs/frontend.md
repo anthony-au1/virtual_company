@@ -17,10 +17,10 @@ App Router files in `frontend/src/app/` are thin route entry points:
 | Route                                        | Purpose                                           |
 |----------------------------------------------|---------------------------------------------------|
 | `/`                                          | Application home.                                 |
-| `/campaigns`                                 | Research campaign list.                           |
-| `/campaigns/new`                             | Campaign creation.                                |
-| `/campaigns/[campaignId]`                    | Campaign details and Research Run history/start.  |
 | `/research`                                  | Research navigation/section.                      |
+| `/research/campaigns/new`                    | Research Campaign creation.                       |
+| `/research/campaigns/[campaignId]`           | Campaign details and Research Run history/start.  |
+| `/research/campaigns/[campaignId]/edit`      | Research Campaign editing.                        |
 | `/research/runs`                             | Research Run listing.                             |
 | `/research/[runId]`                          | Research results.                                 |
 | `/explorations`                              | Exploration definitions and run history.          |
@@ -35,6 +35,10 @@ Feature-owned code is in `frontend/src/features/research/` and
 components. Shared shell/providers and UI primitives are under
 `frontend/src/components/`; transport and environment parsing are under
 `frontend/src/lib/`.
+
+The Campaign list is the Research landing page at `/research`. Campaign create,
+detail, and edit routes are nested below `/research/campaigns/`. The backend
+Campaign API remains under `/api/v1/campaigns`.
 
 Engagement Phase 8A adds a feature-owned API contract/client under
 `frontend/src/features/engagement/`, nested App Router route shells under

@@ -58,7 +58,7 @@ export function CampaignsPage() {
             Configure research criteria and review each Campaign’s run history.
           </p>
         </div>
-        <Link className={cn(buttonVariants())} href="/campaigns/new">
+        <Link className={cn(buttonVariants())} href="/research/campaigns/new">
           <Plus aria-hidden="true" data-icon="inline-start" />
           Create Campaign
         </Link>
@@ -125,7 +125,7 @@ export function CampaignsPage() {
               </p>
               <Link
                 className={cn(buttonVariants({ className: "mt-4" }))}
-                href="/campaigns/new"
+                href="/research/campaigns/new"
               >
                 <Plus aria-hidden="true" data-icon="inline-start" />
                 Create Campaign
@@ -174,7 +174,7 @@ export function CampaignsPage() {
                             <td className="max-w-72 px-4 py-3">
                               <Link
                                 className="font-medium hover:underline"
-                                href={`/campaigns/${campaign.id}`}
+                                href={`/research/campaigns/${campaign.id}`}
                               >
                                 {campaign.name}
                               </Link>
@@ -240,7 +240,7 @@ export function CampaignsPage() {
                                       variant: "ghost",
                                     }),
                                   )}
-                                  href={`/campaigns/${campaign.id}`}
+                                  href={`/research/campaigns/${campaign.id}`}
                                 >
                                   Open{" "}
                                   <ArrowRight

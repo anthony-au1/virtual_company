@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
+import type { Campaign } from "@/features/research/api/campaigns";
 import type { ResearchRunListItem } from "@/features/research/api/research";
 
-const campaign = {
+const campaign: Campaign = {
   id: "campaign-1",
   name: "Australian Fintech Research",
   description: "Find Australian fintech companies.",
@@ -117,7 +118,7 @@ async function mockRunList(page: Page, item = run) {
   );
 }
 
-async function mockCampaignDetail(page: Page, value = campaign) {
+async function mockCampaignDetail(page: Page, value: Campaign = campaign) {
   await page.route("**/api/backend/api/v1/campaigns/campaign-1", (route) =>
     route.fulfill({ json: value }),
   );
@@ -135,7 +136,7 @@ test("Research landing switches between Campaigns and All Runs", async ({
   await expect(page.getByRole("heading", { name: "Campaigns" })).toBeVisible();
   await expect(
     page.getByRole("link", { name: campaign.name, exact: true }),
-  ).toHaveAttribute("href", `/campaigns/${campaign.id}`);
+  ).toHaveAttribute("href", `/research/campaigns/${campaign.id}`);
   await page.getByRole("link", { name: "All Runs" }).click();
   await expect(page).toHaveURL(/\/research\/runs$/);
   await expect(
@@ -153,7 +154,7 @@ test("Campaign workspace shows sealed criteria and links to an active Run", asyn
   const activeRun = { ...run, status: "RUNNING", completed_at: null };
   await mockCampaignDetail(page);
   await mockRunList(page, activeRun);
-  await page.goto(`/campaigns/${campaign.id}`);
+  await page.goto(`/research/campaigns/${campaign.id}`);
 
   await expect(
     page.getByText("Research criteria are locked after the first execution."),
@@ -167,6 +168,18 @@ test("Campaign workspace shows sealed criteria and links to an active Run", asyn
   await expect(page.getByRole("link", { name: "Edit Campaign" })).toHaveCount(
     0,
   );
+});
+
+test("direct Research Campaign create and edit URLs remain available", async ({
+  page,
+}) => {
+  await page.goto("/research/campaigns/new");
+  await expect(page.getByRole("heading", { name: "Create Campaign" })).toBeVisible();
+
+  await mockCampaignDetail(page, { ...campaign, sealed_at: null });
+  await page.goto(`/research/campaigns/${campaign.id}/edit`);
+  await expect(page).toHaveURL(`/research/campaigns/${campaign.id}/edit`);
+  await expect(page.getByRole("heading", { name: "Edit Campaign" })).toBeVisible();
 });
 
 test("Campaign Run History opens the selected Run and returns to its Campaign", async ({
@@ -204,7 +217,7 @@ test("Campaign Run History opens the selected Run and returns to its Campaign", 
       },
     });
   });
-  await page.goto(`/campaigns/${campaign.id}`);
+  await page.goto(`/research/campaigns/${campaign.id}`);
 
   const runLinks = page.getByRole("link", {
     name: /View results for Research Run started/,
@@ -229,10 +242,10 @@ test("Campaign Run History opens the selected Run and returns to its Campaign", 
   });
   await expect(campaignLink).toHaveAttribute(
     "href",
-    `/campaigns/${campaign.id}`,
+    `/research/campaigns/${campaign.id}`,
   );
   await campaignLink.click();
-  await expect(page).toHaveURL(new RegExp(`/campaigns/${campaign.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/research/campaigns/${campaign.id}$`));
   await expect(
     page.getByRole("heading", { name: campaign.name }),
   ).toBeVisible();
@@ -244,7 +257,7 @@ test("View Results link is keyboard accessible on a narrow viewport", async ({
   await mockCampaignDetail(page);
   await mockRunList(page);
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`/campaigns/${campaign.id}`);
+  await page.goto(`/research/campaigns/${campaign.id}`);
 
   const link = page.getByRole("link", {
     name: /View results for Research Run started/,
@@ -274,7 +287,7 @@ test("Run Results preserve Campaign context, filtering, evidence disclosure, and
   ).toHaveAttribute("href", "/research");
   await expect(
     breadcrumbs.getByRole("link", { name: campaign.name, exact: true }),
-  ).toHaveAttribute("href", `/campaigns/${campaign.id}`);
+  ).toHaveAttribute("href", `/research/campaigns/${campaign.id}`);
   await expect(breadcrumbs.getByText("Research Run")).toHaveAttribute(
     "aria-current",
     "page",
@@ -322,7 +335,7 @@ test("deleting a Run returns to its Campaign workspace", async ({ page }) => {
 
   await page.getByRole("button", { name: "Delete run run-1" }).click();
   await page.getByRole("button", { name: "Delete Run", exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/campaigns/${campaign.id}$`));
+  await expect(page).toHaveURL(new RegExp(`/research/campaigns/${campaign.id}$`));
   await expect(
     page.getByRole("heading", { name: campaign.name }),
   ).toBeVisible();

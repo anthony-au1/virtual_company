@@ -303,7 +303,7 @@ describe("ResearchResultsPage", () => {
       within(breadcrumbs).getByRole("link", {
         name: "Australian Fintech Java Research",
       }),
-    ).toHaveAttribute("href", "/campaigns/campaign-1");
+    ).toHaveAttribute("href", "/research/campaigns/campaign-1");
     expect(within(breadcrumbs).getByText("Research Run")).toHaveAttribute(
       "aria-current",
       "page",
@@ -422,7 +422,7 @@ describe("ResearchResultsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Delete Run" }));
     await waitFor(() => expect(mockedDeleteRun).toHaveBeenCalledWith("run-a"));
     await waitFor(() =>
-      expect(mockPush).toHaveBeenCalledWith("/campaigns/campaign-1"),
+      expect(mockPush).toHaveBeenCalledWith("/research/campaigns/campaign-1"),
     );
     expect(
       client.getQueryData(researchRunResultsQueryKey("run-a")),
