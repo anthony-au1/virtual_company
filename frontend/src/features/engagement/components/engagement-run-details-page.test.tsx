@@ -1,8 +1,19 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EngagementRunDetailsPage } from "@/features/engagement/components/engagement-run-details-page";
+
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
 
 const run = {
   id: "run-1",
@@ -33,22 +44,42 @@ const run = {
     },
   ],
 };
+const strategies = [
+  {
+    id: "strategy-1",
+    engagement_target_id: "target-1",
+    status: "PROPOSED",
+    name: "Integration strategy",
+    value_proposition: "Improve integration workflows for Alpine Payments.",
+    outreach_angle: "Discuss the integration roadmap.",
+    target_roles: [],
+    reasoning: "Supported by the selected hypothesis.",
+    hypotheses: [{ id: "hyp-1", statement: "Needs integration support." }],
+    created_at: "2026-12-02T10:02:00Z",
+    updated_at: "2026-12-02T10:02:00Z",
+  },
+];
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  navigation.push.mockReset();
 });
 
 describe("Persisted Engagement Run details", () => {
   it("reconstructs source and target context from the canonical targets response", async () => {
-    const fetchSpy = vi
-      .spyOn(globalThis, "fetch")
-      .mockResolvedValue(
-        new Response(JSON.stringify(run), {
-          status: 200,
-          headers: { "content-type": "application/json" },
-        }),
-      );
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input) =>
+        new Response(
+          JSON.stringify(
+            String(input).includes("/strategies") ? strategies : run,
+          ),
+          {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          },
+        ),
+    );
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -74,11 +105,242 @@ describe("Persisted Engagement Run details", () => {
     expect(screen.getByText("Alpine Payments")).toBeInTheDocument();
     expect(screen.getByText("Needs integration support.")).toBeInTheDocument();
     expect(screen.getByText("3m 0s")).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Generated Strategies" }),
+    ).toBeInTheDocument();
+    expect(
+      await screen.findByRole("link", { name: "Integration strategy" }),
+    ).toHaveAttribute(
+      "href",
+      "/engagements/eng-1/runs/run-1/strategies/strategy-1",
+    );
     expect(fetchSpy.mock.calls[0][0]).toContain(
       "/api/v1/engagements/eng-1/runs/run-1",
     );
     expect(
       JSON.stringify(client.getQueryData(["engagement-run", "eng-1", "run-1"])),
     ).not.toContain("target_companies");
+  });
+
+  it("requires confirmation, prevents duplicate deletion, and returns to Campaign after success", async () => {
+    let finishDelete: ((response: Response) => void) | undefined;
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation((input, init) => {
+        const url = String(input);
+        if (init?.method === "DELETE") {
+          return new Promise<Response>((resolve) => {
+            finishDelete = resolve;
+          });
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify(url.includes("/strategies") ? strategies : run),
+            {
+              status: 200,
+              headers: { "content-type": "application/json" },
+            },
+          ),
+        );
+      });
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    render(
+      <QueryClientProvider client={client}>
+        <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Run" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent(
+      "Strategy or Contact Discovery history remains",
+    );
+    const confirm = within(dialog).getByRole("button", { name: "Delete Run" });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(confirm).toBeDisabled());
+    expect(
+      fetchSpy.mock.calls.filter(([, init]) => init?.method === "DELETE"),
+    ).toHaveLength(1);
+
+    finishDelete?.(new Response(null, { status: 204 }));
+    await waitFor(() =>
+      expect(navigation.push).toHaveBeenCalledWith("/engagements/eng-1"),
+    );
+    expect(invalidate).toHaveBeenCalled();
+  });
+
+  it("shows the backend conflict when Run deletion is blocked", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      if (init?.method === "DELETE") {
+        return new Response(
+          JSON.stringify({ detail: "Run has active execution" }),
+          {
+            status: 409,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      return new Response(
+        JSON.stringify(
+          String(input).includes("/strategies") ? strategies : run,
+        ),
+        {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        },
+      );
+    });
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({
+            defaultOptions: {
+              queries: { retry: false },
+              mutations: { retry: false },
+            },
+          })
+        }
+      >
+        <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
+      </QueryClientProvider>,
+    );
+
+    fireEvent.click(await screen.findByRole("button", { name: "Delete Run" }));
+    fireEvent.click(
+      within(await screen.findByRole("alertdialog")).getByRole("button", {
+        name: "Delete Run",
+      }),
+    );
+
+    expect(await screen.findByText(/execution is active/i)).toBeInTheDocument();
+    expect(navigation.push).not.toHaveBeenCalled();
+  });
+
+  it("refreshes the Strategy list when Run polling observes completion", async () => {
+    let runStatus = "RUNNING";
+    let generated = [] as typeof strategies;
+    let listCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/strategies")) {
+        listCalls += 1;
+        return new Response(JSON.stringify(generated), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ...run, status: runStatus }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    const client = new QueryClient({
+      defaultOptions: {
+        queries: { retry: false },
+        mutations: { retry: false },
+      },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText(/Strategy Generation is still running/i),
+    ).toBeInTheDocument();
+    expect(listCalls).toBe(1);
+    runStatus = "COMPLETED";
+    generated = strategies;
+    await act(async () => {
+      await client.refetchQueries({
+        queryKey: ["engagement-run", "eng-1", "run-1"],
+      });
+    });
+
+    expect(
+      await screen.findByRole("link", { name: "Integration strategy" }),
+    ).toBeInTheDocument();
+    expect(listCalls).toBeGreaterThanOrEqual(2);
+  });
+
+  it("distinguishes an empty completed Strategy result from a loading collection", async () => {
+    let resolveStrategies: ((response: Response) => void) | undefined;
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      if (String(input).endsWith("/strategies")) {
+        return new Promise<Response>((resolve) => {
+          resolveStrategies = resolve;
+        });
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify(run), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("Loading Strategies…")).toBeInTheDocument();
+    resolveStrategies?.(
+      new Response(JSON.stringify([]), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+    expect(
+      await screen.findByText("No Strategies were generated for this Run."),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a retryable error when the Strategy collection cannot be loaded", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/strategies")) {
+        return new Response(
+          JSON.stringify({ detail: "Temporary Strategy API failure" }),
+          {
+            status: 503,
+            headers: { "content-type": "application/json" },
+          },
+        );
+      }
+      return new Response(JSON.stringify(run), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByRole("heading", {
+        name: "Strategies could not be loaded",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("Temporary Strategy API failure"),
+    ).toBeInTheDocument();
   });
 });

@@ -32,6 +32,8 @@ describe("Engagement API", () => {
         { exploration_company_id: "company-1", hypothesis_ids: ["hyp-1"] },
       ],
     });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
+    await api.deleteEngagementRun("campaign/1", "run/1");
 
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
       "/api/backend/api/v1/engagements?exploration_id=exploration%2F1",
@@ -42,6 +44,7 @@ describe("Engagement API", () => {
       "/api/backend/api/v1/engagements/campaign%2F1/runs?limit=25&offset=50",
       "/api/backend/api/v1/engagements/campaign%2F1/runs/run%2F1",
       "/api/backend/api/v1/engagements/campaign%2F1/runs",
+      "/api/backend/api/v1/engagements/campaign%2F1/runs/run%2F1",
     ]);
     expect(fetchMock.mock.calls[7]?.[1]).toEqual(
       expect.objectContaining({
@@ -53,6 +56,7 @@ describe("Engagement API", () => {
         }),
       }),
     );
+    expect(fetchMock.mock.calls[8]?.[1]?.method).toBe("DELETE");
   });
 
   it("preserves nested strategy, discovery, contact, and draft resource identifiers", async () => {

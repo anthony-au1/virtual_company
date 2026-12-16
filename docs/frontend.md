@@ -33,7 +33,8 @@ App Router files in `frontend/src/app/` are thin route entry points:
 | `/engagements/new`                           | Create a Campaign from eligible Explorations.      |
 | `/engagements/[engagementId]`                | Campaign details, edit/delete, and Run history.    |
 | `/engagements/[engagementId]/runs/new`       | Select source Run, one company, and Hypotheses.    |
-| `/engagements/[engagementId]/runs/[runId]`   | Persisted Run status, source, target, and details. |
+| `/engagements/[engagementId]/runs/[runId]`   | Persisted Run status, Strategies, and Run deletion. |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]` | Strategy details and lifecycle management. |
 
 Feature-owned code is in `frontend/src/features/research/` and
 `frontend/src/features/exploration/`, each with API clients, query keys, and
@@ -47,9 +48,10 @@ Campaign API remains under `/api/v1/campaigns`.
 
 Engagement uses a feature-owned typed API client, page-scoped React Query keys,
 and the canonical route hierarchy under `frontend/src/app/engagements/`.
-Campaign history, creation, detail/edit/delete, Run history/creation, and
-persisted Run details are implemented. The nested Strategy, Contact Discovery,
-and Outreach Draft route shells remain for later phases.
+Campaign history, creation, detail/edit/delete, Run history/creation and
+details, generated Strategy listing and details, and Strategy lifecycle and
+deletion actions are implemented. Contact Discovery and Outreach Draft route
+shells remain for later phases.
 
 The Exploration collection client uses the backend `items/total/limit/offset`
 envelope. Its `eligible_for_engagement` option applies the backend's persisted
@@ -68,6 +70,14 @@ The client omits `max_strategies` so the backend setting remains authoritative.
 Run details load persisted source, target, Hypothesis, status and timestamp
 data directly from the detail endpoint, including on refresh or direct URL
 access; no browser storage or per-row follow-up request is used.
+The Run Details page loads its Strategy collection with one nested collection
+request, polls it while the Run is nonterminal, and invalidates that collection
+when Run polling observes a terminal transition. Strategy details load from the
+nested persisted endpoint. PROPOSED Strategies can be approved or discarded;
+discard and deletion require confirmation. Strategy approval does not create or
+execute Contact Discovery. Run and Strategy deletion confirmations preserve
+backend dependency guards and display HTTP 409 conflicts; successful deletes
+refresh affected Campaign, Run, and Strategy queries and navigate to the parent.
 
 ## API communication and state
 
@@ -110,9 +120,10 @@ Hypotheses, Facts, and Evidence are fetched only after selecting one company.
 Campaign editing keeps the Exploration association read-only. Campaign
 deletion is confirmed and remains guarded when Runs exist.
 
-Phase 8B.3 implements the Campaign and Run creation journey only. Full
-Strategy review and management, Contact Discovery pages, and Outreach Draft
-generation/editing remain subsequent Phase 8C, 8D, and 8E work respectively.
+Phase 8B.3 implements Campaign and Run creation and persisted Run details.
+Phase 8C adds Strategy review, details, approval/discard/deletion, and guarded
+Run deletion. Contact Discovery pages and Outreach Draft generation/editing
+remain subsequent Phase 8D and 8E work respectively.
 
 Shared timestamps use `formatDate` in the local timezone, preserve source
 timestamps, and show missing or invalid values as an em dash. `formatDuration`

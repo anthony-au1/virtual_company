@@ -1,18 +1,39 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, RefreshCw } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { UseQueryResult } from "@tanstack/react-query";
+import { ArrowLeft, RefreshCw, Trash2 } from "lucide-react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
-import { getEngagementRun } from "@/features/engagement/api/engagements";
-import { engagementRunQueryKey } from "@/features/engagement/query-keys";
+import {
+  deleteEngagementRun,
+  getEngagementRun,
+  listEngagementStrategies,
+  type EngagementRunStatus,
+  type EngagementStrategy,
+} from "@/features/engagement/api/engagements";
+import {
+  engagementCampaignQueryKey,
+  engagementCampaignsRootQueryKey,
+  engagementRunQueryKey,
+  engagementRunsQueryKey,
+  engagementRunsRootQueryKey,
+  engagementStrategiesQueryKey,
+  engagementStrategiesRootQueryKey,
+} from "@/features/engagement/query-keys";
 import {
   PageHeader,
   RetryPanel,
   RunStatus,
+  StrategyStatus,
 } from "@/features/engagement/components/shared";
 import { formatDate, formatDuration } from "@/lib/format-date";
+import { apiErrorMessages, ApiError } from "@/lib/api/client";
+import { buttonVariants } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
 
 export function EngagementRunDetailsPage({
   campaignId,
@@ -21,6 +42,10 @@ export function EngagementRunDetailsPage({
   campaignId: string;
   runId: string;
 }) {
+  const router = useRouter();
+  const queryClient = useQueryClient();
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const submitLock = useRef(false);
   const query = useQuery({
     queryKey: engagementRunQueryKey(campaignId, runId),
     queryFn: () => getEngagementRun(campaignId, runId),
@@ -32,6 +57,54 @@ export function EngagementRunDetailsPage({
         )
         ? 2500
         : false;
+    },
+  });
+  const run = query.data;
+  const strategiesQuery = useQuery({
+    queryKey: engagementStrategiesQueryKey(campaignId, runId),
+    queryFn: () => listEngagementStrategies(campaignId, runId),
+    enabled: query.isSuccess,
+    refetchInterval: run && !isTerminal(run.status) ? 2500 : false,
+  });
+  const previousRunStatus = useRef<EngagementRunStatus | undefined>(undefined);
+  useEffect(() => {
+    if (
+      run &&
+      previousRunStatus.current !== undefined &&
+      !isTerminal(previousRunStatus.current) &&
+      isTerminal(run.status)
+    ) {
+      void queryClient.invalidateQueries({
+        queryKey: engagementStrategiesQueryKey(campaignId, runId),
+      });
+      void queryClient.invalidateQueries({
+        queryKey: engagementRunsRootQueryKey,
+      });
+    }
+    if (run) previousRunStatus.current = run.status;
+  }, [campaignId, queryClient, run, runId]);
+  const deleteMutation = useMutation({
+    mutationFn: () => deleteEngagementRun(campaignId, runId),
+    onSuccess: async () => {
+      setConfirmingDelete(false);
+      queryClient.removeQueries({
+        queryKey: engagementRunQueryKey(campaignId, runId),
+      });
+      await Promise.all([
+        queryClient.invalidateQueries({
+          queryKey: engagementCampaignQueryKey(campaignId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: engagementCampaignsRootQueryKey,
+        }),
+        queryClient.invalidateQueries({
+          queryKey: engagementRunsQueryKey(campaignId),
+        }),
+        queryClient.invalidateQueries({
+          queryKey: engagementStrategiesRootQueryKey,
+        }),
+      ]);
+      router.push(`/engagements/${campaignId}`);
     },
   });
 
@@ -61,7 +134,17 @@ export function EngagementRunDetailsPage({
       </section>
     );
 
-  const run = query.data;
+  if (!run) {
+    return (
+      <p
+        role="status"
+        className="text-muted-foreground mx-auto max-w-5xl rounded-lg border p-8 text-center text-sm"
+      >
+        Loading persisted Run…
+      </p>
+    );
+  }
+
   const duration = formatDuration(run.started_at, run.completed_at);
   return (
     <section className="mx-auto max-w-5xl" aria-labelledby="page-title">
@@ -77,13 +160,26 @@ export function EngagementRunDetailsPage({
         title={`Run ${run.id.slice(0, 8)}`}
         description="This page is reconstructed from persisted Engagement and Exploration records and works on direct links and browser refresh."
         actions={
-          <Button
-            onClick={() => void query.refetch()}
-            size="sm"
-            variant="outline"
-          >
-            <RefreshCw aria-hidden="true" data-icon="inline-start" /> Refresh
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            <Button
+              onClick={() => void query.refetch()}
+              size="sm"
+              variant="outline"
+            >
+              <RefreshCw aria-hidden="true" data-icon="inline-start" /> Refresh
+            </Button>
+            <Button
+              disabled={deleteMutation.isPending}
+              onClick={() => {
+                deleteMutation.reset();
+                setConfirmingDelete(true);
+              }}
+              size="sm"
+              variant="destructive"
+            >
+              <Trash2 aria-hidden="true" data-icon="inline-start" /> Delete Run
+            </Button>
+          </div>
         }
       />
 
@@ -270,7 +366,212 @@ export function EngagementRunDetailsPage({
           ))}
         </div>
       </section>
+
+      <EngagementStrategiesSection
+        campaignId={campaignId}
+        runId={runId}
+        status={run.status}
+        query={strategiesQuery}
+      />
+
+      {confirmingDelete ? (
+        <div className="bg-background/70 fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm">
+          <section
+            aria-labelledby="delete-engagement-run-title"
+            aria-modal="true"
+            className="bg-background w-full max-w-md rounded-lg border p-5 shadow-lg"
+            role="alertdialog"
+          >
+            <h2 id="delete-engagement-run-title" className="font-semibold">
+              Delete Engagement Run?
+            </h2>
+            <p className="text-muted-foreground mt-2 text-sm">
+              Runs cannot be deleted while execution is active or while any
+              Strategy or Contact Discovery history remains. No related records
+              will be cascade-deleted.
+            </p>
+            {deleteMutation.isError ? (
+              <MutationError error={deleteMutation.error} resource="Run" />
+            ) : null}
+            <div className="mt-5 flex justify-end gap-2">
+              <Button
+                disabled={deleteMutation.isPending}
+                onClick={() => setConfirmingDelete(false)}
+                variant="outline"
+              >
+                Cancel
+              </Button>
+              <Button
+                disabled={deleteMutation.isPending}
+                onClick={() => {
+                  if (submitLock.current || deleteMutation.isPending) return;
+                  submitLock.current = true;
+                  deleteMutation.mutate(undefined, {
+                    onSettled: () => {
+                      submitLock.current = false;
+                    },
+                  });
+                }}
+                variant="destructive"
+              >
+                {deleteMutation.isPending ? "Deleting…" : "Delete Run"}
+              </Button>
+            </div>
+          </section>
+        </div>
+      ) : null}
     </section>
+  );
+}
+
+type StrategyListQuery = UseQueryResult<EngagementStrategy[], Error>;
+
+function EngagementStrategiesSection({
+  campaignId,
+  runId,
+  status,
+  query,
+}: {
+  campaignId: string;
+  runId: string;
+  status: EngagementRunStatus;
+  query: StrategyListQuery;
+}) {
+  const running = !isTerminal(status);
+  return (
+    <section
+      className="mt-5 overflow-hidden rounded-lg border"
+      aria-labelledby="strategies-title"
+    >
+      <div className="border-b px-4 py-3">
+        <h2 id="strategies-title" className="font-semibold">
+          Generated Strategies
+        </h2>
+        <p className="text-muted-foreground mt-1 text-xs">
+          Strategy Generation follows Run creation and does not start Contact
+          Discovery.
+        </p>
+      </div>
+      {query.isPending ? (
+        <p className="text-muted-foreground p-5 text-sm" role="status">
+          Loading Strategies…
+        </p>
+      ) : query.isError && !query.data ? (
+        <div className="p-4">
+          <RetryPanel
+            title="Strategies could not be loaded"
+            message={query.error.message}
+            onRetry={() => void query.refetch()}
+          />
+        </div>
+      ) : query.data.length === 0 ? (
+        <p className="text-muted-foreground p-5 text-sm">
+          {running
+            ? "Strategy Generation is still running. Strategies will refresh automatically."
+            : "No Strategies were generated for this Run."}
+        </p>
+      ) : (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[850px] text-left text-sm">
+            <thead className="bg-muted/50 text-muted-foreground border-b text-xs">
+              <tr>
+                <th className="px-3 py-3 font-medium" scope="col">
+                  Strategy
+                </th>
+                <th className="px-3 py-3 font-medium" scope="col">
+                  Status
+                </th>
+                <th className="px-3 py-3 font-medium" scope="col">
+                  Value proposition
+                </th>
+                <th className="px-3 py-3 font-medium" scope="col">
+                  Created At
+                </th>
+                <th className="px-3 py-3 font-medium" scope="col">
+                  Updated At
+                </th>
+                <th className="px-3 py-3 font-medium" scope="col">
+                  Actions
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {query.data.map((strategy) => (
+                <tr className="hover:bg-muted/20" key={strategy.id}>
+                  <td className="px-3 py-3 font-medium">
+                    <Link
+                      className="text-primary hover:underline"
+                      href={`/engagements/${campaignId}/runs/${runId}/strategies/${strategy.id}`}
+                    >
+                      {strategy.name}
+                    </Link>
+                  </td>
+                  <td className="px-3 py-3">
+                    <StrategyStatus status={strategy.status} />
+                  </td>
+                  <td className="text-muted-foreground max-w-sm truncate px-3 py-3">
+                    {strategy.value_proposition}
+                  </td>
+                  <td className="px-3 py-3 whitespace-nowrap">
+                    {formatDate(strategy.created_at)}
+                  </td>
+                  <td className="px-3 py-3 whitespace-nowrap">
+                    {formatDate(strategy.updated_at)}
+                  </td>
+                  <td className="px-3 py-3">
+                    <Link
+                      className={cn(
+                        buttonVariants({ variant: "outline", size: "sm" }),
+                      )}
+                      href={`/engagements/${campaignId}/runs/${runId}/strategies/${strategy.id}`}
+                    >
+                      View
+                    </Link>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {query.isRefetchError ? (
+        <p className="text-destructive border-t p-3 text-xs" role="alert">
+          Latest Strategy status could not be refreshed. Showing the last
+          available results.
+        </p>
+      ) : null}
+    </section>
+  );
+}
+
+function MutationError({
+  error,
+  resource,
+}: {
+  error: unknown;
+  resource: string;
+}) {
+  const conflict = error instanceof ApiError && error.status === 409;
+  return (
+    <div className="mt-3" role="alert">
+      {conflict ? (
+        <p className="text-sm font-medium">
+          This {resource} has dependent workflow history or its state changed.
+          Refresh the page and resolve the dependency before retrying.
+        </p>
+      ) : null}
+      <ul className="text-destructive mt-1 space-y-1 text-sm">
+        {apiErrorMessages(error).map((message, index) => (
+          <li key={`${index}-${message}`}>{message}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function isTerminal(status: EngagementRunStatus): boolean {
+  return ["COMPLETED", "PARTIALLY_COMPLETED", "FAILED", "CANCELLED"].includes(
+    status,
   );
 }
 

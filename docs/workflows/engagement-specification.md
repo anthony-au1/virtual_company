@@ -9,8 +9,9 @@ its REST API. Phase 7A implements the Outreach Generation service. Phase 8B.1
 and 8B.2 implement the canonical paginated APIs and corrections. Phase 8B.3
 implements Engagement Campaign management, paginated Run history, eligible
 source selection, Run creation, and persisted Run details in the frontend.
-Strategy management, Contact Discovery, and Outreach Draft frontend pages
-remain subsequent phases.
+Phase 8C implements Run Strategy listing and persisted Strategy details,
+Strategy approve/discard/delete actions, and guarded Engagement Run deletion.
+Contact Discovery and Outreach Draft frontend pages remain subsequent phases.
 This document is authoritative for Engagement business behavior. The original
 Phase 8B frontend implementation was discarded before Phase 8B.1; its
 implementation report is historical and superseded by the current typed API
@@ -120,6 +121,20 @@ configuration, status, error and execution timestamps. Direct navigation,
 refresh, and historical navigation do not depend on browser storage. Lists use
 server-side pagination and persisted summary fields, with no per-Run fetch to
 populate history.
+
+Run details include a generated Strategy table and poll its collection while
+Strategy Generation is active. A terminal Run transition refreshes the Strategy
+collection so results generated before completion appear without a page
+reload. Strategy rows show persisted status, value proposition preview, and
+creation/update timestamps and link to
+`/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`. Strategy
+details display persisted content, target roles, reasoning, Hypotheses, and
+timestamps, with breadcrumbs to the Campaign and Run. Only `PROPOSED`
+Strategies expose Approve and Discard; Discard and Delete require confirmation.
+Approval does not create or execute Contact Discovery. Strategy and Run
+deletion retain backend history and active-execution guards; HTTP 409 responses
+are shown to the user. Successful deletion refreshes affected Campaign, Run,
+and Strategy data and returns to the parent Run or Campaign.
 
 ### Engagement Run API
 

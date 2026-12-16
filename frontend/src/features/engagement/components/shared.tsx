@@ -92,6 +92,20 @@ export function RunStatus({ status }: { status: string }) {
   );
 }
 
+export function StrategyStatus({ status }: { status: string }) {
+  const tone =
+    status === "APPROVED"
+      ? "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+      : status === "DISCARDED"
+        ? "bg-muted text-muted-foreground"
+        : "bg-amber-500/10 text-amber-700 dark:text-amber-300";
+  return (
+    <Badge className={tone} variant="secondary">
+      {status}
+    </Badge>
+  );
+}
+
 export function Unavailable({ value }: { value: string | null }) {
   return <time>{formatDate(value)}</time>;
 }
