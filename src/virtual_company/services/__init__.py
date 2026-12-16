@@ -62,6 +62,8 @@ _EXPORT_MODULES = {
     "ResearchResultsService": "virtual_company.services.research_results",
     "ResearchRunNotFoundError": "virtual_company.services.research_results",
     "ResearchService": "virtual_company.services.research",
+    "WorkflowAvailability": "virtual_company.services.workflow_availability",
+    "WorkflowAvailabilityService": "virtual_company.services.workflow_availability",
     "create_configured_exploration_query_generator": "virtual_company.services.exploration_query_generator",
     "create_configured_exploration_fetch_service": "virtual_company.services.exploration_fetch",
     "create_configured_exploration_evidence_extractor": "virtual_company.services.exploration_evidence_extractor",

@@ -46,8 +46,6 @@ test("keeps the mobile primary navigation usable", async ({ page }) => {
   await expect(
     primaryNav.getByRole("link", { name: "Explorations" }),
   ).toBeVisible();
-  await expect(primaryNav.getByText("Leads")).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
+  await expect(primaryNav.locator("li")).toHaveCount(3);
+  await expect(primaryNav.getByText("Leads")).toHaveCount(0);
 });

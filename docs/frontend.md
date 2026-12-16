@@ -36,6 +36,13 @@ components. Shared shell/providers and UI primitives are under
 `frontend/src/components/`; transport and environment parsing are under
 `frontend/src/lib/`.
 
+Engagement Phase 8A adds a feature-owned API contract/client under
+`frontend/src/features/engagement/`, nested App Router route shells under
+`frontend/src/app/engagements/`, and a backend workflow availability query
+shared by the shell. The route shells preserve campaign, run, strategy,
+discovery-run, and draft identifiers and breadcrumbs; full management pages
+are subsequent work.
+
 ## API communication and state
 
 Browser requests go through the same-origin `/api/backend` proxy configured by
@@ -45,6 +52,35 @@ shapes. Backend Pydantic DTO/OpenAPI contracts are the source of truth; avoid
 manually diverging large result types. TanStack Query stores result/status
 queries, polls active runs, and invalidates relevant state after mutations.
 Transient form inputs remain component state where appropriate.
+
+### Workflow availability and Engagement
+
+The shell reads `/api/v1/workflows/availability` through a shared TanStack
+Query. The backend evaluates completed, qualified Research results and
+completed Exploration runs with at least one hypothesis using two `EXISTS`
+predicates in one request behind the workflow availability service. Research
+is always available. Exploration and
+Engagement are enabled only when their respective eligibility checks succeed.
+While the query is pending or has failed, the links remain disabled with
+distinct checking and retryable error states; failure is not presented as
+confirmed ineligibility. Availability gates navigation to new workflow
+surfaces only. Existing nested Engagement history routes remain directly
+addressable.
+
+Engagement API types mirror `src/virtual_company/api/models.py`; API methods
+preserve the nested `/api/v1/engagements/{engagement_id}/runs/...` hierarchy.
+Engagement Run creation queues strategy generation as part of the existing
+POST; Contact Discovery has separate create and execute calls. Outreach draft
+generation is synchronous and uses a 300-second client abort bound for the
+backend's bounded 60-second-per-contact provider work (maximum ten contacts,
+concurrency three). The shared API client does not retry; draft generation is
+not invoked by data fetching.
+
+Shared timestamps use `formatDate` in the local timezone, preserve source
+timestamps, and show missing or invalid values as an em dash. `formatDuration`
+uses only execution start and completion timestamps and returns no duration
+when either is missing or the interval is inconsistent. Historical lists
+should order newest first with a deterministic ID tie-breaker.
 
 ## Research journey
 

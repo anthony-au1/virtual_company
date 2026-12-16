@@ -20,6 +20,7 @@ from virtual_company.services import (
     ResearchEvidenceService,
     ResearchResultsService,
     ResearchService,
+    WorkflowAvailabilityService,
     create_configured_obligation_generator,
 )
 from virtual_company.services.engagement_contact import EngagementContactService
@@ -89,6 +90,13 @@ def get_research_results_service(
 ) -> ResearchResultsService:
     """Build the product-facing research results service."""
     return ResearchResultsService(session)
+
+
+def get_workflow_availability_service(
+    session: SessionDependency,
+) -> WorkflowAvailabilityService:
+    """Build the service that evaluates workflow creation availability."""
+    return WorkflowAvailabilityService(session)
 
 
 def get_llm_provider() -> LLMProvider:

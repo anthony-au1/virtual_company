@@ -134,6 +134,14 @@ class EngagementResponse(BaseModel):
     updated_at: datetime
 
 
+class WorkflowAvailabilityResponse(BaseModel):
+    """Workflow availability flags returned by the cross-workflow endpoint."""
+
+    research: bool
+    exploration: bool
+    engagement: bool
+
+
 class EngagementRunCreateRequest(BaseModel):
     """Request body for creating an Engagement Run under a Campaign."""
 

@@ -10,6 +10,7 @@ from virtual_company.api.exception_handlers import register_exception_handlers
 from virtual_company.api.explorations import router as explorations_router
 from virtual_company.api.research_companies import router as companies_router
 from virtual_company.api.research_runs import router as research_runs_router
+from virtual_company.api.workflows import router as workflows_router
 from virtual_company.config import get_settings
 from virtual_company.db.session import session_factory
 from virtual_company.task_queue.broker import broker
@@ -55,6 +56,7 @@ app.include_router(engagements_router)
 app.include_router(explorations_router)
 app.include_router(companies_router)
 app.include_router(research_runs_router)
+app.include_router(workflows_router)
 
 
 @app.get("/health")

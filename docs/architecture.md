@@ -36,7 +36,9 @@ delivery as durable workflow state. See [Workflow execution](workflow-execution.
   routers, and controls lifespan startup/shutdown.
 - `src/virtual_company/api/` defines HTTP routes, request/response schemas, and
   dependency wiring. `dependencies.py` supplies sessions and service/provider
-  dependencies.
+  dependencies. `workflows.py` exposes compact cross-workflow availability
+  through `WorkflowAvailabilityService`; its repository evaluates bounded
+  `EXISTS` predicates rather than loading workflow history.
 - `src/virtual_company/services/` coordinates business operations and
   validation; workflow-specific orchestration is in `workflows/`.
 - `src/virtual_company/repositories/` contains SQLAlchemy persistence access.
