@@ -31,5 +31,55 @@ export const engagementStrategyQueryKey = (
   strategyId: string,
 ) => [...engagementStrategiesQueryKey(campaignId, runId), strategyId] as const;
 
+export const contactDiscoveryRunsRootQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+) => ["contact-discovery-runs", campaignId, runId, strategyId] as const;
+export const contactDiscoveryRunsHistoryRootQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+) =>
+  [
+    ...contactDiscoveryRunsRootQueryKey(campaignId, runId, strategyId),
+    "history",
+  ] as const;
+export const contactDiscoveryRunsQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+  limit = 25,
+  offset = 0,
+) =>
+  [
+    ...contactDiscoveryRunsHistoryRootQueryKey(campaignId, runId, strategyId),
+    limit,
+    offset,
+  ] as const;
+export const contactDiscoveryRunQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+  discoveryRunId: string,
+) =>
+  [
+    ...contactDiscoveryRunsRootQueryKey(campaignId, runId, strategyId),
+    discoveryRunId,
+  ] as const;
+export const contactDiscoveryContactsQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+  discoveryRunId: string,
+) =>
+  [
+    "contact-discovery-contacts",
+    campaignId,
+    runId,
+    strategyId,
+    discoveryRunId,
+  ] as const;
+
 export const eligibleExplorationsQueryKey = (limit = 50, offset = 0) =>
   ["eligible-engagement-explorations", limit, offset] as const;

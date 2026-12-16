@@ -115,6 +115,32 @@ describe("Engagement API", () => {
     expect(fetchMock.mock.calls[14]?.[1]?.method).toBe("DELETE");
   });
 
+  it("uses the persisted Contact Discovery lifecycle endpoints", async () => {
+    const fetchMock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async () => jsonResponse({}));
+    await api.createContactDiscoveryRun("e", "r", "s");
+    await api.listContactDiscoveryRuns("e", "r", "s", {
+      limit: 25,
+      offset: 25,
+    });
+    await api.getContactDiscoveryRun("e", "r", "s", "d");
+    await api.executeContactDiscoveryRun("e", "r", "s", "d");
+    await api.listDiscoveredContacts("e", "r", "s", "d");
+
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      "/api/backend/api/v1/engagements/e/runs/r/strategies/s/contact-discovery-runs",
+      "/api/backend/api/v1/engagements/e/runs/r/strategies/s/contact-discovery-runs?limit=25&offset=25",
+      "/api/backend/api/v1/engagements/e/runs/r/strategies/s/contact-discovery-runs/d",
+      "/api/backend/api/v1/engagements/e/runs/r/strategies/s/contact-discovery-runs/d/execute",
+      "/api/backend/api/v1/engagements/e/runs/r/strategies/s/contact-discovery-runs/d/contacts",
+    ]);
+    expect(fetchMock.mock.calls[0]?.[1]).toEqual(
+      expect.objectContaining({ method: "POST", body: undefined }),
+    );
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe("POST");
+  });
+
   it("returns the full partial-success generation response and propagates HTTP errors", async () => {
     const generation = {
       contact_discovery_run_id: "d",

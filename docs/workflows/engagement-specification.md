@@ -11,7 +11,9 @@ implements Engagement Campaign management, paginated Run history, eligible
 source selection, Run creation, and persisted Run details in the frontend.
 Phase 8C implements Run Strategy listing and persisted Strategy details,
 Strategy approve/discard/delete actions, and guarded Engagement Run deletion.
-Contact Discovery and Outreach Draft frontend pages remain subsequent phases.
+Phase 8D implements Contact Discovery history, explicit Run creation and
+execution, and persisted Run/contact details in the frontend. Outreach Draft
+frontend functionality remains Phase 8E.
 This document is authoritative for Engagement business behavior. The original
 Phase 8B frontend implementation was discarded before Phase 8B.1; its
 implementation report is historical and superseded by the current typed API
@@ -351,6 +353,15 @@ reopening operation. Only `APPROVED` Strategies can start Contact Discovery.
 Approval does not alter Engagement Run status and does not automatically start
 Contact Discovery. Explicit Strategy deletion is a separate operation subject
 to the downstream-history guard described above.
+
+The frontend presents Contact Discovery history on Strategy Details for all
+Strategy statuses. Only an APPROVED Strategy is offered Run creation, and a
+created Run must be explicitly executed. Each search is a separate persisted
+Run; reopening or refreshing its details never starts or retries discovery.
+The details view polls persisted Run status while it is nonterminal, then
+refreshes the final contact collection. It displays contacts and persisted
+source URLs/descriptions without triggering additional searches. The API does
+not currently provide source excerpts beyond those descriptions.
 
 ### Contact Discovery
 

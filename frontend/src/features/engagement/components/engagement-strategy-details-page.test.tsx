@@ -57,6 +57,14 @@ function jsonResponse(payload: unknown, status = 200) {
   });
 }
 
+const emptyDiscoveryHistory = { items: [], total: 0, limit: 25, offset: 0 };
+
+function routePayload(input: RequestInfo | URL, fallback: unknown) {
+  const url = String(input);
+  if (url.includes("/contact-discovery-runs?")) return emptyDiscoveryHistory;
+  return url.includes("/strategies/strategy-1") ? strategy : fallback;
+}
+
 function renderPage() {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -84,11 +92,7 @@ describe("Persisted Engagement Strategy details", () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (input) =>
-        jsonResponse(
-          String(input).includes("/runs/run-1/strategies/strategy-1")
-            ? strategy
-            : run,
-        ),
+        jsonResponse(routePayload(input, run)),
       );
     renderPage();
 
@@ -110,7 +114,7 @@ describe("Persisted Engagement Strategy details", () => {
       "href",
       "/engagements/eng-1/runs/run-1",
     );
-    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy).toHaveBeenCalledTimes(3);
   });
 
   it("approves a proposed Strategy, invalidates related queries, and hides lifecycle actions", async () => {
@@ -124,6 +128,8 @@ describe("Persisted Engagement Strategy details", () => {
           current = updated;
           return jsonResponse(updated);
         }
+        if (url.includes("/contact-discovery-runs?"))
+          return jsonResponse(emptyDiscoveryHistory);
         if (url.endsWith("/strategies/strategy-1"))
           return jsonResponse(current);
         if (url.endsWith("/strategies")) return jsonResponse([current]);
@@ -160,9 +166,7 @@ describe("Persisted Engagement Strategy details", () => {
           409,
         );
       }
-      return jsonResponse(
-        url.includes("/strategies/strategy-1") ? strategy : run,
-      );
+      return jsonResponse(routePayload(input, run));
     });
     renderPage();
 
@@ -187,6 +191,8 @@ describe("Persisted Engagement Strategy details", () => {
           409,
         );
       }
+      if (url.includes("/contact-discovery-runs?"))
+        return jsonResponse(emptyDiscoveryHistory);
       if (url.endsWith("/strategies/strategy-1") && !url.includes("/approve")) {
         return jsonResponse(strategy);
       }
@@ -224,6 +230,8 @@ describe("Persisted Engagement Strategy details", () => {
           return new Promise<Response>((resolve) => {
             finishDelete = resolve;
           });
+        if (url.includes("/contact-discovery-runs?"))
+          return Promise.resolve(jsonResponse(emptyDiscoveryHistory));
         if (url.endsWith("/strategies")) {
           return Promise.resolve(jsonResponse([strategy]));
         }

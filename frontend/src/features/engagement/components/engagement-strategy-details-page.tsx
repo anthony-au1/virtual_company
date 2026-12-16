@@ -7,6 +7,7 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 
 import { Button, buttonVariants } from "@/components/ui/button";
+import { ContactDiscoveryRunsSection } from "@/features/engagement/components/contact-discovery-runs-section";
 import {
   approveEngagementStrategy,
   deleteEngagementStrategy,
@@ -336,6 +337,13 @@ export function EngagementStrategyDetailsPage({
           )}
         </DetailPanel>
       </div>
+
+      <ContactDiscoveryRunsSection
+        campaignId={campaignId}
+        runId={runId}
+        strategyId={strategyId}
+        strategyStatus={strategy.status}
+      />
 
       {confirmAction ? (
         <div className="bg-background/70 fixed inset-0 z-50 flex items-center justify-center p-4 backdrop-blur-sm">

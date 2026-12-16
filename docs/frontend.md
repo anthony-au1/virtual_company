@@ -50,8 +50,11 @@ Engagement uses a feature-owned typed API client, page-scoped React Query keys,
 and the canonical route hierarchy under `frontend/src/app/engagements/`.
 Campaign history, creation, detail/edit/delete, Run history/creation and
 details, generated Strategy listing and details, and Strategy lifecycle and
-deletion actions are implemented. Contact Discovery and Outreach Draft route
-shells remain for later phases.
+deletion actions are implemented. Strategy details include paginated Contact
+Discovery history. Approved Strategies can create a persisted Contact
+Discovery Run, then explicitly execute it. The nested Run details page shows
+persisted execution state and discovered contacts with source links. Outreach
+Draft pages remain for Phase 8E.
 
 The Exploration collection client uses the backend `items/total/limit/offset`
 envelope. Its `eligible_for_engagement` option applies the backend's persisted
@@ -78,6 +81,17 @@ discard and deletion require confirmation. Strategy approval does not create or
 execute Contact Discovery. Run and Strategy deletion confirmations preserve
 backend dependency guards and display HTTP 409 conflicts; successful deletes
 refresh affected Campaign, Run, and Strategy queries and navigate to the parent.
+
+Contact Discovery history is paginated using the backend's newest-first
+summaries and remains available for Strategies in every status. Creation is
+shown only for APPROVED Strategies and execution is a separate explicit action.
+The details route loads the persisted Run, parents, and contacts on direct
+navigation or refresh; it never starts discovery as a side effect. Run status
+polls while nonterminal, then refreshes the scoped contacts and history queries
+on a terminal transition. Discovery configuration is displayed from persisted
+Strategy target roles because the create endpoint has no additional
+configuration fields. Contact evidence uses the API's discovery context and
+source URL descriptions.
 
 ## API communication and state
 
@@ -122,8 +136,9 @@ deletion is confirmed and remains guarded when Runs exist.
 
 Phase 8B.3 implements Campaign and Run creation and persisted Run details.
 Phase 8C adds Strategy review, details, approval/discard/deletion, and guarded
-Run deletion. Contact Discovery pages and Outreach Draft generation/editing
-remain subsequent Phase 8D and 8E work respectively.
+Run deletion. Phase 8D adds Contact Discovery history, explicit Run creation
+and execution, and persisted Run/contact details. Outreach Draft
+generation/editing remains Phase 8E work.
 
 Shared timestamps use `formatDate` in the local timezone, preserve source
 timestamps, and show missing or invalid values as an em dash. `formatDuration`
