@@ -138,7 +138,7 @@ export type EngagementStrategy = {
   updated_at: string;
 };
 
-export type ContactDiscoveryRun = {
+type ContactDiscoveryRunBase = {
   id: string;
   engagement_strategy_id: string;
   status: ContactDiscoveryRunStatus;
@@ -148,7 +148,10 @@ export type ContactDiscoveryRun = {
   completed_at: string | null;
   updated_at: string;
 };
-export type ContactDiscoveryRunSummary = ContactDiscoveryRun & {
+export type ContactDiscoveryRun = ContactDiscoveryRunBase & {
+  workflow_execution_id: string | null;
+};
+export type ContactDiscoveryRunSummary = ContactDiscoveryRunBase & {
   contact_count: number;
 };
 export type ContactDiscoveryRunPage = {

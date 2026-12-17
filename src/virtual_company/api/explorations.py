@@ -30,6 +30,7 @@ from virtual_company.api.models import (
     ExplorationUpdateRequest,
 )
 from virtual_company.db.models import ExplorationFact, ExplorationHypothesis
+from virtual_company.domain.exploration.contracts import ExplorationEligibilityError
 from virtual_company.observability import get_observability
 from virtual_company.repositories.dtos import (
     ExplorationUpdate,
@@ -380,6 +381,10 @@ async def create_exploration(
         exploration = await service.create(
             payload.name, payload.business_context, payload.max_obligations
         )
+    except ExplorationEligibilityError as error:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(error)
+        ) from error
     except ExplorationObligationGenerationError as error:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

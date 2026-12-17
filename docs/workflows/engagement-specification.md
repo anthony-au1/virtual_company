@@ -124,10 +124,10 @@ refresh, and historical navigation do not depend on browser storage. Lists use
 server-side pagination and persisted summary fields, with no per-Run fetch to
 populate history.
 
-Run details include a generated Strategy table and poll its collection while
-Strategy Generation is active. A terminal Run transition refreshes the Strategy
-collection so results generated before completion appear without a page
-reload. Strategy rows show persisted status, value proposition preview, and
+Run details load a generated Strategy table and poll Run status while Strategy
+Generation is active. A terminal Run transition refreshes the Strategy
+collection and invalidates the owning Campaign's Run history. Strategy rows
+show persisted status, value proposition preview, and
 creation/update timestamps and link to
 `/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`. Strategy
 details display persisted content, target roles, reasoning, Hypotheses, and
@@ -460,12 +460,24 @@ The full route prefix is
 `/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}`.
 Run creation has no request body and never dispatches a task. Execution has no
 request body; it returns the run lifecycle snapshot and `workflow_execution_id`
-with a `Location` header pointing to the Run detail resource. Clients poll that
-resource for status. Discovery history accepts `limit` (1–100, default 50)
+with a `Location` header pointing to the Run detail resource. The same-origin
+frontend proxy forwards this header with backend-origin URLs rewritten to the
+proxy path. The Run creation
+and detail responses also expose nullable `workflow_execution_id`, read from
+the persisted shared `workflow_execution` record. It is null before scheduling
+and remains populated after scheduling, claim, and terminal completion. The
+execute response keeps the same field required and non-null. An approved
+Strategy's queued Run can be executed only while this persisted ID is null.
+After ambiguous publication failure, the client refreshes detail before
+enabling another attempt; backend duplicate execution validation remains
+authoritative. Discovery history accepts `limit` (1–100, default 50)
 and `offset` (default 0), returns `{items,total,limit,offset}`, and orders by
 `created_at DESC, id DESC`. Each item includes its persisted contact count,
 computed with a page-scoped grouped query. A new POST creates a distinct Run
 and preserves prior history; the same Run cannot be scheduled twice.
+
+Historical summary items intentionally omit `workflow_execution_id`; callers
+use the detail response when they need persisted execution registration state.
 
 Contact Discovery create and execute services own their database transactions.
 Nested Campaign, Run, Strategy, and Discovery Run ownership checks occur within
@@ -509,6 +521,16 @@ The shared repository currently uses PostgreSQL transaction-time `now()` for
 both rows in one transaction; Contact Discovery should preserve that atomic,
 matching-timestamp behavior. Conditional ownership/status updates make a
 repeated terminal notification a no-op rather than overwriting timestamps.
+
+The Contact Discovery Run detail response joins the Run to its persisted
+`engagement_contact_discovery` Workflow Execution and returns the registered
+UUID when one exists. The read preserves Campaign → Run → Strategy → Discovery
+Run ownership validation and does not infer registration from status or
+timestamps. Clients poll only a RUNNING Run or a QUEUED Run with a registered
+execution ID. An unscheduled QUEUED Run remains explicitly executable without
+periodic reads. Terminal detail transitions refresh that Run's contacts and
+Strategy-scoped Discovery history. An ambiguous execute response requires an
+explicit persisted detail refresh before another user initiated attempt.
 
 Strategy Generation execution uses workflow type `engagement_strategy`. The
 Contact Discovery type `engagement_contact_discovery` has its own model mapping

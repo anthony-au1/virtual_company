@@ -81,20 +81,25 @@ export function AppShell({ children }: React.PropsWithChildren) {
                       : label === "Engagement"
                         ? "Complete an Exploration Run with eligible companies and hypotheses to unlock Engagement."
                         : undefined;
-                const keepEngagementHistoryAccessible = label === "Engagement";
+                const keepHistoricalNavigationAccessible =
+                  label === "Engagement" || label === "Explorations";
                 return (
                   <li key={label}>
                     {href &&
                     (state === "available" ||
-                      keepEngagementHistoryAccessible) ? (
+                      keepHistoricalNavigationAccessible) ? (
                       <Link
                         aria-current={active ? "page" : undefined}
                         title={
-                          keepEngagementHistoryAccessible &&
+                          keepHistoricalNavigationAccessible &&
                           state !== "available"
-                            ? state === "unknown"
-                              ? "Campaign history is available; eligibility for new Campaigns is being checked."
-                              : "Campaign history is available; no eligible Exploration source is currently available."
+                            ? label === "Engagement"
+                              ? state === "unknown"
+                                ? "Campaign history is available; eligibility for new Campaigns is being checked."
+                                : "Campaign history is available; no eligible Exploration source is currently available."
+                              : state === "unknown"
+                                ? "Exploration history is available; creation eligibility is being checked."
+                                : "Exploration history is available; creation eligibility is unavailable."
                             : undefined
                         }
                         className={cn(

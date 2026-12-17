@@ -302,6 +302,11 @@ class ContactDiscoveryRunResponse(BaseModel):
     started_at: datetime | None
     completed_at: datetime | None
     updated_at: datetime
+    workflow_execution_id: UUID | None = None
+
+
+class ContactDiscoveryRunDetailResponse(ContactDiscoveryRunResponse):
+    pass
 
 
 class ContactDiscoveryExecutionResponse(ContactDiscoveryRunResponse):
@@ -310,7 +315,17 @@ class ContactDiscoveryExecutionResponse(ContactDiscoveryRunResponse):
     workflow_execution_id: UUID
 
 
-class ContactDiscoveryRunSummaryResponse(ContactDiscoveryRunResponse):
+class ContactDiscoveryRunSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    engagement_strategy_id: UUID
+    status: ContactDiscoveryRunStatus
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
     contact_count: int
 
 

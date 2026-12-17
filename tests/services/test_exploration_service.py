@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import pytest
 
+from virtual_company.domain.exploration.contracts import ExplorationEligibilityError
 from virtual_company.repositories.dtos import ExplorationUpdate
 from virtual_company.services.exploration import (
     ExplorationGenerationConflictError,
@@ -25,6 +26,11 @@ class SessionStub:
     def __init__(self) -> None:
         self.store = {"explorations": {}, "obligations": {}, "runs": set()}
         self.fail_flush = False
+        self.rollbacks = 0
+        self.eligible_research = True
+
+    async def rollback(self):
+        self.rollbacks += 1
 
     @asynccontextmanager
     async def begin(self):
@@ -154,6 +160,17 @@ def service_factory(monkeypatch):
     )
     monkeypatch.setattr(module, "ExplorationRunRepository", RunRepositoryStub)
 
+    class EligibleResearchStub:
+        def __init__(self, session):
+            self.session = session
+
+        async def has_eligible_research(self):
+            return self.session.eligible_research
+
+    monkeypatch.setattr(
+        module, "WorkflowAvailabilityRepository", EligibleResearchStub
+    )
+
     def build(generator):
         session = SessionStub()
         return ExplorationService(session, generator), session
@@ -174,6 +191,21 @@ async def test_create_generates_with_default_and_persists_all_obligations(
     assert generator.calls == [("context", 10)]
     obligations = await service.list_obligations(exploration.id)
     assert [item.description for item in obligations] == ["One", "Two"]
+
+
+@pytest.mark.asyncio
+async def test_create_rejects_ineligible_research_before_generation(service_factory):
+    generator = GeneratorStub(result("Should not be generated"))
+    service, session = service_factory(generator)
+    session.eligible_research = False
+
+    with pytest.raises(ExplorationEligibilityError):
+        await service.create("Example", "context")
+
+    assert generator.calls == []
+    assert session.store["explorations"] == {}
+    assert session.store["obligations"] == {}
+    assert session.rollbacks == 1
 
 
 @pytest.mark.asyncio

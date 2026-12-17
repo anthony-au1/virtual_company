@@ -7,16 +7,18 @@ export const engagementCampaignsQueryKey = (limit = 50, offset = 0) =>
 export const engagementCampaignQueryKey = (campaignId: string) =>
   ["engagement-campaign", campaignId] as const;
 
+export const engagementRunsRootQueryKey = ["engagement-runs"] as const;
+export const engagementRunsCampaignQueryKey = (campaignId: string) =>
+  [...engagementRunsRootQueryKey, campaignId] as const;
+
 export const engagementRunsQueryKey = (
   campaignId: string,
   limit = 50,
   offset = 0,
-) => ["engagement-runs", campaignId, limit, offset] as const;
+) => [...engagementRunsCampaignQueryKey(campaignId), limit, offset] as const;
 
 export const engagementRunQueryKey = (campaignId: string, runId: string) =>
   ["engagement-run", campaignId, runId] as const;
-
-export const engagementRunsRootQueryKey = ["engagement-runs"] as const;
 
 export const engagementStrategiesRootQueryKey = [
   "engagement-strategies",

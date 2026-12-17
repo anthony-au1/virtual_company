@@ -16,6 +16,7 @@ from virtual_company.api.dependencies import (
 from virtual_company.api.models import (
     ContactDiscoveryExecutionResponse,
     ContactDiscoveryRunCollectionResponse,
+    ContactDiscoveryRunDetailResponse,
     ContactDiscoveryRunResponse,
     ContactDiscoveryRunSummaryResponse,
     EngagementCollectionResponse,
@@ -176,7 +177,13 @@ async def list_engagements(
     )
 
 
-@router.get("/{engagement_id}", response_model=EngagementResponse)
+@router.get(
+    "/{engagement_id}",
+    response_model=EngagementResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {"description": "Engagement Campaign not found"}
+    },
+)
 async def get_engagement(
     engagement_id: UUID,
     service: EngagementServiceDependency,
@@ -633,7 +640,7 @@ async def list_contact_discovery_runs(
 
 @router.get(
     "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}",
-    response_model=ContactDiscoveryRunResponse,
+    response_model=ContactDiscoveryRunDetailResponse,
     responses={
         status.HTTP_404_NOT_FOUND: {"description": "Contact Discovery Run not found"}
     },
@@ -645,7 +652,7 @@ async def get_contact_discovery_run(
     strategy_id: UUID,
     discovery_run_id: UUID,
     contacts: EngagementContactServiceDependency,
-) -> ContactDiscoveryRunResponse:
+) -> ContactDiscoveryRunDetailResponse:
     try:
         discovery_run = await contacts.get_nested_discovery_run(
             engagement_id, run_id, strategy_id, discovery_run_id
@@ -655,7 +662,7 @@ async def get_contact_discovery_run(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(error),
         ) from error
-    return ContactDiscoveryRunResponse.model_validate(discovery_run)
+    return ContactDiscoveryRunDetailResponse.model_validate(discovery_run)
 
 
 @router.post(
@@ -663,6 +670,15 @@ async def get_contact_discovery_run(
     response_model=ContactDiscoveryExecutionResponse,
     status_code=status.HTTP_202_ACCEPTED,
     responses={
+        status.HTTP_202_ACCEPTED: {
+            "description": "Contact Discovery execution scheduled",
+            "headers": {
+                "Location": {
+                    "description": "URL of the scheduled Contact Discovery Run",
+                    "schema": {"type": "string"},
+                }
+            },
+        },
         status.HTTP_404_NOT_FOUND: {"description": "Contact Discovery Run not found"},
         status.HTTP_409_CONFLICT: {
             "description": "Contact Discovery Run is not eligible"
@@ -843,6 +859,11 @@ async def generate_outreach_drafts(
 @router.get(
     "/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts",
     response_model=OutreachDraftListResponse,
+    responses={
+        status.HTTP_404_NOT_FOUND: {
+            "description": "Contact Discovery Run not found"
+        }
+    },
     summary="List Outreach Drafts for a Contact Discovery Run",
 )
 async def list_outreach_drafts(

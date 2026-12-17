@@ -25,9 +25,9 @@ from virtual_company.domain.engagement.dtos import (
     ContactCreate,
     ContactDiscoveryExecutionResult,
     ContactDiscoveryRunCreate,
+    ContactDiscoveryRunDetail,
     ContactDiscoveryRunPage,
     ContactDiscoveryRunSummary,
-    OutreachDraftCreate,
     OutreachDraftUpdate,
 )
 from virtual_company.observability.runtime import get_observability
@@ -103,9 +103,27 @@ class EngagementContactService:
         engagement_run_id: UUID,
         strategy_id: UUID,
         discovery_run_id: UUID,
-    ) -> EngagementContactDiscoveryRun:
-        return await self._nested_discovery_run(
-            engagement_id, engagement_run_id, strategy_id, discovery_run_id
+    ) -> ContactDiscoveryRunDetail:
+        if not await self._strategies.exists_for_run(
+            strategy_id, engagement_run_id, engagement_id
+        ):
+            raise EngagementNotFoundError("Engagement Strategy not found")
+        result = await self._contacts.get_discovery_run_detail_for_strategy(
+            discovery_run_id, strategy_id
+        )
+        if result is None:
+            raise EngagementNotFoundError("Contact Discovery Run not found")
+        run, workflow_execution_id = result
+        return ContactDiscoveryRunDetail(
+            id=run.id,
+            engagement_strategy_id=run.engagement_strategy_id,
+            status=ContactDiscoveryRunStatus(run.status),
+            error_message=run.error_message,
+            created_at=run.created_at,
+            started_at=run.started_at,
+            completed_at=run.completed_at,
+            updated_at=run.updated_at,
+            workflow_execution_id=workflow_execution_id,
         )
 
     async def list_nested_contacts(
@@ -212,7 +230,6 @@ class EngagementContactService:
             engagement_outreach_draft_id=str(draft_id),
         )
         return True
-
     async def create_discovery_run(
         self,
         data: ContactDiscoveryRunCreate,
@@ -488,26 +505,3 @@ class EngagementContactService:
             engagement_contact_id=str(contact_id),
         )
         return True
-
-    async def create_draft(
-        self, run_id: UUID, contact_id: UUID, data: OutreachDraftCreate
-    ) -> EngagementOutreachDraft:
-        async with self._session.begin():
-            run = await self._contacts.get_discovery_run_for_update(run_id)
-            if run is None:
-                raise EngagementNotFoundError("Contact Discovery Run not found")
-            contact = await self._contacts.get_contact_for_run_for_update(
-                contact_id, run_id
-            )
-            if contact is None:
-                raise EngagementOwnershipError(
-                    "Contact does not belong to the requested Contact Discovery Run"
-                )
-            draft = await self._contacts.create_draft(contact_id, data)
-        get_observability().event(
-            "engagement_outreach_draft_saved",
-            engagement_contact_id=str(contact_id),
-            engagement_outreach_draft_id=str(draft.id),
-            outcome="success",
-        )
-        return draft

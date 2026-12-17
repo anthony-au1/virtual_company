@@ -16,6 +16,7 @@ from virtual_company.db.models import (
     ExplorationObligation,
     ExplorationRun,
 )
+from virtual_company.domain.exploration.contracts import ExplorationEligibilityError
 from virtual_company.domain.exploration.run import ExplorationRunStatus
 from virtual_company.repositories.dtos import (
     ExplorationCreate,
@@ -45,6 +46,9 @@ from virtual_company.repositories.research_company_qualification import (
     ResearchCompanyQualificationRepository,
 )
 from virtual_company.repositories.research_run import ResearchRunRepository
+from virtual_company.repositories.workflow_availability import (
+    WorkflowAvailabilityRepository,
+)
 from virtual_company.repositories.workflow_execution import WorkflowExecutionRepository
 from virtual_company.services.obligation_generator import (
     ObligationGenerationResult,
@@ -141,11 +145,21 @@ class ExplorationService:
         self._hypotheses = ExplorationHypothesisRepository(session)
         self._research_runs = ResearchRunRepository(session)
         self._qualifications = ResearchCompanyQualificationRepository(session)
+        self._workflow_availability = WorkflowAvailabilityRepository(session)
         self._generator = generator or create_configured_obligation_generator()
 
     async def create(
         self, name: str, business_context: str, max_obligations: int = 10
     ) -> Exploration:
+        if not await self._workflow_availability.has_eligible_research():
+            # The eligibility SELECT autobegins a read transaction. Close it
+            # before rejecting or invoking the external obligation provider.
+            await self._session.rollback()
+            raise ExplorationEligibilityError(
+                "A completed Research Run with a qualified company is required"
+            )
+        # Provider work must not run while a database transaction is open.
+        await self._session.rollback()
         result = await self._generate(business_context, max_obligations)
         async with self._session.begin():
             exploration = await self._explorations.create(

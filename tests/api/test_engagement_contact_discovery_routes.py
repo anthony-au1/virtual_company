@@ -68,6 +68,7 @@ class ContactStub:
             started_at=None,
             completed_at=None,
             updated_at=now,
+            workflow_execution_id=None,
         )
 
     async def create_discovery_run(self, data: ContactDiscoveryRunCreate, **context):
@@ -129,6 +130,7 @@ class ContactStub:
             raise self.schedule_error
         self.scheduled.append((run_id, strategy_id))
         run = next(item for item in self.runs if item.id == run_id)
+        run.workflow_execution_id = self.execution_id
         return ContactDiscoveryExecutionResult(
             id=run.id,
             engagement_strategy_id=run.engagement_strategy_id,
@@ -193,6 +195,7 @@ def test_create_run_is_separate_from_execution_and_preserves_history():
     second = client.post(base_path(engagement))
     assert first.status_code == second.status_code == 201
     assert first.json()["status"] == "QUEUED"
+    assert first.json()["workflow_execution_id"] is None
     assert first.json()["engagement_strategy_id"] == str(engagement.strategy_id)
     assert first.json()["id"] != second.json()["id"]
     assert len(contacts.create_calls) == 2
@@ -245,6 +248,11 @@ def test_execute_returns_accepted_status_and_stable_poll_location():
     mount_services(engagement, contacts)
     client = TestClient(app)
 
+    detail_path = f"{base_path(engagement)}/{run.id}"
+    unscheduled = client.get(detail_path)
+    assert unscheduled.status_code == 200
+    assert unscheduled.json()["workflow_execution_id"] is None
+
     response = client.post(f"{base_path(engagement)}/{run.id}/execute")
     assert response.status_code == 202
     assert response.json()["workflow_execution_id"] == str(contacts.execution_id)
@@ -252,7 +260,20 @@ def test_execute_returns_accepted_status_and_stable_poll_location():
     assert response.headers["location"] == f"{base_path(engagement)}/{run.id}"
     assert contacts.scheduled == [(run.id, engagement.strategy_id)]
     assert contacts.schedule_calls == 1
-    assert contacts.get_run_calls == 0
+    assert contacts.get_run_calls == 1
+    scheduled_detail = client.get(detail_path)
+    assert scheduled_detail.status_code == 200
+    assert scheduled_detail.json()["workflow_execution_id"] == str(
+        contacts.execution_id
+    )
+    run.status = "RUNNING"
+    assert client.get(detail_path).json()["workflow_execution_id"] == str(
+        contacts.execution_id
+    )
+    run.status = "COMPLETED"
+    assert client.get(detail_path).json()["workflow_execution_id"] == str(
+        contacts.execution_id
+    )
 
 
 def test_execute_maps_conflict_and_queue_failure_without_leaking_details():
@@ -352,6 +373,19 @@ def test_contact_discovery_routes_are_documented_in_openapi():
     detail = f"{collection}/{{discovery_run_id}}"
     assert set(paths[collection]) == {"post", "get"}
     assert paths[collection]["post"]["responses"]["201"]
-    assert paths[f"{detail}/execute"]["post"]["responses"]["202"]
+    execution_response = paths[f"{detail}/execute"]["post"]["responses"]["202"]
+    assert execution_response["headers"]["Location"]["schema"] == {
+        "type": "string"
+    }
     assert set(paths[detail]) == {"get"}
     assert set(paths[f"{detail}/contacts"]) == {"get"}
+
+    schemas = app.openapi()["components"]["schemas"]
+    assert "workflow_execution_id" not in schemas[
+        "ContactDiscoveryRunSummaryResponse"
+    ]["properties"]
+    assert schemas["ContactDiscoveryRunDetailResponse"]["properties"][
+        "workflow_execution_id"
+    ]["anyOf"][-1] == {"type": "null"}
+    execution_schema = schemas["ContactDiscoveryExecutionResponse"]
+    assert "workflow_execution_id" in execution_schema["required"]

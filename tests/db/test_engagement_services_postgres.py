@@ -15,6 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from httpx import Response as HTTPResponse
 from redis.exceptions import ResponseError
 from sqlalchemy import event, func, inspect, select
 from sqlalchemy.exc import IntegrityError, InvalidRequestError
@@ -23,6 +24,7 @@ from taskiq import SendTaskError
 
 from virtual_company.api.dependencies import (
     get_engagement_service,
+    get_exploration_service,
     get_session,
 )
 from virtual_company.config import Settings
@@ -41,8 +43,10 @@ from virtual_company.db.models import (
     ExplorationCompany,
     ExplorationFact,
     ExplorationHypothesis,
+    ExplorationObligation,
     ExplorationRun,
     ResearchCompany,
+    ResearchCompanyQualification,
     ResearchRun,
     WorkflowExecution,
 )
@@ -94,7 +98,9 @@ from virtual_company.services.exploration import (
     ExplorationLifecycleConflictError,
     ExplorationService,
 )
-from virtual_company.services.obligation_generator import ObligationGenerator
+from virtual_company.services.obligation_generator import (
+    ObligationGenerator,
+)
 from virtual_company.task_queue.lifecycle import (
     claim_workflow_run,
     heartbeat_workflow_run,
@@ -112,6 +118,14 @@ from virtual_company.workflows.engagement.schemas import (
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 TEST_HYPOTHESIS_IDS: dict[UUID, UUID] = {}
+
+
+async def persist_test_draft(
+    session: AsyncSession, contact_id: UUID, data: OutreachDraftCreate
+) -> EngagementOutreachDraft:
+    """Persist a Draft through the repository for test setup."""
+    async with session.begin():
+        return await EngagementContactRepository(session).create_draft(contact_id, data)
 
 
 async def create_observations(
@@ -204,6 +218,143 @@ def migrated_database_url() -> str:
         )
         pytest.fail(f"Fresh-database Alembic upgrade failed:\n{safe_stderr}")
     return database_url
+
+
+@pytest.mark.asyncio
+async def test_exploration_creation_eligibility_and_historical_reads_postgres(
+    migrated_database_url: str,
+) -> None:
+    """Real routes enforce persisted eligibility before provider work."""
+    engine = create_async_engine(migrated_database_url)
+    provider_calls = 0
+    try:
+        async with engine.connect() as connection:
+            outer_transaction = await connection.begin()
+            async with AsyncSession(
+                bind=connection,
+                expire_on_commit=False,
+                join_transaction_mode="create_savepoint",
+            ) as session:
+                class Provider:
+                    async def generate_structured(
+                        self, *, system_prompt, user_prompt, response_model
+                    ):
+                        del system_prompt, user_prompt
+                        nonlocal provider_calls
+                        assert not session.in_transaction()
+                        provider_calls += 1
+                        return response_model.model_validate(
+                            {"obligations": [{"description": "Assess market fit"}]}
+                        )
+
+                async def override_session():
+                    yield session
+
+                app.dependency_overrides[get_session] = override_session
+                app.dependency_overrides[get_exploration_service] = lambda: ExplorationService(
+                    session, ObligationGenerator(Provider())
+                )
+                transport = ASGITransport(app=app)
+                async with AsyncClient(transport=transport, base_url="http://test") as client:
+                    initial_exploration_count = await session.scalar(
+                        select(func.count()).select_from(Exploration)
+                    )
+
+                    async def eligibility_status() -> bool:
+                        response = await client.get("/api/v1/workflows/availability")
+                        assert response.status_code == 200
+                        return response.json()["exploration"]
+
+                    async def create_campaign() -> HTTPResponse:
+                        return await client.post(
+                            "/api/v1/explorations",
+                            json={
+                                "name": "Eligibility test",
+                                "business_context": "Assess a market opportunity",
+                            },
+                        )
+
+                    async def create_research_source(
+                        run_status: str, qualification_status: str
+                    ) -> None:
+                        campaign = Campaign(
+                            name=f"Source {uuid4()}",
+                            target_count=1,
+                            max_companies_to_research=1,
+                            keywords=[],
+                        )
+                        company = ResearchCompany(name=f"Company {uuid4()}")
+                        run = ResearchRun(
+                            campaign=campaign,
+                            status=run_status,
+                            companies_found=1,
+                        )
+                        session.add_all([campaign, company, run])
+                        await session.flush()
+                        session.add(
+                            ResearchCompanyQualification(
+                                research_run_id=run.id,
+                                campaign_id=campaign.id,
+                                company_id=company.id,
+                                status=qualification_status,
+                                criteria_results={},
+                            )
+                        )
+                        await session.flush()
+                        await session.commit()
+
+                    assert await eligibility_status() is False
+                    response = await create_campaign()
+                    assert response.status_code == 422
+                    assert provider_calls == 0
+                    assert await session.scalar(
+                        select(func.count()).select_from(Exploration)
+                    ) == initial_exploration_count
+
+                    history = Exploration(
+                        name="Historical definition",
+                        business_context="Existing historical context",
+                    )
+                    session.add(history)
+                    await session.flush()
+                    await session.commit()
+                    historical = await client.get(
+                        f"/api/v1/explorations/{history.id}"
+                    )
+                    assert historical.status_code == 200
+                    assert historical.json()["id"] == str(history.id)
+                    history_list = await client.get("/api/v1/explorations")
+                    assert history_list.status_code == 200
+                    assert history_list.json()["total"] == initial_exploration_count + 1
+
+                    await create_research_source("RUNNING", "QUALIFIED")
+                    assert await eligibility_status() is False
+                    assert (await create_campaign()).status_code == 422
+                    assert provider_calls == 0
+
+                    await create_research_source("COMPLETED", "NOT_QUALIFIED")
+                    assert await eligibility_status() is False
+                    assert (await create_campaign()).status_code == 422
+                    assert provider_calls == 0
+
+                    await create_research_source("COMPLETED", "QUALIFIED")
+                    assert await eligibility_status() is True
+                    created = await create_campaign()
+                    assert created.status_code == 201
+                    assert provider_calls == 1
+                    assert created.json()["name"] == "Eligibility test"
+                    assert created.json()["business_context"] == "Assess a market opportunity"
+                    assert await session.scalar(
+                        select(func.count()).select_from(ExplorationObligation)
+                    ) == 1
+                    assert await session.scalar(
+                        select(func.count()).select_from(Exploration)
+                    ) == initial_exploration_count + 2
+        if outer_transaction.is_active:
+            await outer_transaction.rollback()
+    finally:
+        app.dependency_overrides.clear()
+        await engine.dispose()
 
 
 @pytest.mark.asyncio
@@ -1670,8 +1821,8 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             ]
             assert contact.created_at is not None
             assert contact.created_at.utcoffset() is not None
-            draft = await contact_service.create_draft(
-                discovery_id,
+            draft = await persist_test_draft(
+                session,
                 contact_id,
                 OutreachDraftCreate(
                     message_type="INITIAL",
@@ -1681,14 +1832,6 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 ),
             )
             draft_id = draft.id
-            with pytest.raises(EngagementOwnershipError):
-                await contact_service.create_draft(
-                    repeat_discovery_id,
-                    contact_id,
-                    OutreachDraftCreate(
-                        message_type="INITIAL", channel="EMAIL", body="Cross-run"
-                    ),
-                )
             async with session.begin():
                 assert await contact_service.get_contact(discovery_id, contact_id)
                 assert await contact_service.list_contacts(discovery_id)
@@ -2649,7 +2792,11 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
             assert created.status_code == 201
             discovery_run_id = UUID(created.json()["id"])
             assert created.json()["status"] == "QUEUED"
+            assert created.json()["workflow_execution_id"] is None
             assert deliveries == []
+            unscheduled_detail = await client.get(f"{base}/{discovery_run_id}")
+            assert unscheduled_detail.status_code == 200
+            assert unscheduled_detail.json()["workflow_execution_id"] is None
 
             first_execute = asyncio.create_task(
                 client.post(f"{base}/{discovery_run_id}/execute")
@@ -2664,8 +2811,22 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
             assert scheduled.json()["id"] == str(discovery_run_id)
             assert scheduled.json()["engagement_strategy_id"] == str(strategy_id)
             assert scheduled.json()["status"] == "QUEUED"
+            assert scheduled.json()["workflow_execution_id"] == str(execution_id)
             assert scheduled.headers["location"] == f"{base}/{discovery_run_id}"
             assert len(deliveries) == 1
+            scheduled_detail = await client.get(f"{base}/{discovery_run_id}")
+            assert scheduled_detail.status_code == 200
+            assert scheduled_detail.json()["workflow_execution_id"] == str(
+                execution_id
+            )
+            scheduled_history = await client.get(base)
+            assert scheduled_history.status_code == 200
+            scheduled_item = next(
+                item
+                for item in scheduled_history.json()["items"]
+                if item["id"] == str(discovery_run_id)
+            )
+            assert "workflow_execution_id" not in scheduled_item
             async with sessions() as observer:
                 execution = await observer.get(WorkflowExecution, execution_id)
                 discovery = await observer.get(
@@ -2684,6 +2845,11 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
                 sessions, WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY, discovery_run_id
             )
             assert claim.execution_id == execution_id
+            running_detail = await client.get(f"{base}/{discovery_run_id}")
+            assert running_detail.status_code == 200
+            assert running_detail.json()["workflow_execution_id"] == str(
+                execution_id
+            )
             assert await transition_workflow_run(
                 sessions,
                 WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY,
@@ -2694,6 +2860,7 @@ async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
             run_detail = await client.get(f"{base}/{discovery_run_id}")
             assert run_detail.status_code == 200
             assert run_detail.json()["status"] == "COMPLETED"
+            assert run_detail.json()["workflow_execution_id"] == str(execution_id)
             assert run_detail.json()["started_at"] is not None
             assert run_detail.json()["completed_at"] is not None
             assert (
@@ -2839,8 +3006,8 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
                 discovery.id,
                 ContactCreate(full_name="Alex Smith", verification_status="VERIFIED"),
             )
-            draft = await contacts.create_draft(
-                discovery.id,
+            draft = await persist_test_draft(
+                session,
                 contact.id,
                 OutreachDraftCreate(
                     message_type="INITIAL",
@@ -2849,8 +3016,8 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
                     body="Original body",
                 ),
             )
-            rollback_draft = await contacts.create_draft(
-                discovery.id,
+            rollback_draft = await persist_test_draft(
+                session,
                 contact.id,
                 OutreachDraftCreate(
                     message_type="INITIAL",
@@ -3488,8 +3655,8 @@ async def test_engagement_writes_use_current_state_across_sessions(
                 discovery.id,
                 ContactCreate(full_name="Example", verification_status="UNVERIFIED"),
             )
-            draft = await contacts.create_draft(
-                discovery.id,
+            draft = await persist_test_draft(
+                first,
                 contact.id,
                 OutreachDraftCreate(
                     message_type="INITIAL",

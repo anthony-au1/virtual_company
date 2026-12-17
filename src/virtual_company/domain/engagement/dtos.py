@@ -165,6 +165,19 @@ class ContactDiscoveryRunSummary:
 
 
 @dataclass(frozen=True)
+class ContactDiscoveryRunDetail:
+    id: UUID
+    engagement_strategy_id: UUID
+    status: ContactDiscoveryRunStatus
+    error_message: str | None
+    created_at: datetime
+    started_at: datetime | None
+    completed_at: datetime | None
+    updated_at: datetime
+    workflow_execution_id: UUID | None
+
+
+@dataclass(frozen=True)
 class ContactDiscoveryExecutionResult:
     id: UUID
     engagement_strategy_id: UUID

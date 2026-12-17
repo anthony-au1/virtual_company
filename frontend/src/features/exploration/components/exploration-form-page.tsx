@@ -23,6 +23,10 @@ import {
   explorationQueryKey,
   explorationsQueryKey,
 } from "@/features/exploration/query-keys";
+import {
+  useWorkflowAvailability,
+  workflowAvailabilityQueryKey,
+} from "@/features/workflows/availability";
 
 const schema = z.object({
   name: z
@@ -59,6 +63,7 @@ export function ExplorationFormPage({
   const router = useRouter();
   const queryClient = useQueryClient();
   const editMode = Boolean(explorationId);
+  const availability = useWorkflowAvailability();
   const explorationQuery = useQuery({
     queryKey: explorationQueryKey(explorationId ?? "new"),
     queryFn: () => getExploration(explorationId!),
@@ -96,10 +101,19 @@ export function ExplorationFormPage({
       }
       router.push(`/explorations/${exploration.id}`);
     },
+    onError: async (error) => {
+      if (!editMode && error instanceof ApiError && error.status === 422) {
+        await queryClient.invalidateQueries({
+          queryKey: workflowAvailabilityQueryKey,
+        });
+      }
+    },
   });
 
   const onSubmit = form.handleSubmit((values) => mutation.mutate(values));
-  const disabled = form.formState.isSubmitting || mutation.isPending;
+  const canCreate = editMode || availability.exploration === "available";
+  const disabled =
+    form.formState.isSubmitting || mutation.isPending || !canCreate;
 
   if (editMode && explorationQuery.isPending) {
     return (
@@ -151,6 +165,39 @@ export function ExplorationFormPage({
           generate shared, evidence-focused investigation obligations.
         </p>
       </div>
+
+      {!editMode && availability.exploration !== "available" ? (
+        <div
+          className="mb-4 rounded-lg border p-4"
+          role={availability.exploration === "unknown" ? "status" : "alert"}
+        >
+          <h2 className="text-sm font-semibold">
+            {availability.exploration === "unknown"
+              ? availability.isError
+                ? "Creation availability could not be checked"
+                : "Checking Research eligibility"
+              : "Research results are required"}
+          </h2>
+          <p className="text-muted-foreground mt-1 text-sm">
+            {availability.exploration === "unknown"
+              ? availability.isError
+                ? "Exploration creation is disabled until availability can be confirmed."
+                : "Exploration creation will be enabled after eligibility is confirmed."
+              : "Complete a Research Run with at least one qualified company before creating an Exploration."}
+          </p>
+          {availability.isError ? (
+            <Button
+              className="mt-3"
+              onClick={() => void availability.refetch()}
+              size="sm"
+              type="button"
+              variant="outline"
+            >
+              Retry availability check
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
 
       <form className="space-y-4" noValidate onSubmit={onSubmit}>
         <Card>
@@ -328,6 +375,11 @@ function mutationMessages(error: unknown): string[] {
   if (error instanceof ApiError && error.status === 503) {
     return [
       "We couldn't generate research obligations for this Exploration. Please try again.",
+    ];
+  }
+  if (error instanceof ApiError && error.status === 422) {
+    return [
+      "Research eligibility changed before this Exploration could be created. Your entered values are still here. Complete a Research Run with at least one qualified company, then try again.",
     ];
   }
   return apiErrorMessages(error);

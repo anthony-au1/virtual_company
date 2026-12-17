@@ -65,10 +65,18 @@ export function ContactDiscoveryRunDetailsPage({
     queryKey: runKey,
     queryFn: () =>
       getContactDiscoveryRun(campaignId, runId, strategyId, discoveryRunId),
-    refetchInterval: (current) =>
-      current.state.data && isTerminal(current.state.data.status)
-        ? false
-        : 2500,
+    refetchInterval: (current) => {
+      const discovery = current.state.data;
+      if (!discovery || current.state.status === "error") return false;
+      if (discovery.status === "RUNNING") return 2500;
+      if (
+        discovery.status === "QUEUED" &&
+        discovery.workflow_execution_id !== null
+      ) {
+        return 2500;
+      }
+      return false;
+    },
   });
   const runQuery = useQuery({
     queryKey: engagementRunQueryKey(campaignId, runId),
@@ -136,6 +144,13 @@ export function ContactDiscoveryRunDetailsPage({
       });
     },
   });
+
+  async function refreshPersistedStatus() {
+    const result = await discoveryQuery.refetch();
+    if (result.isSuccess && executionMutation.isError) {
+      executionMutation.reset();
+    }
+  }
 
   if (
     discoveryQuery.isPending ||
@@ -210,8 +225,12 @@ export function ContactDiscoveryRunDetailsPage({
     discoveryRun.completed_at,
   );
   const canExecute =
+    discoveryQuery.isSuccess &&
+    runQuery.isSuccess &&
+    strategyQuery.isSuccess &&
     strategy.status === "APPROVED" &&
     discoveryRun.status === "QUEUED" &&
+    discoveryRun.workflow_execution_id === null &&
     !executionMutation.isPending &&
     !executionMutation.isSuccess &&
     !executionMutation.isError;
@@ -262,16 +281,26 @@ export function ContactDiscoveryRunDetailsPage({
         description="This page shows persisted execution state and contacts. Refreshing it never starts another discovery operation."
         actions={
           <div className="flex flex-wrap gap-2">
-            {canExecute ? (
-              <Button disabled={executionMutation.isPending} onClick={execute}>
+            {strategy.status === "APPROVED" ? (
+              <Button
+                disabled={!canExecute}
+                onClick={execute}
+                title={
+                  discoveryRun.workflow_execution_id !== null
+                    ? "This Run already has a registered Workflow Execution."
+                    : undefined
+                }
+              >
                 <Play aria-hidden="true" data-icon="inline-start" />
                 {executionMutation.isPending
                   ? "Starting…"
-                  : "Execute Contact Discovery"}
+                  : discoveryRun.workflow_execution_id !== null
+                    ? "Already scheduled"
+                    : "Execute Contact Discovery"}
               </Button>
             ) : null}
             <Button
-              onClick={() => void discoveryQuery.refetch()}
+              onClick={() => void refreshPersistedStatus()}
               size="sm"
               variant="outline"
             >
@@ -337,7 +366,7 @@ export function ContactDiscoveryRunDetailsPage({
         {executionMutation.isError ? (
           <MutationError
             error={executionMutation.error}
-            onRefresh={() => void discoveryQuery.refetch()}
+            onRefresh={() => void refreshPersistedStatus()}
           />
         ) : null}
         {discoveryQuery.isRefetchError ? (

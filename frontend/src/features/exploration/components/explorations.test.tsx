@@ -103,8 +103,17 @@ function runPage(
 beforeEach(() => {
   vi.clearAllMocks();
   mockRuns.mockResolvedValue(runPage([]));
+  vi.spyOn(globalThis, "fetch").mockResolvedValue(
+    new Response(
+      JSON.stringify({ research: true, exploration: true, engagement: false }),
+      { status: 200, headers: { "content-type": "application/json" } },
+    ),
+  );
 });
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 describe("ExplorationsPage", () => {
   it("lists Explorations and links to their detail and create routes", async () => {
@@ -160,6 +169,22 @@ describe("ExplorationsPage", () => {
     expect(
       screen.queryByRole("columnheader", { name: "Status" }),
     ).not.toBeInTheDocument();
+  });
+
+  it("keeps historical Campaign links while disabling creation without eligibility", async () => {
+    mockList.mockResolvedValue(explorationPage([exploration("history")]));
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ research: true, exploration: false, engagement: false }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    renderWithQuery(<ExplorationsPage />);
+
+    expect(await screen.findByRole("link", { name: "Open Exploration Exploration history" }))
+      .toHaveAttribute("href", "/explorations/history");
+    expect(screen.queryByRole("link", { name: "New Exploration" })).not.toBeInTheDocument();
+    expect(screen.getByText(/at least one qualified company/)).toBeInTheDocument();
   });
 
   it("confirms row deletion, prevents duplicate submits, and refreshes the list", async () => {
@@ -303,8 +328,9 @@ describe("ExplorationsPage", () => {
     let resolve!: (items: ExplorationPage) => void;
     mockList.mockReturnValue(new Promise((done) => (resolve = done)));
     const view = renderWithQuery(<ExplorationsPage />);
-    expect(screen.getByRole("status")).toHaveTextContent(
-      "Loading Explorations",
+    expect(screen.getByText("Loading Explorations…")).toHaveAttribute(
+      "role",
+      "status",
     );
     resolve(explorationPage([]));
     expect(await screen.findByText("No Explorations yet")).toBeInTheDocument();
@@ -312,9 +338,7 @@ describe("ExplorationsPage", () => {
 
     mockList.mockRejectedValueOnce(new Error("Could not connect"));
     renderWithQuery(<ExplorationsPage />);
-    expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not connect",
-    );
+    expect(await screen.findByText("Could not connect")).toBeInTheDocument();
   });
 });
 
@@ -336,6 +360,9 @@ describe("ExplorationFormPage create", () => {
   it("validates the obligation range and submits the payload", async () => {
     mockCreate.mockResolvedValue(exploration("created"));
     renderWithQuery(<ExplorationFormPage />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create Exploration" })).toBeEnabled(),
+    );
     fireEvent.change(screen.getByLabelText("Maximum obligations"), {
       target: { value: "0" },
     });
@@ -390,6 +417,9 @@ describe("ExplorationFormPage create", () => {
     let resolve!: (value: Exploration) => void;
     mockCreate.mockReturnValue(new Promise((done) => (resolve = done)));
     renderWithQuery(<ExplorationFormPage />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create Exploration" })).toBeEnabled(),
+    );
     fireEvent.change(screen.getByLabelText("Exploration Name"), {
       target: { value: "Market entry" },
     });
@@ -412,6 +442,9 @@ describe("ExplorationFormPage create", () => {
       }),
     );
     renderWithQuery(<ExplorationFormPage />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create Exploration" })).toBeEnabled(),
+    );
     fireEvent.change(screen.getByLabelText("Exploration Name"), {
       target: { value: "Market entry" },
     });
@@ -424,6 +457,61 @@ describe("ExplorationFormPage create", () => {
       "We couldn't generate research obligations for this Exploration. Please try again.",
     );
     expect(alert).not.toHaveTextContent("provider technical detail");
+    expect(mockPush).not.toHaveBeenCalled();
+  });
+
+  it("blocks direct creation when eligibility is false and preserves history access", async () => {
+    vi.mocked(globalThis.fetch).mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ research: true, exploration: false, engagement: false }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    renderWithQuery(<ExplorationFormPage />);
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Complete a Research Run with at least one qualified company",
+    );
+    expect(screen.getByRole("button", { name: "Create Exploration" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Create Exploration" }));
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("blocks submission while eligibility is loading or unavailable", async () => {
+    let resolveAvailability!: (response: Response) => void;
+    vi.mocked(globalThis.fetch).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveAvailability = resolve)),
+    );
+    renderWithQuery(<ExplorationFormPage />);
+    expect(screen.getByRole("status")).toHaveTextContent("Checking Research eligibility");
+    expect(screen.getByRole("button", { name: "Create Exploration" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Create Exploration" }));
+    expect(mockCreate).not.toHaveBeenCalled();
+    resolveAvailability(new Response("offline", { status: 503 }));
+    expect(await screen.findByText(/Creation availability could not be checked/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create Exploration" })).toBeDisabled();
+    expect(mockCreate).not.toHaveBeenCalled();
+  });
+
+  it("shows backend eligibility rejection and preserves entered values", async () => {
+    mockCreate.mockRejectedValue(
+      new ApiError("ineligible", 422, { detail: "Research eligibility changed" }),
+    );
+    renderWithQuery(<ExplorationFormPage />);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Create Exploration" })).toBeEnabled(),
+    );
+    fireEvent.change(screen.getByLabelText("Exploration Name"), {
+      target: { value: "Saved market review" },
+    });
+    fireEvent.change(screen.getByLabelText("Business context"), {
+      target: { value: "Review the target market" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Exploration" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Research eligibility changed before this Exploration could be created",
+    );
+    expect(screen.getByLabelText("Exploration Name")).toHaveValue("Saved market review");
+    expect(screen.getByLabelText("Business context")).toHaveValue("Review the target market");
     expect(mockPush).not.toHaveBeenCalled();
   });
 });

@@ -20,7 +20,7 @@ import {
   engagementCampaignsRootQueryKey,
   engagementRunQueryKey,
   engagementRunsQueryKey,
-  engagementRunsRootQueryKey,
+  engagementRunsCampaignQueryKey,
   engagementStrategiesQueryKey,
   engagementStrategiesRootQueryKey,
 } from "@/features/engagement/query-keys";
@@ -64,25 +64,30 @@ export function EngagementRunDetailsPage({
     queryKey: engagementStrategiesQueryKey(campaignId, runId),
     queryFn: () => listEngagementStrategies(campaignId, runId),
     enabled: query.isSuccess,
-    refetchInterval: run && !isTerminal(run.status) ? 2500 : false,
   });
-  const previousRunStatus = useRef<EngagementRunStatus | undefined>(undefined);
+  const currentRunStatus = run?.status;
+  const previousRun = useRef<
+    { campaignId: string; runId: string; status: EngagementRunStatus } | undefined
+  >(undefined);
   useEffect(() => {
     if (
-      run &&
-      previousRunStatus.current !== undefined &&
-      !isTerminal(previousRunStatus.current) &&
-      isTerminal(run.status)
+      currentRunStatus &&
+      previousRun.current?.campaignId === campaignId &&
+      previousRun.current.runId === runId &&
+      !isTerminal(previousRun.current.status) &&
+      isTerminal(currentRunStatus)
     ) {
       void queryClient.invalidateQueries({
         queryKey: engagementStrategiesQueryKey(campaignId, runId),
       });
       void queryClient.invalidateQueries({
-        queryKey: engagementRunsRootQueryKey,
+        queryKey: engagementRunsCampaignQueryKey(campaignId),
       });
     }
-    if (run) previousRunStatus.current = run.status;
-  }, [campaignId, queryClient, run, runId]);
+    if (currentRunStatus) {
+      previousRun.current = { campaignId, runId, status: currentRunStatus };
+    }
+  }, [campaignId, currentRunStatus, queryClient, runId]);
   const deleteMutation = useMutation({
     mutationFn: () => deleteEngagementRun(campaignId, runId),
     onSuccess: async () => {

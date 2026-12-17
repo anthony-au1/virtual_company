@@ -8,6 +8,7 @@ import { Button, buttonVariants } from "@/components/ui/button";
 import { DeleteExplorationAction } from "@/features/exploration/components/delete-exploration-action";
 import { listExplorations } from "@/features/exploration/api/explorations";
 import { explorationsQueryKey } from "@/features/exploration/query-keys";
+import { useWorkflowAvailability } from "@/features/workflows/availability";
 import { formatDate } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 
@@ -16,6 +17,8 @@ export function ExplorationsPage() {
     queryKey: explorationsQueryKey,
     queryFn: () => listExplorations(),
   });
+  const availability = useWorkflowAvailability();
+  const canCreate = availability.exploration === "available";
 
   return (
     <section aria-labelledby="page-title" className="mx-auto max-w-6xl">
@@ -32,10 +35,29 @@ export function ExplorationsPage() {
             selected from Research could help answer.
           </p>
         </div>
-        <Link className={cn(buttonVariants())} href="/explorations/new">
-          <Plus aria-hidden="true" data-icon="inline-start" />
-          New Exploration
-        </Link>
+        {canCreate ? (
+          <Link className={cn(buttonVariants())} href="/explorations/new">
+            <Plus aria-hidden="true" data-icon="inline-start" />
+            New Exploration
+          </Link>
+        ) : (
+          <p
+            role={
+              availability.exploration === "unknown"
+                ? availability.isError
+                  ? "alert"
+                  : "status"
+                : undefined
+            }
+            className="text-muted-foreground max-w-sm text-right text-sm"
+          >
+            {availability.exploration === "unknown"
+              ? availability.isError
+                ? "Creation availability could not be checked. Retry when the API is available."
+                : "Checking whether a completed Research Run has qualified companies…"
+              : "Complete a Research Run with at least one qualified company to create an Exploration."}
+          </p>
+        )}
       </div>
 
       {query.isPending ? (
@@ -73,13 +95,15 @@ export function ExplorationsPage() {
             Create an Exploration to connect a business goal or question with
             investigation of companies you will select from Research.
           </p>
-          <Link
-            className={cn(buttonVariants({ className: "mt-4" }))}
-            href="/explorations/new"
-          >
-            <Plus aria-hidden="true" data-icon="inline-start" />
-            New Exploration
-          </Link>
+          {canCreate ? (
+            <Link
+              className={cn(buttonVariants({ className: "mt-4" }))}
+              href="/explorations/new"
+            >
+              <Plus aria-hidden="true" data-icon="inline-start" />
+              New Exploration
+            </Link>
+          ) : null}
         </div>
       ) : (
         <div className="overflow-hidden rounded-lg border">

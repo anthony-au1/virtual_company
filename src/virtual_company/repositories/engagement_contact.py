@@ -60,6 +60,28 @@ class EngagementContactRepository:
             )
         return await self._session.scalar(statement)
 
+    async def get_discovery_run_detail_for_strategy(
+        self, run_id: UUID, strategy_id: UUID
+    ) -> tuple[EngagementContactDiscoveryRun, UUID | None] | None:
+        """Load a scoped Run and its persisted execution ID in one query."""
+        statement = (
+            select(EngagementContactDiscoveryRun, WorkflowExecution.id)
+            .outerjoin(
+                WorkflowExecution,
+                (WorkflowExecution.workflow_type == WorkflowType.ENGAGEMENT_CONTACT_DISCOVERY.value)
+                & (WorkflowExecution.run_id == EngagementContactDiscoveryRun.id),
+            )
+            .where(
+                EngagementContactDiscoveryRun.id == run_id,
+                EngagementContactDiscoveryRun.engagement_strategy_id == strategy_id,
+            )
+        )
+        result = (await self._session.execute(statement)).one_or_none()
+        if result is None:
+            return None
+        run, workflow_execution_id = result
+        return run, workflow_execution_id
+
     async def get_discovery_run_for_update(
         self, run_id: UUID
     ) -> EngagementContactDiscoveryRun | None:

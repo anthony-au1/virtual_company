@@ -31,6 +31,17 @@ context and obligation limit can be changed with regenerated obligations;
 after a run exists, definition inputs are immutable. See
 `services/obligation_generator.py` and `services/exploration.py`.
 
+Creating an Exploration definition requires persisted eligibility: at least
+one `QUALIFIED` company snapshot belonging to a `COMPLETED` Research Run. The
+Exploration service reuses the workflow availability repository predicate and
+rejects ineligible creation with HTTP 422 before obligation generation. The
+eligibility read transaction is closed before the external provider call; the
+definition and generated obligations are persisted afterward in a short write
+transaction. This gate applies to definition creation only. Existing
+Exploration history and result records remain available regardless of current
+Research eligibility, and Exploration Campaigns do not have a mandatory
+Research Campaign association.
+
 An obligation is a question/condition applied to each selected company, not a
 company-specific generated question. Exploration remains company-focused.
 

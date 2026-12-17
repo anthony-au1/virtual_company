@@ -11,6 +11,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { EngagementRunDetailsPage } from "@/features/engagement/components/engagement-run-details-page";
+import {
+  engagementRunsCampaignQueryKey,
+  engagementRunsQueryKey,
+} from "@/features/engagement/query-keys";
 
 const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 vi.mock("next/navigation", () => ({ useRouter: () => navigation }));
@@ -83,6 +87,7 @@ describe("Persisted Engagement Run details", () => {
     const client = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     render(
       <QueryClientProvider client={client}>
         <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
@@ -120,6 +125,7 @@ describe("Persisted Engagement Run details", () => {
     expect(
       JSON.stringify(client.getQueryData(["engagement-run", "eng-1", "run-1"])),
     ).not.toContain("target_companies");
+    expect(invalidate).not.toHaveBeenCalled();
   });
 
   it("requires confirmation, prevents duplicate deletion, and returns to Campaign after success", async () => {
@@ -247,6 +253,11 @@ describe("Persisted Engagement Run details", () => {
         mutations: { retry: false },
       },
     });
+    const invalidate = vi.spyOn(client, "invalidateQueries");
+    const ownerHistoryKey = engagementRunsQueryKey("eng-1");
+    const unrelatedHistoryKey = engagementRunsQueryKey("eng-2");
+    client.setQueryData(ownerHistoryKey, { items: [], total: 0 });
+    client.setQueryData(unrelatedHistoryKey, { items: [], total: 0 });
     render(
       <QueryClientProvider client={client}>
         <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
@@ -268,8 +279,52 @@ describe("Persisted Engagement Run details", () => {
     expect(
       await screen.findByRole("link", { name: "Integration strategy" }),
     ).toBeInTheDocument();
-    expect(listCalls).toBeGreaterThanOrEqual(2);
+    await waitFor(() => expect(listCalls).toBe(2));
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: engagementRunsCampaignQueryKey("eng-1"),
+      }),
+    );
+    expect(invalidate).not.toHaveBeenCalledWith(
+      expect.objectContaining({ queryKey: ["engagement-runs"] }),
+    );
+    expect(client.getQueryState(ownerHistoryKey)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(unrelatedHistoryKey)?.isInvalidated).toBe(false);
   });
+
+  it("continues polling Run status without periodically polling Strategies", async () => {
+    let runRequests = 0;
+    let strategyRequests = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/strategies")) {
+        strategyRequests += 1;
+        return new Response(JSON.stringify([]), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      if (url.endsWith("/runs/run-1")) runRequests += 1;
+      return new Response(JSON.stringify({ ...run, status: "RUNNING" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    });
+    render(
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <EngagementRunDetailsPage campaignId="eng-1" runId="run-1" />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByText(/Strategy Generation is still running/i),
+    ).toBeInTheDocument();
+
+    await new Promise((resolve) => setTimeout(resolve, 2700));
+    expect(runRequests).toBeGreaterThan(1);
+    expect(strategyRequests).toBe(1);
+  }, 5000);
 
   it("distinguishes an empty completed Strategy result from a loading collection", async () => {
     let resolveStrategies: ((response: Response) => void) | undefined;

@@ -289,6 +289,7 @@ def test_engagement_campaign_routes_are_registered_in_openapi() -> None:
 
     assert set(collection) == {"get", "post"}
     assert set(item) == {"get", "patch", "delete"}
+    assert "404" in item["get"]["responses"]
     assert "exploration_id" in {
         parameter["name"]
         for parameter in collection["get"]["parameters"]
@@ -301,6 +302,91 @@ def test_engagement_campaign_routes_are_registered_in_openapi() -> None:
     }
     assert "409" in item["patch"]["responses"]
     assert "409" in item["delete"]["responses"]
+
+
+def test_engagement_openapi_retains_all_24_rest_operations() -> None:
+    paths = app.openapi()["paths"]
+    expected_operations = {
+        ("/api/v1/engagements", "post"),
+        ("/api/v1/engagements", "get"),
+        ("/api/v1/engagements/{engagement_id}", "get"),
+        ("/api/v1/engagements/{engagement_id}", "patch"),
+        ("/api/v1/engagements/{engagement_id}", "delete"),
+        ("/api/v1/engagements/{engagement_id}/runs", "post"),
+        ("/api/v1/engagements/{engagement_id}/runs", "get"),
+        ("/api/v1/engagements/{engagement_id}/runs/{run_id}", "get"),
+        ("/api/v1/engagements/{engagement_id}/runs/{run_id}", "delete"),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}",
+            "delete",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/approve",
+            "post",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/discard",
+            "post",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs",
+            "post",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/execute",
+            "post",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/contacts",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/generate",
+            "post",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}",
+            "get",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}",
+            "patch",
+        ),
+        (
+            "/api/v1/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}",
+            "delete",
+        ),
+    }
+    actual_operations = {
+        (path, method)
+        for path, operations in paths.items()
+        if path.startswith("/api/v1/engagements")
+        for method in operations
+        if method in {"get", "post", "put", "patch", "delete"}
+    }
+
+    assert len(expected_operations) == 24
+    assert actual_operations == expected_operations
 
 
 @pytest.mark.asyncio

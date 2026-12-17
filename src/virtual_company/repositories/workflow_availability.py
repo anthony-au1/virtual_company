@@ -33,15 +33,7 @@ class WorkflowAvailabilityRepository:
 
     async def get_eligibility(self) -> WorkflowEligibility:
         """Evaluate both eligibility facts with EXISTS predicates in one query."""
-        eligible_research = exists(
-            select(ResearchCompanyQualification.id)
-            .join(ResearchRun, ResearchRun.id == ResearchCompanyQualification.research_run_id)
-            .where(
-                ResearchRun.status == ResearchRunStatus.COMPLETED.value,
-                ResearchCompanyQualification.status
-                == ResearchCompanyQualificationStatus.QUALIFIED.value,
-            )
-        )
+        eligible_research = self._eligible_research_predicate()
         eligible_exploration = exists(
             select(ExplorationHypothesis.id)
             .join(
@@ -59,4 +51,24 @@ class WorkflowAvailabilityRepository:
         return WorkflowEligibility(
             has_eligible_research=bool(research),
             has_eligible_exploration=bool(exploration),
+        )
+
+    async def has_eligible_research(self) -> bool:
+        """Check for a completed Research Run with a qualified company."""
+        return bool(
+            await self._session.scalar(
+                select(self._eligible_research_predicate())
+            )
+        )
+
+    @staticmethod
+    def _eligible_research_predicate():
+        return exists(
+            select(ResearchCompanyQualification.id)
+            .join(ResearchRun, ResearchRun.id == ResearchCompanyQualification.research_run_id)
+            .where(
+                ResearchRun.status == ResearchRunStatus.COMPLETED.value,
+                ResearchCompanyQualification.status
+                == ResearchCompanyQualificationStatus.QUALIFIED.value,
+            )
         )

@@ -4,6 +4,18 @@ type ProxyContext = {
   params: Promise<{ path: string[] }>;
 };
 
+function proxyLocation(location: string, backendRequestUrl: URL): string | null {
+  let resolved: URL;
+  try {
+    resolved = new URL(location, backendRequestUrl);
+  } catch {
+    return null;
+  }
+
+  if (resolved.origin !== backendRequestUrl.origin) return null;
+  return `/api/backend${resolved.pathname}${resolved.search}${resolved.hash}`;
+}
+
 async function proxyRequest(request: Request, context: ProxyContext) {
   const { path } = await context.params;
   const destination = getBackendApiUrl();
@@ -30,6 +42,11 @@ async function proxyRequest(request: Request, context: ProxyContext) {
   for (const name of ["content-type", "x-request-id"]) {
     const value = response.headers.get(name);
     if (value) responseHeaders.set(name, value);
+  }
+  const location = response.headers.get("location");
+  if (location) {
+    const proxyPath = proxyLocation(location, destination);
+    if (proxyPath) responseHeaders.set("location", proxyPath);
   }
   return new Response(response.body, {
     status: response.status,

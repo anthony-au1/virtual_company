@@ -75,24 +75,31 @@ Run details load persisted source, target, Hypothesis, status and timestamp
 data directly from the detail endpoint, including on refresh or direct URL
 access; no browser storage or per-row follow-up request is used.
 The Run Details page loads its Strategy collection with one nested collection
-request, polls it while the Run is nonterminal, and invalidates that collection
-when Run polling observes a terminal transition. Strategy details load from the
-nested persisted endpoint. PROPOSED Strategies can be approved or discarded;
-discard and deletion require confirmation. Strategy approval does not create or
-execute Contact Discovery. Run and Strategy deletion confirmations preserve
+request and refreshes it when Run polling observes a terminal transition; it
+does not poll the Strategy collection. Run detail polling continues while the
+Run is nonterminal. A terminal transition invalidates only that Campaign's Run
+history. Strategy details load from the nested persisted endpoint. PROPOSED
+Strategies can be approved or discarded; discard and deletion require
+confirmation. Strategy approval does not create or execute Contact Discovery.
+Run and Strategy deletion confirmations preserve
 backend dependency guards and display HTTP 409 conflicts; successful deletes
 refresh affected Campaign, Run, and Strategy queries and navigate to the parent.
 
 Contact Discovery history is paginated using the backend's newest-first
 summaries and remains available for Strategies in every status. Creation is
 shown only for APPROVED Strategies and execution is a separate explicit action.
-The details route loads the persisted Run, parents, and contacts on direct
-navigation or refresh; it never starts discovery as a side effect. Run status
-polls while nonterminal, then refreshes the scoped contacts and history queries
-on a terminal transition. Discovery configuration is displayed from persisted
-Strategy target roles because the create endpoint has no additional
-configuration fields. Contact evidence uses the API's discovery context and
-source URL descriptions.
+The Run detail response includes the nullable persisted Workflow Execution ID;
+the Execute action is available only for an approved Strategy's queued Run with
+no registered execution. The details route loads the persisted Run, parents,
+and contacts on direct navigation or refresh; it never starts discovery as a
+side effect. It polls only registered queued or running executions and stops
+for unscheduled queued Runs, detail errors, and terminal states. After an
+ambiguous execute response, a successful manual refresh reconciles persisted
+state before another attempt can be enabled. A terminal transition refreshes
+the scoped contacts and Strategy's history queries. Discovery configuration
+is displayed from persisted Strategy target roles because the create endpoint
+has no additional configuration fields. Contact evidence uses the API's
+discovery context and source URL descriptions.
 
 ## API communication and state
 
@@ -102,6 +109,9 @@ the frontend; server-only `BACKEND_API_URL` points to FastAPI. Shared
 shapes. Backend Pydantic DTO/OpenAPI contracts are the source of truth; avoid
 manually diverging large result types. TanStack Query stores result/status
 queries, polls active runs, and invalidates relevant state after mutations.
+The proxy rewrites backend-relative and backend-origin `Location` headers to
+same-origin `/api/backend` paths and omits locations on unrelated origins.
+Other response headers remain allowlisted.
 Transient form inputs remain component state where appropriate.
 
 ### Workflow availability and Engagement
@@ -110,12 +120,14 @@ The shell reads `/api/v1/workflows/availability` through a shared TanStack
 Query. The backend evaluates completed, qualified Research results and
 completed Exploration runs with at least one hypothesis using two `EXISTS`
 predicates in one request behind the workflow availability service. Research
-is always available. Exploration entry remains gated by eligibility.
-Engagement Campaign history stays navigable when eligibility is unavailable
-or unknown; the Campaign page disables new Campaign creation until eligibility
-is confirmed. It reports loading, errors, and confirmed absence of eligible
-sources as separate states. Creation then uses the paginated eligible
-Exploration endpoint, and the backend remains authoritative for validation.
+is always available. Exploration history remains navigable regardless of
+current eligibility or availability API errors. The Exploration list and
+direct `/explorations/new` route gate creation until Research eligibility is
+confirmed, with separate loading, unavailable, and API error states. Engagement
+Campaign history also stays navigable when eligibility is unavailable or
+unknown; its Campaign page disables new Campaign creation until eligibility is
+confirmed. Creation then uses the paginated eligible Exploration endpoint,
+and the backend remains authoritative for validation.
 
 Engagement API types mirror `src/virtual_company/api/models.py`; API methods
 preserve the nested `/api/v1/engagements/{engagement_id}/runs/...` hierarchy.
@@ -143,7 +155,7 @@ and execution, and persisted Run/contact details. Phase 8E adds explicit
 contact selection, synchronous Draft generation, paginated Draft history, and
 Draft viewing, editing, copying, and deletion. Generation is enabled only for
 contacts under a completed Discovery Run and approved Strategy. The existing
-API request timeout is 300 seconds; generation errors refresh persisted Draft
+API request timeout is 3,600 seconds. Generation errors refresh persisted Draft
 history because a timeout can occur after independent Drafts were committed.
 Draft CRUD never sends messages or invokes a generation provider.
 

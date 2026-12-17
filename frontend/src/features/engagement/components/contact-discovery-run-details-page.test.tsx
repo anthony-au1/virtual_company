@@ -9,6 +9,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ContactDiscoveryRunDetailsPage } from "@/features/engagement/components/contact-discovery-run-details-page";
+import {
+  contactDiscoveryContactsQueryKey,
+  contactDiscoveryRunsHistoryRootQueryKey,
+  engagementStrategyQueryKey,
+} from "@/features/engagement/query-keys";
 
 const discovery = {
   id: "discovery-1",
@@ -19,6 +24,7 @@ const discovery = {
   started_at: null,
   completed_at: null,
   updated_at: "2026-12-16T01:00:00Z",
+  workflow_execution_id: null,
 };
 const engagementRun = {
   id: "run-1",
@@ -141,6 +147,151 @@ describe("Contact Discovery Run details", () => {
     ).toBeInTheDocument();
   });
 
+  it("does not poll an unscheduled queued Run", async () => {
+    let detailRequests = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contact-discovery-runs/discovery-1")) {
+        detailRequests += 1;
+        return response(discovery);
+      }
+      if (url.endsWith("/contacts")) return response([]);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    renderPage();
+    expect(
+      await screen.findByRole("button", { name: "Execute Contact Discovery" }),
+    ).toBeEnabled();
+
+    await new Promise((resolve) => setTimeout(resolve, 2700));
+    expect(detailRequests).toBe(1);
+  }, 5000);
+
+  it("disables execution and polls a queued Run with registered execution", async () => {
+    let detailRequests = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contact-discovery-runs/discovery-1")) {
+        detailRequests += 1;
+        return response({ ...discovery, workflow_execution_id: "execution-1" });
+      }
+      if (url.endsWith("/contacts")) return response([]);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    renderPage();
+    const execute = await screen.findByRole("button", { name: "Already scheduled" });
+    expect(execute).toBeDisabled();
+    expect(execute).toHaveAttribute("title", expect.stringContaining("registered"));
+    await waitFor(() => expect(detailRequests).toBeGreaterThan(1), { timeout: 4000 });
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  }, 5000);
+
+  it("does not poll after the detail request fails", async () => {
+    let detailRequests = 0;
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contact-discovery-runs/discovery-1")) {
+        detailRequests += 1;
+        return response({ detail: "Run not found" }, 404);
+      }
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    renderPage();
+    expect(
+      await screen.findByRole("heading", {
+        name: "Contact Discovery Run could not be loaded",
+      }),
+    ).toBeInTheDocument();
+
+    await new Promise((resolve) => setTimeout(resolve, 2700));
+    expect(detailRequests).toBe(1);
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+    expect(screen.queryByRole("button", { name: /Execute Contact Discovery/ })).not.toBeInTheDocument();
+  }, 5000);
+
+  it("disables Execute after a failed detail refresh and restores it after reconciliation", async () => {
+    let detailResponse = response(discovery);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contact-discovery-runs/discovery-1"))
+        return detailResponse;
+      if (url.endsWith("/contacts")) return response([]);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    renderPage();
+
+    const execute = await screen.findByRole("button", {
+      name: "Execute Contact Discovery",
+    });
+    expect(execute).toBeEnabled();
+
+    detailResponse = response({ detail: "Run not found" }, 404);
+    fireEvent.click(screen.getByRole("button", { name: /^Refresh$/ }));
+    expect(
+      await screen.findByText(/Latest execution status could not be refreshed/),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(execute).toBeDisabled());
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+
+    detailResponse = response(discovery);
+    fireEvent.click(screen.getByRole("button", { name: /^Refresh$/ }));
+    await waitFor(() => expect(execute).toBeEnabled());
+
+    detailResponse = response({
+      ...discovery,
+      workflow_execution_id: "execution-1",
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Refresh$/ }));
+    await waitFor(() => expect(execute).toBeDisabled());
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
+  it("disables Execute when a cached required Strategy refresh fails", async () => {
+    let strategyResponse = response(strategy);
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contact-discovery-runs/discovery-1"))
+        return response(discovery);
+      if (url.endsWith("/contacts")) return response([]);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return strategyResponse;
+      return response(engagementRun);
+    });
+    const { client } = renderPage();
+
+    const execute = await screen.findByRole("button", {
+      name: "Execute Contact Discovery",
+    });
+    expect(execute).toBeEnabled();
+    strategyResponse = response({ detail: "Strategy unavailable" }, 503);
+    await client.refetchQueries({
+      queryKey: engagementStrategyQueryKey("campaign-1", "run-1", "strategy-1"),
+    });
+    await waitFor(() => expect(execute).toBeDisabled());
+    strategyResponse = response(strategy);
+    await client.refetchQueries({
+      queryKey: engagementStrategyQueryKey("campaign-1", "run-1", "strategy-1"),
+    });
+    await waitFor(() => expect(execute).toBeEnabled());
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(0);
+  });
+
   it("supports local individual, Select All, and Clear Selection for eligible contacts", async () => {
     const contacts = [
       contact,
@@ -227,6 +378,7 @@ describe("Contact Discovery Run details", () => {
   });
 
   it("executes only after explicit submission and preserves the created Run on dispatch failure", async () => {
+    let detailRequests = 0;
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async (input, init) => {
@@ -236,8 +388,14 @@ describe("Contact Discovery Run details", () => {
         if (url.endsWith("/contacts")) return response([]);
         if (url.includes("/outreach-drafts"))
           return response({ items: [], total: 0, limit: 25, offset: 0 });
-        if (url.endsWith("/contact-discovery-runs/discovery-1"))
-          return response(discovery);
+        if (url.endsWith("/contact-discovery-runs/discovery-1")) {
+          detailRequests += 1;
+          return response(
+            detailRequests === 1
+              ? discovery
+              : { ...discovery, workflow_execution_id: "execution-1" },
+          );
+        }
         if (url.endsWith("/runs/run-1/strategies/strategy-1"))
           return response(strategy);
         return response(engagementRun);
@@ -261,6 +419,47 @@ describe("Contact Discovery Run details", () => {
         screen.getByRole("button", { name: "Refresh persisted status" }),
       ).toBeInTheDocument(),
     );
+    expect(detailRequests).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Refresh persisted status" }));
+    expect(await screen.findByRole("button", { name: "Already scheduled" })).toBeDisabled();
+    expect(detailRequests).toBe(2);
+    expect(
+      fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST"),
+    ).toHaveLength(1);
+  });
+
+  it("updates the cached detail with the execution response", async () => {
+    const execution = {
+      ...discovery,
+      workflow_execution_id: "execution-1",
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (init?.method === "POST") return response(execution, 202);
+      if (url.endsWith("/contact-discovery-runs/discovery-1"))
+        return response(discovery);
+      if (url.endsWith("/contacts")) return response([]);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    const { client } = renderPage();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Execute Contact Discovery" }),
+    );
+    expect(await screen.findByRole("button", { name: "Already scheduled" })).toBeDisabled();
+    expect(
+      client.getQueryData([
+        "contact-discovery-runs",
+        "campaign-1",
+        "run-1",
+        "strategy-1",
+        "discovery-1",
+      ]),
+    ).toMatchObject(execution);
+    expect(fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1);
   });
 
   it("stops polling at a terminal status and refreshes the final contacts", async () => {
@@ -298,7 +497,8 @@ describe("Contact Discovery Run details", () => {
         return response(engagementRun);
       });
 
-    renderPage();
+    const { client } = renderPage();
+    const invalidate = vi.spyOn(client, "invalidateQueries");
     expect(await screen.findByText("RUNNING")).toBeInTheDocument();
     expect(
       await screen.findByText("COMPLETED", {}, { timeout: 4500 }),
@@ -310,6 +510,25 @@ describe("Contact Discovery Run details", () => {
     await new Promise((resolve) => setTimeout(resolve, 3000));
     expect(statusRequests).toBe(2);
     expect(contactRequests).toBe(2);
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: contactDiscoveryContactsQueryKey(
+          "campaign-1",
+          "run-1",
+          "strategy-1",
+          "discovery-1",
+        ),
+      }),
+    );
+    expect(invalidate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        queryKey: contactDiscoveryRunsHistoryRootQueryKey(
+          "campaign-1",
+          "run-1",
+          "strategy-1",
+        ),
+      }),
+    );
     expect(
       fetchSpy.mock.calls.filter(([, init]) => init?.method === "POST"),
     ).toHaveLength(0);

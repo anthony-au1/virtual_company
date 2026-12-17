@@ -83,7 +83,7 @@ describe("AppShell", () => {
     expect(screen.queryByText("Leads")).not.toBeInTheDocument();
   });
 
-  it("keeps workflow navigation unknown while the availability query is pending", async () => {
+  it("keeps Exploration history accessible while availability is pending", async () => {
     let resolveAvailability!: (response: Response) => void;
     vi.spyOn(globalThis, "fetch").mockImplementation(
       () =>
@@ -93,13 +93,13 @@ describe("AppShell", () => {
     );
     renderShell();
 
-    expect(screen.getByText("Explorations")).toHaveAttribute(
-      "aria-disabled",
-      "true",
+    expect(screen.getByRole("link", { name: "Explorations" })).toHaveAttribute(
+      "href",
+      "/explorations",
     );
-    expect(screen.getByText("Explorations")).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Explorations" })).toHaveAttribute(
       "title",
-      "Checking Explorations eligibility…",
+      "Exploration history is available; creation eligibility is being checked.",
     );
     resolveAvailability(
       new Response(
@@ -112,7 +112,9 @@ describe("AppShell", () => {
       ),
     );
 
-    await screen.findByRole("link", { name: "Explorations" });
+    await screen.findByTitle(
+      "Campaign history is available; no eligible Exploration source is currently available.",
+    );
     expect(screen.getByRole("link", { name: "Engagement" })).toHaveAttribute(
       "href",
       "/engagements",
@@ -149,7 +151,7 @@ describe("AppShell", () => {
     },
   );
 
-  it("keeps Exploration disabled when no completed Research results are eligible", async () => {
+  it("keeps Exploration history navigable when no completed Research results are eligible", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(
         JSON.stringify({
@@ -161,30 +163,20 @@ describe("AppShell", () => {
       ),
     );
     renderShell();
-    const exploration = await screen.findByTitle(
-      "Complete a Research Run with eligible results to unlock Exploration.",
-    );
-    expect(exploration).toHaveAttribute("aria-disabled", "true");
-    expect(exploration).toHaveAttribute(
-      "title",
-      "Complete a Research Run with eligible results to unlock Exploration.",
-    );
+    const exploration = await screen.findByRole("link", { name: "Explorations" });
+    expect(exploration).toHaveAttribute("href", "/explorations");
     expect(screen.getByRole("link", { name: "Engagement" })).toHaveAttribute(
       "href",
       "/engagements",
     );
   });
 
-  it("keeps Exploration disabled when the Research availability request fails", async () => {
+  it("keeps Exploration history navigable when the availability request fails", async () => {
     vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("offline"));
     renderShell();
     await screen.findByRole("alert");
-    const explorations = screen.getByText("Explorations");
-    expect(explorations).toHaveAttribute("aria-disabled", "true");
-    expect(explorations).toHaveAttribute(
-      "title",
-      expect.stringContaining("could not be checked"),
-    );
+    const explorations = screen.getByRole("link", { name: "Explorations" });
+    expect(explorations).toHaveAttribute("href", "/explorations");
     expect(
       screen.getByRole("button", { name: "Try availability check again" }),
     ).toBeInTheDocument();

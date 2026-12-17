@@ -431,6 +431,17 @@ def test_patch_enforces_subject_by_channel_and_wrong_run_is_hidden():
     assert client.get(f"{wrong_run_path}/{email_draft.id}").status_code == 404
 
 
+def test_draft_history_maps_missing_nested_resource_to_404():
+    engagement = EngagementStub()
+    contacts = ContactStub(engagement.strategy_id)
+    mount_services(engagement, contacts, GeneratorStub(contacts))
+    missing_run_path = collection_path(engagement, contacts).replace(
+        str(contacts.discovery_run.id), str(uuid4())
+    )
+
+    assert TestClient(app).get(missing_run_path).status_code == 404
+
+
 def test_outreach_draft_routes_are_exposed_in_openapi():
     paths = app.openapi()["paths"]
     suffix = "/contact-discovery-runs/{discovery_run_id}/outreach-drafts"
@@ -440,6 +451,7 @@ def test_outreach_draft_routes_are_exposed_in_openapi():
     )
     detail = f"{collection}/{{draft_id}}"
     assert set(paths[collection]) == {"get"}
+    assert "404" in paths[collection]["get"]["responses"]
     assert f"{collection}/generate" in paths
     assert set(paths[detail]) == {"get", "patch", "delete"}
     assert "limit" in str(paths[collection]["get"]["parameters"])
