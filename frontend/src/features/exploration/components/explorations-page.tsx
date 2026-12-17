@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Plus, RefreshCw } from "lucide-react";
+import { ArrowRight, Compass, RefreshCw } from "lucide-react";
 import Link from "next/link";
 
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -9,6 +9,11 @@ import { DeleteExplorationAction } from "@/features/exploration/components/delet
 import { listExplorations } from "@/features/exploration/api/explorations";
 import { explorationsQueryKey } from "@/features/exploration/query-keys";
 import { useWorkflowAvailability } from "@/features/workflows/availability";
+import {
+  WorkflowCampaignHeader,
+  WorkflowEligibilityBanner,
+  WorkflowEmptyState,
+} from "@/features/workflows/components/campaigns-page-ui";
 import { formatDate } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 
@@ -22,43 +27,29 @@ export function ExplorationsPage() {
 
   return (
     <section aria-labelledby="page-title" className="mx-auto max-w-6xl">
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-muted-foreground mb-1 text-xs font-medium tracking-wide uppercase">
-            Workspace
-          </p>
-          <h1 id="page-title" className="text-2xl font-semibold tracking-tight">
-            Explorations
-          </h1>
-          <p className="text-muted-foreground mt-1 max-w-2xl text-sm">
-            Describe a business goal or question that investigating companies
-            selected from Research could help answer.
-          </p>
-        </div>
-        {canCreate ? (
-          <Link className={cn(buttonVariants())} href="/explorations/new">
-            <Plus aria-hidden="true" data-icon="inline-start" />
-            New Exploration
-          </Link>
-        ) : (
-          <p
-            role={
-              availability.exploration === "unknown"
-                ? availability.isError
-                  ? "alert"
-                  : "status"
-                : undefined
-            }
-            className="text-muted-foreground max-w-sm text-right text-sm"
-          >
-            {availability.exploration === "unknown"
-              ? availability.isError
-                ? "Creation availability could not be checked. Retry when the API is available."
-                : "Checking whether a completed Research Run has qualified companies…"
-              : "Complete a Research Run with at least one qualified company to create an Exploration."}
-          </p>
-        )}
-      </div>
+      <WorkflowCampaignHeader
+        section="EXPLORATION"
+        title="Exploration Campaigns"
+        description="Investigate qualified companies and identify business opportunities."
+        href="/explorations/new"
+        canCreate={canCreate}
+      />
+      {availability.exploration === "unknown" ? (
+        <WorkflowEligibilityBanner
+          state={availability.isError ? "error" : "loading"}
+          message={
+            availability.isError
+              ? "Unable to check Campaign creation availability. Please try again."
+              : "Checking Campaign creation availability..."
+          }
+          onRetry={() => void availability.refetch()}
+        />
+      ) : availability.exploration === "unavailable" ? (
+        <WorkflowEligibilityBanner
+          state="unavailable"
+          message="Complete a Research Run with at least one qualified company to create an Exploration Campaign."
+        />
+      ) : null}
 
       {query.isPending ? (
         <div
@@ -89,22 +80,11 @@ export function ExplorationsPage() {
           </Button>
         </div>
       ) : query.data.items.length === 0 ? (
-        <div className="rounded-lg border border-dashed p-10 text-center">
-          <h2 className="text-sm font-semibold">No Explorations yet</h2>
-          <p className="text-muted-foreground mt-1 text-sm">
-            Create an Exploration to connect a business goal or question with
-            investigation of companies you will select from Research.
-          </p>
-          {canCreate ? (
-            <Link
-              className={cn(buttonVariants({ className: "mt-4" }))}
-              href="/explorations/new"
-            >
-              <Plus aria-hidden="true" data-icon="inline-start" />
-              New Exploration
-            </Link>
-          ) : null}
-        </div>
+        <WorkflowEmptyState
+          icon={Compass}
+          title="No Exploration Campaigns yet"
+          description="Your Exploration Campaigns will appear here."
+        />
       ) : (
         <div className="overflow-hidden rounded-lg border">
           <div className="overflow-x-auto">

@@ -1,25 +1,22 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { WandSparkles } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { useState } from "react";
 
-import { Button } from "@/components/ui/button";
 import { listEngagementCampaigns } from "@/features/engagement/api/engagements";
 import { engagementCampaignsQueryKey } from "@/features/engagement/query-keys";
-import {
-  PAGE_SIZE,
-  PageHeader,
-  PageNavigation,
-  RetryPanel,
-} from "@/features/engagement/components/shared";
+import { PAGE_SIZE, PageNavigation, RetryPanel } from "@/features/engagement/components/shared";
 import { useWorkflowAvailability } from "@/features/workflows/availability";
+import {
+  WorkflowCampaignHeader,
+  WorkflowEligibilityBanner,
+  WorkflowEmptyState,
+} from "@/features/workflows/components/campaigns-page-ui";
 import { formatDate } from "@/lib/format-date";
 
 export function EngagementCampaignsPage() {
-  const router = useRouter();
   const availability = useWorkflowAvailability();
   const canCreate = availability.engagement === "available";
   const [offset, setOffset] = useState(0);
@@ -29,45 +26,29 @@ export function EngagementCampaignsPage() {
   });
 
   return (
-    <section className="mx-auto max-w-7xl" aria-labelledby="page-title">
-      <PageHeader
+    <section className="mx-auto max-w-6xl" aria-labelledby="page-title">
+      <WorkflowCampaignHeader
+        section="ENGAGEMENT"
         title="Engagement Campaigns"
-        description="Manage Engagement Campaigns linked to eligible Exploration Campaigns. Historical Campaigns remain available even when their source is no longer eligible."
-        actions={
-          <Button
-            disabled={!canCreate}
-            onClick={() => router.push("/engagements/new")}
-            title={
-              canCreate
-                ? undefined
-                : availability.engagement === "unknown"
-                  ? "Checking whether an eligible Exploration source is available."
-                  : "Complete an Exploration Run with a persisted Hypothesis to create an Engagement Campaign."
-            }
-          >
-            <Plus aria-hidden="true" data-icon="inline-start" />
-            Create Campaign
-          </Button>
-        }
+        description="Develop engagement strategies, discover relevant contacts, and prepare personalized outreach."
+        href="/engagements/new"
+        canCreate={canCreate}
       />
       {availability.engagement === "unknown" ? (
-        <p
-          className="text-muted-foreground mb-4 rounded-md border p-3 text-sm"
-          role={availability.isError ? "alert" : "status"}
-        >
-          {availability.isError
-            ? "Eligibility could not be checked. Campaign history remains available; retry the check before creating a Campaign."
-            : "Checking for eligible Exploration data. Campaign history remains available."}
-        </p>
+        <WorkflowEligibilityBanner
+          state={availability.isError ? "error" : "loading"}
+          message={
+            availability.isError
+              ? "Unable to check Campaign creation availability. Please try again."
+              : "Checking Campaign creation availability..."
+          }
+          onRetry={() => void availability.refetch()}
+        />
       ) : availability.engagement === "unavailable" ? (
-        <p
-          className="text-muted-foreground mb-4 rounded-md border p-3 text-sm"
-          role="status"
-        >
-          No eligible Exploration source is currently available. Historical
-          Campaigns remain accessible; complete an eligible Exploration Run to
-          create a new Campaign.
-        </p>
+        <WorkflowEligibilityBanner
+          state="unavailable"
+          message="Complete an Exploration Run with at least one company containing business hypotheses to create an Engagement Campaign."
+        />
       ) : null}
       {query.isPending ? (
         <p
@@ -83,13 +64,11 @@ export function EngagementCampaignsPage() {
           onRetry={() => void query.refetch()}
         />
       ) : query.data.items.length === 0 && query.data.total === 0 ? (
-        <div className="rounded-lg border border-dashed p-10 text-center">
-          <h2 className="text-sm font-semibold">No Engagement Campaigns yet</h2>
-          <p className="text-muted-foreground mt-1 text-sm">
-            Create a Campaign to begin working with persisted Exploration
-            results.
-          </p>
-        </div>
+        <WorkflowEmptyState
+          icon={WandSparkles}
+          title="No Engagement Campaigns yet"
+          description="Your Engagement Campaigns will appear here."
+        />
       ) : (
         <div className="overflow-hidden rounded-lg border">
           {query.data.items.length === 0 ? (

@@ -55,6 +55,9 @@ describe("Engagement Campaign pages", () => {
     vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
       const url = String(input);
       calls.push(url);
+      if (url.endsWith("/api/v1/workflows/availability")) {
+        return json({ research: true, exploration: true, engagement: true });
+      }
       const offset = new URL(url, "http://localhost").searchParams.get(
         "offset",
       );
@@ -70,6 +73,9 @@ describe("Engagement Campaign pages", () => {
     expect(
       await screen.findByRole("link", { name: "Growth outreach" }),
     ).toHaveAttribute("href", "/engagements/eng-1");
+    expect(screen.getByRole("heading", { name: "Engagement Campaigns" })).toBeInTheDocument();
+    expect(screen.getByText("Develop engagement strategies, discover relevant contacts, and prepare personalized outreach.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Create Campaign" })).toHaveAttribute("href", "/engagements/new");
     expect(
       screen.getByRole("link", { name: "SaaS expansion" }),
     ).toHaveAttribute("href", "/explorations/exp-1");
@@ -98,8 +104,24 @@ describe("Engagement Campaign pages", () => {
       screen.getByRole("button", { name: "Create Campaign" }),
     ).toBeDisabled();
     expect(
-      screen.getByText(/Historical Campaigns remain accessible/),
+      screen.getByText(
+        "Complete an Exploration Run with at least one company containing business hypotheses to create an Engagement Campaign.",
+      ),
     ).toBeInTheDocument();
+  });
+
+  it("shows the shared empty state without a duplicate creation action", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation((input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/workflows/availability")) {
+        return json({ research: true, exploration: true, engagement: true });
+      }
+      return json({ items: [], total: 0, limit: 25, offset: 0 });
+    });
+    renderWithQuery(<EngagementCampaignsPage />);
+    expect(await screen.findByText("No Engagement Campaigns yet")).toBeInTheDocument();
+    expect(screen.getByText("Your Engagement Campaigns will appear here.")).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Create Campaign" })).toHaveLength(1);
   });
 
   it("creates from a paginated eligible Exploration and preserves the canonical payload", async () => {

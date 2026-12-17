@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "next-themes";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 const { pathname } = vi.hoisted(() => ({ pathname: { value: "/" } }));
 vi.mock("next/navigation", () => ({
@@ -15,16 +15,6 @@ describe("AppShell", () => {
   afterEach(() => {
     cleanup();
     vi.restoreAllMocks();
-  });
-
-  beforeEach(() => {
-    pathname.value = "/";
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({ research: true, exploration: true, engagement: true }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
   });
 
   function renderShell() {
@@ -44,141 +34,42 @@ describe("AppShell", () => {
     );
   }
 
-  it("renders Research, Exploration, and Engagement when backend availability allows them", async () => {
+  it("renders the three workflow links with consistent labels and icons", () => {
     renderShell();
-    expect(screen.getByText("Virtual Consultancy")).toBeInTheDocument();
     const primaryNav = screen.getByRole("navigation", { name: "Primary" });
-    expect(primaryNav).toBeInTheDocument();
-    await screen.findByRole("link", { name: "Explorations" });
     expect(
       within(primaryNav)
         .getAllByRole("listitem")
-        .map((item) =>
-          item
-            .querySelector("a, span")
-            ?.textContent?.replace(/Unavailable:.*/, "")
-            .trim(),
-        ),
-    ).toEqual(["Research", "Explorations", "Engagement"]);
-    expect(
-      within(primaryNav).getByRole("link", { name: "Research" }),
-    ).toHaveAttribute("href", "/research");
-    expect(
-      screen.queryByRole("link", { name: "Campaigns" }),
-    ).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Explorations" })).toHaveAttribute(
-      "href",
-      "/explorations",
-    );
-    expect(screen.getByRole("link", { name: "Engagement" })).toHaveAttribute(
-      "href",
-      "/engagements",
-    );
-    expect(
-      screen.getByRole("heading", { name: "Foundation content" }),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Toggle color theme" }),
-    ).toBeInTheDocument();
-    expect(screen.queryByText("Leads")).not.toBeInTheDocument();
+        .map((item) => item.querySelector("a")?.textContent?.trim()),
+    ).toEqual(["Research", "Exploration", "Engagement"]);
+    expect(within(primaryNav).getByRole("link", { name: "Research" })).toHaveAttribute("href", "/research");
+    expect(within(primaryNav).getByRole("link", { name: "Exploration" })).toHaveAttribute("href", "/explorations");
+    expect(within(primaryNav).getByRole("link", { name: "Engagement" })).toHaveAttribute("href", "/engagements");
+    expect(screen.getByRole("heading", { name: "Foundation content" })).toBeInTheDocument();
+    expect(screen.queryByText("Research campaigns and qualification runs.")).not.toBeInTheDocument();
   });
 
-  it("keeps Exploration history accessible while availability is pending", async () => {
-    let resolveAvailability!: (response: Response) => void;
-    vi.spyOn(globalThis, "fetch").mockImplementation(
-      () =>
-        new Promise((resolve) => {
-          resolveAvailability = resolve;
-        }),
-    );
+  it("keeps navigation accessible without availability results or tooltips", () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
     renderShell();
-
-    expect(screen.getByRole("link", { name: "Explorations" })).toHaveAttribute(
-      "href",
-      "/explorations",
-    );
-    expect(screen.getByRole("link", { name: "Explorations" })).toHaveAttribute(
-      "title",
-      "Exploration history is available; creation eligibility is being checked.",
-    );
-    resolveAvailability(
-      new Response(
-        JSON.stringify({
-          research: true,
-          exploration: true,
-          engagement: false,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
-
-    await screen.findByTitle(
-      "Campaign history is available; no eligible Exploration source is currently available.",
-    );
-    expect(screen.getByRole("link", { name: "Engagement" })).toHaveAttribute(
-      "href",
-      "/engagements",
-    );
-    expect(screen.getByRole("link", { name: "Engagement" })).toHaveAttribute(
-      "title",
-      "Campaign history is available; no eligible Exploration source is currently available.",
-    );
+    for (const [label, href] of [
+      ["Research", "/research"],
+      ["Exploration", "/explorations"],
+      ["Engagement", "/engagements"],
+    ]) {
+      const link = screen.getByRole("link", { name: label });
+      expect(link).toHaveAttribute("href", href);
+      expect(link).not.toHaveAttribute("title");
+    }
   });
 
   it.each([
-    "/research",
-    "/research/runs",
-    "/research/run-123",
-    "/research/campaigns/new",
-    "/research/campaigns/campaign-123",
-    "/research/campaigns/campaign-123/edit",
-  ])(
-    "marks Research active at %s without marking Exploration active",
-    async (path) => {
-      pathname.value = path;
-      renderShell();
-      const explorationLink = await screen.findByRole("link", {
-        name: "Explorations",
-      });
-
-      expect(
-        within(screen.getByRole("navigation", { name: "Primary" })).getByRole(
-          "link",
-          { name: "Research" },
-        ),
-      ).toHaveAttribute("aria-current", "page");
-      expect(explorationLink).not.toHaveAttribute("aria-current", "page");
-    },
-  );
-
-  it("keeps Exploration history navigable when no completed Research results are eligible", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          research: true,
-          exploration: false,
-          engagement: false,
-        }),
-        { status: 200, headers: { "content-type": "application/json" } },
-      ),
-    );
+    ["/research/campaigns/one", "Research"],
+    ["/explorations/one", "Exploration"],
+    ["/engagements/one", "Engagement"],
+  ])("marks %s under %s as active", (path, label) => {
+    pathname.value = path;
     renderShell();
-    const exploration = await screen.findByRole("link", { name: "Explorations" });
-    expect(exploration).toHaveAttribute("href", "/explorations");
-    expect(screen.getByRole("link", { name: "Engagement" })).toHaveAttribute(
-      "href",
-      "/engagements",
-    );
-  });
-
-  it("keeps Exploration history navigable when the availability request fails", async () => {
-    vi.spyOn(globalThis, "fetch").mockRejectedValueOnce(new Error("offline"));
-    renderShell();
-    await screen.findByRole("alert");
-    const explorations = screen.getByRole("link", { name: "Explorations" });
-    expect(explorations).toHaveAttribute("href", "/explorations");
-    expect(
-      screen.getByRole("button", { name: "Try availability check again" }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: label })).toHaveAttribute("aria-current", "page");
   });
 });

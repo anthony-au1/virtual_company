@@ -116,18 +116,19 @@ Transient form inputs remain component state where appropriate.
 
 ### Workflow availability and Engagement
 
-The shell reads `/api/v1/workflows/availability` through a shared TanStack
-Query. The backend evaluates completed, qualified Research results and
-completed Exploration runs with at least one hypothesis using two `EXISTS`
+The Research, Exploration, and Engagement listing pages share a consistent
+Campaign header and empty state. The sidebar links to all three workflows
+without consulting creation eligibility, so historical records remain
+navigable even when the availability API fails. The Exploration and Engagement
+listing pages read `/api/v1/workflows/availability` through the shared TanStack
+Query and disable their visible Create Campaign action while eligibility is
+loading, unavailable, or unknown after an API error. Their informational
+banners distinguish those states and allow retry after an error. The backend
+evaluates completed, qualified Research results and completed Exploration
+runs with at least one company containing a hypothesis using two `EXISTS`
 predicates in one request behind the workflow availability service. Research
-is always available. Exploration history remains navigable regardless of
-current eligibility or availability API errors. The Exploration list and
-direct `/explorations/new` route gate creation until Research eligibility is
-confirmed, with separate loading, unavailable, and API error states. Engagement
-Campaign history also stays navigable when eligibility is unavailable or
-unknown; its Campaign page disables new Campaign creation until eligibility is
-confirmed. Creation then uses the paginated eligible Exploration endpoint,
-and the backend remains authoritative for validation.
+Campaign creation remains available normally. The backend remains authoritative
+for all creation validation.
 
 Engagement API types mirror `src/virtual_company/api/models.py`; API methods
 preserve the nested `/api/v1/engagements/{engagement_id}/runs/...` hierarchy.

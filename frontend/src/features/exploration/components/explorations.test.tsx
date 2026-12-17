@@ -138,11 +138,13 @@ describe("ExplorationsPage", () => {
     expect(
       await screen.findByText("Find payment companies in Australia"),
     ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Exploration Campaigns" })).toBeInTheDocument();
+    expect(screen.getByText("Investigate qualified companies and identify business opportunities.")).toBeInTheDocument();
     expect(
       screen.getByText("Understand regulation in New Zealand"),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("link", { name: "New Exploration" }),
+      screen.getByRole("link", { name: "Create Campaign" }),
     ).toHaveAttribute("href", "/explorations/new");
     expect(
       screen.getByRole("link", {
@@ -183,8 +185,52 @@ describe("ExplorationsPage", () => {
 
     expect(await screen.findByRole("link", { name: "Open Exploration Exploration history" }))
       .toHaveAttribute("href", "/explorations/history");
-    expect(screen.queryByRole("link", { name: "New Exploration" })).not.toBeInTheDocument();
-    expect(screen.getByText(/at least one qualified company/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Create Campaign" })).toBeDisabled();
+    expect(screen.getByText("Complete a Research Run with at least one qualified company to create an Exploration Campaign.")).toBeInTheDocument();
+  });
+
+  it("disables creation while availability is loading and restores it after retry", async () => {
+    mockList.mockResolvedValue(explorationPage([]));
+    vi.mocked(globalThis.fetch)
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({ research: true, exploration: true, engagement: false }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+      );
+    renderWithQuery(<ExplorationsPage />);
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Unable to check Campaign creation availability. Please try again.",
+    );
+    expect(screen.getByRole("button", { name: "Create Campaign" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("link", { name: "Create Campaign" })).toHaveAttribute(
+      "href",
+      "/explorations/new",
+    );
+  });
+
+  it("shows the loading message and keeps Campaign creation disabled", async () => {
+    mockList.mockResolvedValue(explorationPage([]));
+    let resolveAvailability!: (response: Response) => void;
+    vi.mocked(globalThis.fetch).mockImplementationOnce(
+      () => new Promise((resolve) => (resolveAvailability = resolve)),
+    );
+    renderWithQuery(<ExplorationsPage />);
+    expect(await screen.findByRole("status")).toHaveTextContent(
+      "Checking Campaign creation availability...",
+    );
+    expect(screen.getByRole("button", { name: "Create Campaign" })).toBeDisabled();
+    resolveAvailability(
+      new Response(
+        JSON.stringify({ research: true, exploration: true, engagement: false }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      ),
+    );
+    expect(await screen.findByRole("link", { name: "Create Campaign" })).toBeInTheDocument();
   });
 
   it("confirms row deletion, prevents duplicate submits, and refreshes the list", async () => {
@@ -333,7 +379,8 @@ describe("ExplorationsPage", () => {
       "status",
     );
     resolve(explorationPage([]));
-    expect(await screen.findByText("No Explorations yet")).toBeInTheDocument();
+    expect(await screen.findByText("No Exploration Campaigns yet")).toBeInTheDocument();
+    expect(screen.getByText("Your Exploration Campaigns will appear here.")).toBeInTheDocument();
     view.unmount();
 
     mockList.mockRejectedValueOnce(new Error("Could not connect"));

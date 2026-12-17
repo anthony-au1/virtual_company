@@ -145,6 +145,8 @@ describe("CampaignsPage", () => {
     expect(
       screen.getByRole("link", { name: "Create Campaign" }),
     ).toHaveAttribute("href", "/research/campaigns/new");
+    expect(screen.getByRole("heading", { name: "Research Campaigns" })).toBeInTheDocument();
+    expect(screen.getByText("Discover and qualify companies in your target market.")).toBeInTheDocument();
     expect(
       screen.getByRole("navigation", { name: "Research sections" }),
     ).toBeInTheDocument();
@@ -216,7 +218,7 @@ describe("CampaignsPage", () => {
     expect(row).toHaveTextContent("Loading activity…");
     expect(row).not.toHaveTextContent("No runs yet");
     expect(
-      screen.getByRole("heading", { name: "Campaigns" }),
+      screen.getByRole("heading", { name: "Research Campaigns" }),
     ).toBeInTheDocument();
   });
 
@@ -279,7 +281,9 @@ describe("CampaignsPage", () => {
     await waitFor(() =>
       expect(client.getQueryData(campaignsQueryKey)).toEqual([]),
     );
-    expect(await screen.findByText("No campaigns yet")).toBeInTheDocument();
+    expect(await screen.findByText("No Research Campaigns yet")).toBeInTheDocument();
+    expect(screen.getByText("Create your first Campaign to start researching companies.")).toBeInTheDocument();
+    expect(screen.getAllByRole("link", { name: "Create Campaign" })).toHaveLength(1);
     expect(mockPush).not.toHaveBeenCalled();
   });
 
@@ -368,7 +372,7 @@ describe("CampaignsPage", () => {
     const view = renderWithQuery(<CampaignsPage />);
     expect(screen.getByRole("status")).toHaveTextContent("Loading campaigns");
     resolveCampaigns([]);
-    expect(await screen.findByText("No campaigns yet")).toBeInTheDocument();
+    expect(await screen.findByText("No Research Campaigns yet")).toBeInTheDocument();
     view.unmount();
 
     mockListCampaigns.mockRejectedValueOnce(

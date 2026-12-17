@@ -1,7 +1,7 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, Plus, RefreshCw } from "lucide-react";
+import { ArrowRight, RefreshCw, Search } from "lucide-react";
 import Link from "next/link";
 import { useMemo } from "react";
 
@@ -19,6 +19,10 @@ import {
   researchRunsQueryKey,
 } from "@/features/research/query-keys";
 import { isTerminalRunStatus } from "@/features/research/status";
+import {
+  WorkflowCampaignHeader,
+  WorkflowEmptyState,
+} from "@/features/workflows/components/campaigns-page-ui";
 import { formatDate } from "@/lib/format-date";
 import { cn } from "@/lib/utils";
 
@@ -46,23 +50,12 @@ export function CampaignsPage() {
   return (
     <section aria-labelledby="page-title" className="mx-auto max-w-6xl">
       <ResearchSectionNav />
-      <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
-          <p className="text-muted-foreground mb-1 text-xs font-medium tracking-wide uppercase">
-            Research
-          </p>
-          <h1 id="page-title" className="text-2xl font-semibold tracking-tight">
-            Campaigns
-          </h1>
-          <p className="text-muted-foreground mt-1 text-sm">
-            Configure research criteria and review each Campaign’s run history.
-          </p>
-        </div>
-        <Link className={cn(buttonVariants())} href="/research/campaigns/new">
-          <Plus aria-hidden="true" data-icon="inline-start" />
-          Create Campaign
-        </Link>
-      </div>
+      <WorkflowCampaignHeader
+        section="RESEARCH"
+        title="Research Campaigns"
+        description="Discover and qualify companies in your target market."
+        href="/research/campaigns/new"
+      />
 
       {query.isPending ? (
         <div
@@ -118,19 +111,11 @@ export function CampaignsPage() {
           ) : null}
 
           {query.data.length === 0 ? (
-            <div className="rounded-lg border border-dashed p-10 text-center">
-              <h2 className="text-sm font-semibold">No campaigns yet</h2>
-              <p className="text-muted-foreground mt-1 text-sm">
-                Create a Campaign to define criteria for company research.
-              </p>
-              <Link
-                className={cn(buttonVariants({ className: "mt-4" }))}
-                href="/research/campaigns/new"
-              >
-                <Plus aria-hidden="true" data-icon="inline-start" />
-                Create Campaign
-              </Link>
-            </div>
+            <WorkflowEmptyState
+              icon={Search}
+              title="No Research Campaigns yet"
+              description="Create your first Campaign to start researching companies."
+            />
           ) : (
             <div className="overflow-hidden rounded-lg border">
               <div className="overflow-x-auto">
