@@ -57,8 +57,14 @@ having produced complete Evidence.
 ## Search, sources, and qualification
 
 Discovery results are not automatically accepted as company evidence.
-Company-specific page attribution is validated before extracted Evidence is
-persisted. Coverage/follow-up logic is distinct from qualification: coverage
+Before evidence extraction, the attribution prompt asks the extraction model
+to establish company identity and check for substantive coverage. For an
+external page, it asks for a concrete connection to the target, such as an
+official website link that identifies the company or an explicit product or
+corporate relationship. The workflow uses the model's attribution decision to
+filter fetched pages.
+
+Coverage/follow-up logic is distinct from qualification: coverage
 checks required evidence presence, while qualification maps validated facts to
 criterion outcomes. Criterion outcomes include `MATCH`, `MISMATCH`, and
 `UNKNOWN`; overall outcomes are `QUALIFIED`, `NOT_QUALIFIED`, and

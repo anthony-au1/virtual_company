@@ -8,6 +8,7 @@ import re
 from contextlib import nullcontext
 from datetime import UTC, datetime
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -84,6 +85,7 @@ from virtual_company.workflows.research.prompts import (
     followup_company_query_user_prompt,
     rank_company_candidates_system_prompt,
     rank_company_candidates_user_prompt,
+    validate_company_page_attribution_system_prompt,
 )
 
 
@@ -3745,26 +3747,88 @@ async def test_coverage_stops_at_maximum_adaptive_rounds() -> None:
 
 
 @pytest.mark.asyncio
-async def test_adaptive_pages_must_pass_attribution() -> None:
-    class AttributionFake:
-        async def generate_structured(self, **kwargs: object) -> CompanyPageAttribution:
+async def test_adaptive_pages_must_pass_attribution(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import logging
+
+    model = campaign()
+    company = ResearchCompany(
+        id=uuid4(), name="Acme", website="https://acme.example", domain="acme.example"
+    )
+    pages = [
+        WebPage(
+            url="https://portfolio.example/acme",
+            final_url="https://portfolio.example/companies/acme",
+            title="Acme profile",
+            content="Acme (acme.example) provides payment software.",
+            content_type="text/html",
+            truncated=True,
+        ),
+        WebPage(url="https://other.example/kafka", content="Other uses Kafka"),
+        WebPage(url="https://acme.example/about", content="About Acme"),
+        WebPage(url="https://acme.example/products", content="Acme products"),
+    ]
+
+    async def generate_structured(**kwargs: object) -> CompanyPageAttribution:
+        _, page_json = str(kwargs["user_prompt"]).split("\n\nPage:\n", 1)
+        url = json.loads(page_json)["url"]
+        if url == pages[0].url:
+            return CompanyPageAttribution(
+                attributable=True, reason="The profile identifies acme.example."
+            )
+        if url == pages[1].url:
             return CompanyPageAttribution(
                 attributable=False, reason="The page belongs to another company."
             )
+        if url == pages[2].url:
+            raise RuntimeError("Provider unavailable")
+        return CompanyPageAttribution.model_validate(
+            {"attributable": True, "reason": " "}
+        )
 
-    model = campaign()
-    company = ResearchCompany(id=uuid4(), name="Acme")
-    page = WebPage(url="https://other.example/kafka", content="Other uses Kafka")
     nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
-    nodes._extraction_llm = AttributionFake()
-    output = await nodes.validate_company_page_attribution(
-        {
-            "research_companies": [company],
-            "active_company_ids": [company.id],
-            "company_web_pages": {company.id: [page]},
-        }
-    )  # type: ignore[arg-type]
-    assert output["attributable_company_web_pages"][company.id] == []
+    provider = AsyncMock(side_effect=generate_structured)
+    nodes._extraction_llm = SimpleNamespace(generate_structured=provider)
+    with caplog.at_level(logging.INFO, logger="virtual_company.observability.runtime"):
+        output = await nodes.validate_company_page_attribution(
+            {
+                "research_companies": [company],
+                "active_company_ids": [company.id],
+                "company_web_pages": {company.id: pages},
+            }
+        )  # type: ignore[arg-type]
+
+    assert output["attributable_company_web_pages"][company.id] == [pages[0]]
+    assert provider.await_count == len(pages)
+    requests = {
+        call.kwargs["user_prompt"]: call.kwargs for call in provider.await_args_list
+    }
+    for page in pages:
+        request = requests[
+            f"Company:\n{company.model_dump_json()}\n\n"
+            f"Page:\n{json.dumps(page.model_dump())}"
+        ]
+        assert (
+            request["system_prompt"] == validate_company_page_attribution_system_prompt()
+        )
+        assert request["response_model"] is CompanyPageAttribution
+    assert set(CompanyPageAttribution.model_fields) == {"attributable", "reason"}
+
+    events = {
+        record.context["source_url"]: (record.getMessage(), record.context)
+        for record in caplog.records
+        if record.getMessage()
+        in {"company_page_attribution_validated", "company_page_attribution_failed"}
+    }
+    assert set(events) == {page.url for page in pages}
+    for _, context in events.values():
+        assert context["prompt_name"] == "validate_company_page_attribution"
+        assert context["prompt_version"] == "v2"
+    assert events[pages[0].url][1]["attributable"] is True
+    assert events[pages[1].url][1]["attributable"] is False
+    assert events[pages[2].url][1]["error_type"] == "RuntimeError"
+    assert events[pages[3].url][1]["error_type"] == "ValidationError"
 
     coverage_state = {
         "campaign": CampaignCriteria.model_validate(model),
