@@ -81,20 +81,23 @@ function response(payload: unknown, status = 200) {
   });
 }
 
-function renderPage() {
+function renderPage(discoveryRunId = "discovery-1") {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      <ContactDiscoveryRunDetailsPage
-        campaignId="campaign-1"
-        runId="run-1"
-        strategyId="strategy-1"
-        discoveryRunId="discovery-1"
-      />
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <ContactDiscoveryRunDetailsPage
+          campaignId="campaign-1"
+          runId="run-1"
+          strategyId="strategy-1"
+          discoveryRunId={discoveryRunId}
+        />
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 afterEach(() => {
@@ -110,6 +113,8 @@ describe("Contact Discovery Run details", () => {
       .mockImplementation(async (input) => {
         const url = String(input);
         if (url.endsWith("/contacts")) return response([contact]);
+        if (url.includes("/outreach-drafts"))
+          return response({ items: [], total: 0, limit: 25, offset: 0 });
         if (url.endsWith("/contact-discovery-runs/discovery-1"))
           return response(discovery);
         if (url.endsWith("/runs/run-1/strategies/strategy-1"))
@@ -136,6 +141,91 @@ describe("Contact Discovery Run details", () => {
     ).toBeInTheDocument();
   });
 
+  it("supports local individual, Select All, and Clear Selection for eligible contacts", async () => {
+    const contacts = [
+      contact,
+      { ...contact, id: "contact-2", full_name: "Grace Example" },
+    ];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contacts")) return response(contacts);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (url.endsWith("/contact-discovery-runs/discovery-1"))
+        return response({
+          ...discovery,
+          status: "COMPLETED",
+          started_at: "2026-12-16T01:01:00Z",
+          completed_at: "2026-12-16T01:05:00Z",
+        });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    renderPage();
+
+    const ada = await screen.findByRole("checkbox", {
+      name: "Select Ada Example",
+    });
+    const grace = screen.getByRole("checkbox", {
+      name: "Select Grace Example",
+    });
+    expect(screen.getByText("0 selected")).toBeInTheDocument();
+    fireEvent.click(ada);
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Select All" }));
+    expect(screen.getByText("2 selected")).toBeInTheDocument();
+    expect(ada).toBeChecked();
+    expect(grace).toBeChecked();
+    fireEvent.click(screen.getByRole("button", { name: "Clear Selection" }));
+    expect(screen.getByText("0 selected")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Generate Outreach (0)" }),
+    ).toBeDisabled();
+  });
+
+  it("does not carry contact selection into a different Discovery Run", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/contacts")) return response([contact]);
+      if (url.includes("/outreach-drafts"))
+        return response({ items: [], total: 0, limit: 25, offset: 0 });
+      if (
+        url.endsWith("/contact-discovery-runs/discovery-1") ||
+        url.endsWith("/contact-discovery-runs/discovery-2")
+      )
+        return response({
+          ...discovery,
+          status: "COMPLETED",
+          started_at: "2026-12-16T01:01:00Z",
+          completed_at: "2026-12-16T01:05:00Z",
+        });
+      if (url.endsWith("/runs/run-1/strategies/strategy-1"))
+        return response(strategy);
+      return response(engagementRun);
+    });
+    const view = renderPage();
+    fireEvent.click(
+      await screen.findByRole("checkbox", { name: "Select Ada Example" }),
+    );
+    expect(screen.getByText("1 selected")).toBeInTheDocument();
+
+    view.rerender(
+      <QueryClientProvider client={view.client}>
+        <ContactDiscoveryRunDetailsPage
+          campaignId="campaign-1"
+          runId="run-1"
+          strategyId="strategy-1"
+          discoveryRunId="discovery-2"
+        />
+      </QueryClientProvider>,
+    );
+    expect(
+      await screen.findByRole("checkbox", { name: "Select Ada Example" }),
+    ).not.toBeChecked();
+    expect(screen.getByText("0 selected")).toBeInTheDocument();
+  });
+
   it("executes only after explicit submission and preserves the created Run on dispatch failure", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
@@ -144,6 +234,8 @@ describe("Contact Discovery Run details", () => {
         if (init?.method === "POST")
           return response({ detail: "Queue outcome is unknown" }, 503);
         if (url.endsWith("/contacts")) return response([]);
+        if (url.includes("/outreach-drafts"))
+          return response({ items: [], total: 0, limit: 25, offset: 0 });
         if (url.endsWith("/contact-discovery-runs/discovery-1"))
           return response(discovery);
         if (url.endsWith("/runs/run-1/strategies/strategy-1"))
@@ -182,6 +274,8 @@ describe("Contact Discovery Run details", () => {
           contactRequests += 1;
           return response(contactRequests > 1 ? [contact] : []);
         }
+        if (url.includes("/outreach-drafts"))
+          return response({ items: [], total: 0, limit: 25, offset: 0 });
         if (url.endsWith("/contact-discovery-runs/discovery-1")) {
           statusRequests += 1;
           return response(

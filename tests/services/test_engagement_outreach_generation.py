@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -336,6 +337,69 @@ async def test_configured_batch_limit_rejects_before_database_or_provider(monkey
         )
     assert provider.calls == 0
     assert not session.active
+
+
+@pytest.mark.asyncio
+async def test_provider_concurrency_is_bounded_and_timeout_covers_each_provider_attempt(
+    monkeypatch,
+):
+    strategy, contacts = _context()
+    _install_repositories(monkeypatch, strategy, contacts)
+
+    class DelayedProvider:
+        def __init__(self, delay: float):
+            self.delay = delay
+            self.active = 0
+            self.max_active = 0
+            self.calls = 0
+
+        async def generate_structured(
+            self, *, system_prompt, user_prompt, response_model, **_kwargs
+        ):
+            self.calls += 1
+            self.active += 1
+            self.max_active = max(self.max_active, self.active)
+            try:
+                await asyncio.sleep(self.delay)
+            finally:
+                self.active -= 1
+            return {
+                "subject": "A relevant introduction",
+                "body": "Would you be open to a conversation?",
+                "reason": "Relevant to the approved Strategy.",
+            }
+
+    bounded_provider = DelayedProvider(delay=0.005)
+    bounded_service = generation.EngagementOutreachGenerationService(
+        SessionStub(),
+        bounded_provider,
+        settings=Settings(
+            engagement_outreach_generation_concurrency=1,
+            engagement_outreach_generation_timeout_seconds=0.05,
+        ),
+    )
+    request = OutreachGenerationRequest(
+        contact_discovery_run_id=uuid4(),
+        contact_ids=[contact.id for contact in contacts],
+        message_type="INITIAL",
+        channel="EMAIL",
+    )
+    bounded_result = await bounded_service.generate(request)
+    assert bounded_result.successful_count == 2
+    assert bounded_provider.max_active == 1
+
+    timeout_provider = DelayedProvider(delay=1)
+    timeout_service = generation.EngagementOutreachGenerationService(
+        SessionStub(),
+        timeout_provider,
+        settings=Settings(engagement_outreach_generation_timeout_seconds=0.001),
+    )
+    timeout_result = await timeout_service.generate(
+        request.model_copy(update={"contact_ids": [contacts[0].id]})
+    )
+    assert timeout_result.successful_count == 0
+    assert timeout_result.failed_count == 1
+    assert timeout_result.failures[0].error_category == "timeout"
 
 
 @pytest.mark.asyncio

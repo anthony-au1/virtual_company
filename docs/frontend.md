@@ -14,27 +14,27 @@ consult the installed framework guide before frontend code changes.
 
 App Router files in `frontend/src/app/` are thin route entry points:
 
-| Route                                        | Purpose                                            |
-|----------------------------------------------|----------------------------------------------------|
-| `/`                                          | Application home.                                  |
-| `/research`                                  | Research navigation/section.                       |
-| `/research/campaigns/new`                    | Research Campaign creation.                        |
-| `/research/campaigns/[campaignId]`           | Campaign details and Research Run history/start.   |
-| `/research/campaigns/[campaignId]/edit`      | Research Campaign editing.                         |
-| `/research/runs`                             | Research Run listing.                              |
-| `/research/[runId]`                          | Research results.                                  |
-| `/explorations`                              | Exploration definitions and run history.           |
-| `/explorations/new`                          | New Exploration definition.                        |
-| `/explorations/[explorationId]`              | Exploration definition and run history.            |
-| `/explorations/[explorationId]/edit`         | Edit an Exploration definition.                    |
-| `/explorations/[explorationId]/runs/new`     | Select a ResearchRun and companies for a new run.  |
-| `/explorations/[explorationId]/runs/[runId]` | Run status and results.                            |
-| `/engagements`                               | Paginated Engagement Campaign history.             |
-| `/engagements/new`                           | Create a Campaign from eligible Explorations.      |
-| `/engagements/[engagementId]`                | Campaign details, edit/delete, and Run history.    |
-| `/engagements/[engagementId]/runs/new`       | Select source Run, one company, and Hypotheses.    |
-| `/engagements/[engagementId]/runs/[runId]`   | Persisted Run status, Strategies, and Run deletion. |
-| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]` | Strategy details and lifecycle management. |
+| Route                                                              | Purpose                                             |
+|--------------------------------------------------------------------|-----------------------------------------------------|
+| `/`                                                                | Application home.                                   |
+| `/research`                                                        | Research navigation/section.                        |
+| `/research/campaigns/new`                                          | Research Campaign creation.                         |
+| `/research/campaigns/[campaignId]`                                 | Campaign details and Research Run history/start.    |
+| `/research/campaigns/[campaignId]/edit`                            | Research Campaign editing.                          |
+| `/research/runs`                                                   | Research Run listing.                               |
+| `/research/[runId]`                                                | Research results.                                   |
+| `/explorations`                                                    | Exploration definitions and run history.            |
+| `/explorations/new`                                                | New Exploration definition.                         |
+| `/explorations/[explorationId]`                                    | Exploration definition and run history.             |
+| `/explorations/[explorationId]/edit`                               | Edit an Exploration definition.                     |
+| `/explorations/[explorationId]/runs/new`                           | Select a ResearchRun and companies for a new run.   |
+| `/explorations/[explorationId]/runs/[runId]`                       | Run status and results.                             |
+| `/engagements`                                                     | Paginated Engagement Campaign history.              |
+| `/engagements/new`                                                 | Create a Campaign from eligible Explorations.       |
+| `/engagements/[engagementId]`                                      | Campaign details, edit/delete, and Run history.     |
+| `/engagements/[engagementId]/runs/new`                             | Select source Run, one company, and Hypotheses.     |
+| `/engagements/[engagementId]/runs/[runId]`                         | Persisted Run status, Strategies, and Run deletion. |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]` | Strategy details and lifecycle management.          |
 
 Feature-owned code is in `frontend/src/features/research/` and
 `frontend/src/features/exploration/`, each with API clients, query keys, and
@@ -53,8 +53,9 @@ details, generated Strategy listing and details, and Strategy lifecycle and
 deletion actions are implemented. Strategy details include paginated Contact
 Discovery history. Approved Strategies can create a persisted Contact
 Discovery Run, then explicitly execute it. The nested Run details page shows
-persisted execution state and discovered contacts with source links. Outreach
-Draft pages remain for Phase 8E.
+persisted execution state and discovered contacts with source links. It also
+supports contact selection and synchronous Outreach generation, paginated Draft
+history, and persisted Draft editing and deletion.
 
 The Exploration collection client uses the backend `items/total/limit/offset`
 envelope. Its `eligible_for_engagement` option applies the backend's persisted
@@ -120,10 +121,11 @@ Engagement API types mirror `src/virtual_company/api/models.py`; API methods
 preserve the nested `/api/v1/engagements/{engagement_id}/runs/...` hierarchy.
 Engagement Run creation queues strategy generation as part of the existing
 POST; Contact Discovery has separate create and execute calls. Outreach draft
-generation is synchronous and uses a 300-second client abort bound for the
-backend's bounded 60-second-per-contact provider work (maximum ten contacts,
-concurrency three). The shared API client does not retry; draft generation is
-not invoked by data fetching.
+generation is synchronous and uses a 3,600-second client abort bound. This
+covers the supported maximum provider work of 10 contacts at concurrency 1
+and 300 seconds per contact (50 minutes), plus a 10-minute allowance for
+validation, persistence, and response transit. The shared API client does not
+retry; draft generation is not invoked by data fetching.
 
 Campaign and Run collections use server pagination and include the page size
 and offset in their query keys. Eligible Exploration Runs and companies use
@@ -137,8 +139,13 @@ deletion is confirmed and remains guarded when Runs exist.
 Phase 8B.3 implements Campaign and Run creation and persisted Run details.
 Phase 8C adds Strategy review, details, approval/discard/deletion, and guarded
 Run deletion. Phase 8D adds Contact Discovery history, explicit Run creation
-and execution, and persisted Run/contact details. Outreach Draft
-generation/editing remains Phase 8E work.
+and execution, and persisted Run/contact details. Phase 8E adds explicit
+contact selection, synchronous Draft generation, paginated Draft history, and
+Draft viewing, editing, copying, and deletion. Generation is enabled only for
+contacts under a completed Discovery Run and approved Strategy. The existing
+API request timeout is 300 seconds; generation errors refresh persisted Draft
+history because a timeout can occur after independent Drafts were committed.
+Draft CRUD never sends messages or invokes a generation provider.
 
 Shared timestamps use `formatDate` in the local timezone, preserve source
 timestamps, and show missing or invalid values as an em dash. `formatDuration`

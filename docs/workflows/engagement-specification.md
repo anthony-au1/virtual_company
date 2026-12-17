@@ -13,7 +13,7 @@ Phase 8C implements Run Strategy listing and persisted Strategy details,
 Strategy approve/discard/delete actions, and guarded Engagement Run deletion.
 Phase 8D implements Contact Discovery history, explicit Run creation and
 execution, and persisted Run/contact details in the frontend. Outreach Draft
-frontend functionality remains Phase 8E.
+generation and Draft management are implemented in the Phase 8E frontend.
 This document is authoritative for Engagement business behavior. The original
 Phase 8B frontend implementation was discarded before Phase 8B.1; its
 implementation report is historical and superseded by the current typed API
@@ -623,10 +623,31 @@ requests or edits return `422`. Listing validates `limit` from 1 to 100 and
 nonnegative `offset`. PATCH rejects immutable fields and follows ordinary
 FastAPI request validation for malformed values.
 
-On the Contact Discovery Details page, show drafts in a table and allow users
-to open and edit subject/body in a simple text field or textarea, save, copy,
-delete, and generate additional versions. No rich-text editor, approval step,
-automatic sending, or delivery tracking is included.
+On the Contact Discovery Run Details page, users can select individual
+contacts, select all, or clear selection. Generation is available only when
+the Contact Discovery Run is `COMPLETED` and its Strategy is `APPROVED`.
+Channel and message type are explicit choices. Generation remains a synchronous
+request and the frontend uses a 3,600-second API timeout. Supported settings
+can require up to 50 minutes of provider work (10 contacts, concurrency 1,
+300 seconds per contact), before sequential Draft persistence. The timeout
+allows ten minutes for validation, persistence, and response transit; a
+deployment proxy may impose a lower limit. The frontend does not duplicate the
+configurable backend batch limit; backend
+validation errors are shown while preserving selection. Successful and failed
+contact counts and contact-specific failures are displayed. Failed contacts
+can be explicitly selected for another request. A timeout or lost response
+causes persisted Draft history to refresh and the user is asked to inspect
+saved results before another generation. No automatic retries occur.
+
+Draft history is paginated and newest first; multiple Drafts for a contact are
+retained. Details use
+`/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}`.
+The UI edits only subject and body; generation reason is displayed read-only.
+Email subject and message body are required, with the API's 200-character
+subject and 4,000-character body limits. LinkedIn Drafts have no subject.
+Subject (Email) and body can be copied without metadata. Deletion is confirmed
+and removes only that Draft. These features do not provide a rich-text editor,
+approval step, automatic sending, or delivery tracking.
 
 ## Ownership, validation, and deletion
 

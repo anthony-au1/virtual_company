@@ -3,7 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ArrowLeft, ExternalLink, Play, RefreshCw } from "lucide-react";
 import Link from "next/link";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { Button } from "@/components/ui/button";
 import {
@@ -15,6 +15,7 @@ import {
   type ContactDiscoveryRunStatus,
   type EngagementContact,
 } from "@/features/engagement/api/engagements";
+import { OutreachDraftsSection } from "@/features/engagement/components/outreach-drafts-section";
 import {
   contactDiscoveryContactsQueryKey,
   contactDiscoveryRunQueryKey,
@@ -44,6 +45,10 @@ export function ContactDiscoveryRunDetailsPage({
 }) {
   const queryClient = useQueryClient();
   const submitLock = useRef(false);
+  const [contactSelection, setContactSelection] = useState<{
+    discoveryRunId: string;
+    contactIds: string[];
+  }>({ discoveryRunId, contactIds: [] });
   const runKey = contactDiscoveryRunQueryKey(
     campaignId,
     runId,
@@ -190,6 +195,16 @@ export function ContactDiscoveryRunDetailsPage({
   const discoveryRun = discoveryQuery.data;
   const run = runQuery.data;
   const strategy = strategyQuery.data;
+  const contacts = contactsQuery.data ?? [];
+  const selectedContactIds =
+    contactSelection.discoveryRunId === discoveryRunId
+      ? contactSelection.contactIds
+      : [];
+  const canGenerateOutreach =
+    strategy.status === "APPROVED" && discoveryRun.status === "COMPLETED";
+  const selectedContacts = contacts
+    .filter((contact) => selectedContactIds.includes(contact.id))
+    .map(({ id, full_name }) => ({ id, full_name }));
   const duration = formatDuration(
     discoveryRun.started_at,
     discoveryRun.completed_at,
@@ -423,13 +438,48 @@ export function ContactDiscoveryRunDetailsPage({
         className="overflow-hidden rounded-lg border"
         aria-labelledby="contacts-title"
       >
-        <div className="border-b px-4 py-3">
-          <h2 id="contacts-title" className="font-semibold">
-            Discovered contacts
-          </h2>
-          <p className="text-muted-foreground mt-1 text-xs">
-            Contact information and source descriptions are shown as persisted.
-          </p>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b px-4 py-3">
+          <div>
+            <h2 id="contacts-title" className="font-semibold">
+              Discovered contacts
+            </h2>
+            <p className="text-muted-foreground mt-1 text-xs">
+              Contact information and source descriptions are shown as
+              persisted.
+            </p>
+          </div>
+          {contacts.length && canGenerateOutreach ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className="text-muted-foreground text-xs"
+                aria-live="polite"
+              >
+                {selectedContactIds.length} selected
+              </span>
+              <Button
+                onClick={() =>
+                  setContactSelection({
+                    discoveryRunId,
+                    contactIds: contacts.map((contact) => contact.id),
+                  })
+                }
+                size="sm"
+                variant="outline"
+              >
+                Select All
+              </Button>
+              <Button
+                disabled={!selectedContactIds.length}
+                onClick={() =>
+                  setContactSelection({ discoveryRunId, contactIds: [] })
+                }
+                size="sm"
+                variant="outline"
+              >
+                Clear Selection
+              </Button>
+            </div>
+          ) : null}
         </div>
         {contactsQuery.isPending ? (
           <p className="text-muted-foreground p-5 text-sm" role="status">
@@ -452,7 +502,20 @@ export function ContactDiscoveryRunDetailsPage({
         ) : (
           <div className="divide-y">
             {contactsQuery.data.map((contact) => (
-              <ContactCard contact={contact} key={contact.id} />
+              <ContactCard
+                contact={contact}
+                key={contact.id}
+                selectable={canGenerateOutreach}
+                selected={selectedContactIds.includes(contact.id)}
+                onSelectionChange={(checked) =>
+                  setContactSelection({
+                    discoveryRunId,
+                    contactIds: checked
+                      ? [...new Set([...selectedContactIds, contact.id])]
+                      : selectedContactIds.filter((id) => id !== contact.id),
+                  })
+                }
+              />
             ))}
           </div>
         )}
@@ -463,22 +526,55 @@ export function ContactDiscoveryRunDetailsPage({
           </p>
         ) : null}
       </section>
+      <OutreachDraftsSection
+        campaignId={campaignId}
+        runId={runId}
+        strategyId={strategyId}
+        discoveryRunId={discoveryRunId}
+        contacts={contacts}
+        selectedContacts={selectedContacts}
+        eligible={canGenerateOutreach}
+        onSelectionChange={(contactIds) =>
+          setContactSelection({ discoveryRunId, contactIds })
+        }
+      />
     </section>
   );
 }
 
-function ContactCard({ contact }: { contact: EngagementContact }) {
+function ContactCard({
+  contact,
+  selectable,
+  selected,
+  onSelectionChange,
+}: {
+  contact: EngagementContact;
+  selectable: boolean;
+  selected: boolean;
+  onSelectionChange: (checked: boolean) => void;
+}) {
   return (
     <article className="p-4" aria-labelledby={`contact-${contact.id}`}>
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h3 id={`contact-${contact.id}`} className="font-semibold">
-            {contact.full_name}
-          </h3>
-          <p className="text-muted-foreground mt-1 text-sm">
-            {contact.job_title || "Role unavailable"} ·{" "}
-            {contact.company_name || "Company unavailable"}
-          </p>
+        <div className="flex items-start gap-3">
+          {selectable ? (
+            <input
+              aria-label={`Select ${contact.full_name}`}
+              checked={selected}
+              className="accent-primary mt-1 size-4"
+              onChange={(event) => onSelectionChange(event.target.checked)}
+              type="checkbox"
+            />
+          ) : null}
+          <div>
+            <h3 id={`contact-${contact.id}`} className="font-semibold">
+              {contact.full_name}
+            </h3>
+            <p className="text-muted-foreground mt-1 text-sm">
+              {contact.job_title || "Role unavailable"} ·{" "}
+              {contact.company_name || "Company unavailable"}
+            </p>
+          </div>
         </div>
         <span className="text-muted-foreground text-xs">
           {contact.verification_status.replaceAll("_", " ")}

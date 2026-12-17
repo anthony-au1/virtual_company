@@ -1,5 +1,11 @@
 import { apiFetch } from "@/lib/api/client";
 
+// The backend permits up to 10 contacts at one-at-a-time concurrency with a
+// 300-second per-contact bound (50 minutes) plus sequential persistence. Keep
+// a 10-minute allowance for non-provider work; deployments may impose a lower
+// upstream request deadline and must be configured separately.
+const OUTREACH_GENERATION_REQUEST_TIMEOUT_MS = 3_600_000;
+
 export type EngagementRunStatus =
   | "QUEUED"
   | "RUNNING"
@@ -399,7 +405,7 @@ export function generateOutreachDrafts(
     {
       method: "POST",
       body: payload,
-      signal: AbortSignal.timeout(300_000),
+      signal: AbortSignal.timeout(OUTREACH_GENERATION_REQUEST_TIMEOUT_MS),
     },
   );
 }

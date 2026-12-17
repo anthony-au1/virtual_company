@@ -81,5 +81,46 @@ export const contactDiscoveryContactsQueryKey = (
     discoveryRunId,
   ] as const;
 
+export const outreachDraftsRootQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+  discoveryRunId: string,
+) =>
+  ["outreach-drafts", campaignId, runId, strategyId, discoveryRunId] as const;
+export const outreachDraftsQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+  discoveryRunId: string,
+  limit = 25,
+  offset = 0,
+) =>
+  [
+    ...outreachDraftsRootQueryKey(
+      campaignId,
+      runId,
+      strategyId,
+      discoveryRunId,
+    ),
+    limit,
+    offset,
+  ] as const;
+export const outreachDraftQueryKey = (
+  campaignId: string,
+  runId: string,
+  strategyId: string,
+  discoveryRunId: string,
+  draftId: string,
+) =>
+  [
+    "outreach-draft",
+    campaignId,
+    runId,
+    strategyId,
+    discoveryRunId,
+    draftId,
+  ] as const;
+
 export const eligibleExplorationsQueryKey = (limit = 50, offset = 0) =>
   ["eligible-engagement-explorations", limit, offset] as const;

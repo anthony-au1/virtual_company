@@ -60,6 +60,7 @@ describe("Engagement API", () => {
   });
 
   it("preserves nested strategy, discovery, contact, and draft resource identifiers", async () => {
+    const timeoutSpy = vi.spyOn(AbortSignal, "timeout");
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
       .mockImplementation(async () =>
@@ -108,10 +109,16 @@ describe("Engagement API", () => {
       "/api/backend/api/v1/engagements/e/runs/r/strategies/s/contact-discovery-runs/d/outreach-drafts/draft",
     ]);
     expect(fetchMock.mock.calls[10]?.[1]?.method).toBe("POST");
+    expect(JSON.parse(String(fetchMock.mock.calls[10]?.[1]?.body))).toEqual({
+      contact_ids: ["c"],
+      message_type: "INITIAL",
+      channel: "EMAIL",
+    });
     expect(fetchMock.mock.calls[10]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(fetchMock.mock.calls[10]?.[1]?.signal).toMatchObject({
       aborted: false,
     });
+    expect(timeoutSpy).toHaveBeenCalledWith(3_600_000);
     expect(fetchMock.mock.calls[14]?.[1]?.method).toBe("DELETE");
   });
 
