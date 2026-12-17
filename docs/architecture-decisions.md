@@ -175,9 +175,9 @@ or decision log was found to substantiate unrecorded history.
   selected Exploration company observations and hypotheses. Approved business
   behavior is maintained in `docs/workflows/engagement-specification.md`; the
   canonical database definitions are in `docs/database-schema.md`.
-- **Lifecycle:** strategy generation is an asynchronous Engagement Run;
-  approval is a separate atomic selection operation; Contact Discovery is
-  repeatable asynchronous work; Outreach Generation is synchronous and
+- **Lifecycle:** Strategy Generation is an asynchronous Engagement Run.
+  Individual Strategy approval is a separate operation. Contact Discovery is
+  repeatable asynchronous work. Outreach Generation is synchronous and
   persists successful drafts per contact.
 - **Constraints:** the data model contains nine Engagement tables; one target
   per run and a strategy count from 1 through 10 are application-enforced.
@@ -189,15 +189,9 @@ or decision log was found to substantiate unrecorded history.
 - **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
   pre-production schema; do not add a new revision or compatibility migration.
 - **Execution lifecycle:** the shared `workflow_execution` record is the
-  technical authority; Contact Discovery business status and timestamps are
-  transactionally synchronized snapshots. The existing repository cannot map
-  both Engagement strategy runs and Contact Discovery runs under one generic
-  workflow type. The recommended Phase 6 integration uses a distinct
-  `engagement_contact_discovery` type with its own business-run model mapping;
-  this is not implemented in the current runtime.
-- **Status:** The approved Phase 2 persistence and service foundation includes
-  current-Run reparenting and configurable strategy counts. APIs and workflow
-  execution remain future phases.
+  technical authority. Contact Discovery business status and timestamps are
+  transactionally synchronized snapshots. `engagement_strategy` and
+  `engagement_contact_discovery` each map to their own business-run model.
 - **Evidence:** `docs/workflows/engagement-specification.md` (approved task
   contract).
 

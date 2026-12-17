@@ -2776,6 +2776,16 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
     engine = create_async_engine(migrated_database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     request_session_ids: list[int] = []
+    provider = AsyncMock()
+    provider.generate_structured.return_value = {
+        "subject": None,
+        "body": "Following up about the integration.",
+        "reason": "The Strategy identifies this role as the technical owner.",
+    }
+    monkeypatch.setattr(
+        "virtual_company.api.dependencies.create_configured_engagement_outreach_generation_service",
+        lambda session: EngagementOutreachGenerationService(session, provider),
+    )
 
     async def request_session_dependency():
         async with sessions() as session:
@@ -2852,6 +2862,8 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             campaign_id, engagement_run_id = campaign.id, started.run.id
             strategy_id, discovery_run_id = strategy.id, discovery.id
             draft_id, rollback_draft_id = draft.id, rollback_draft.id
+            async with session.begin():
+                discovery.status = "COMPLETED"
 
         base = (
             f"/api/v1/engagements/{campaign_id}/runs/{engagement_run_id}"
@@ -2862,6 +2874,30 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             transport=ASGITransport(app=app, raise_app_exceptions=False),
             base_url="http://test",
         ) as client:
+            generated = await client.post(
+                f"{base}/generate",
+                json={
+                    "contact_ids": [str(contact.id)],
+                    "channel": "LINKEDIN",
+                    "message_type": "FOLLOW_UP",
+                },
+            )
+            assert generated.status_code == 200, generated.text
+            generated_draft = generated.json()["drafts"][0]
+            assert generated.json()["successful_count"] == 1
+            assert generated_draft["contact_id"] == str(contact.id)
+            assert generated_draft["channel"] == "LINKEDIN"
+            assert generated_draft["message_type"] == "FOLLOW_UP"
+            assert generated_draft["subject"] is None
+            history = await client.get(base, params={"limit": 1, "offset": 0})
+            assert history.status_code == 200
+            assert history.json() == {
+                "items": [generated_draft], "total": 3, "limit": 1, "offset": 0
+            }
+            generated_id = generated_draft["id"]
+            reopened = await client.get(f"{base}/{generated_id}")
+            assert reopened.status_code == 200
+            assert reopened.json() == generated_draft
             for invalid_path in (
                 (
                     f"/api/v1/engagements/{uuid4()}/runs/{engagement_run_id}"
@@ -2946,6 +2982,8 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             deleted = await client.delete(f"{base}/{draft_id}")
             assert deleted.status_code == 204
             assert (await client.delete(f"{base}/{draft_id}")).status_code == 404
+            assert (await client.get(f"{base}/{generated_id}")).status_code == 200
+            provider.generate_structured.assert_awaited_once()
     finally:
         app.dependency_overrides.clear()
         await engine.dispose()
@@ -3454,7 +3492,10 @@ async def test_engagement_writes_use_current_state_across_sessions(
                 discovery.id,
                 contact.id,
                 OutreachDraftCreate(
-                    message_type="INITIAL", channel="EMAIL", body="Original"
+                    message_type="INITIAL",
+                    channel="EMAIL",
+                    subject="Original subject",
+                    body="Original",
                 ),
             )
             edited = await EngagementContactService(second).update_nested_draft(
@@ -3633,7 +3674,7 @@ async def test_exploration_deletion_conflicts_with_a_completed_source_run(
             (eligible_source, _), _ = await create_observations(session)
             exploration_id = eligible_source
             engagements = EngagementService(session)
-            await engagements.create(
+            await engagements.create_campaign(
                 EngagementCreate(
                     name="References source", exploration_id=exploration_id
                 )

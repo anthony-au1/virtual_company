@@ -1,12 +1,8 @@
 # Project Status
 
-**Last verified:** 2026-12-12 (repository inspection; no live deployment or
-production database was queried). **MVP phase:** Core Research and Exploration
-workflows are implemented in the repository. Engagement Phases 1–6A are
-implemented for persistence, services, Campaign/Run APIs, Strategy generation,
-Strategy management, asynchronous Strategy execution, and the Contact Discovery engine.
-This is a code status statement, not evidence of customer adoption,
-product-market validation, or commercial readiness.
+**Repository status:** Core Research, Exploration, and Engagement workflows
+are implemented. Engagement includes Strategy review, explicit Contact
+Discovery, and Outreach Draft management through the frontend and API.
 
 ## Verified implementation facts
 
@@ -23,13 +19,10 @@ product-market validation, or commercial readiness.
   Phase 3 implements Campaign and Run APIs; Phase 4A implements callable
   Strategy generation; Phase 4B implements Strategy list/detail, individual
   approval/discard, and explicit deletion guarded by Contact Discovery history.
-  Phase 5 registers `engagement_strategy` atomically, dispatches it through
-  TaskIQ, and runs the Strategy graph with shared lifecycle and ownership
-  checks. Phase 6A discovers, validates, and persists public business Contacts;
-  it requires usable Strategy target roles and maps that ineligibility to a
-  structured HTTP 422 error for future API integration.
-  Contact Discovery APIs and workers, Outreach Generation, and the Engagement
-  frontend remain planned.
+  Strategy generation and Contact Discovery use distinct TaskIQ workflows with
+  shared lifecycle and ownership checks. Contact Discovery persists public
+  business Contacts and requires usable Strategy target roles. Outreach
+  Generation creates independent editable drafts synchronously.
 - Source migration inventory contains `alembic/versions/0001_initial_schema.py`.
   This does not establish the revision installed in any deployment.
 

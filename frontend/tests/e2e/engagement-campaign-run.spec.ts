@@ -33,7 +33,7 @@ test("create Campaign, select persisted Exploration support, generate Strategies
     completed_at: "2026-12-11T10:04:00Z",
     updated_at: "2026-12-11T10:04:00Z",
     selected_hypothesis_count: 1,
-    generated_strategy_count: 2,
+    generated_strategy_count: 1,
     targets: [
       {
         id: "target-1",
@@ -166,6 +166,30 @@ test("create Campaign, select persisted Exploration support, generate Strategies
       "/api/backend/api/v1/engagements/engagement-1/runs/engagement-run-1"
     ) {
       await route.fulfill({ json: persistedRun });
+      return;
+    }
+    if (
+      path ===
+        "/api/backend/api/v1/engagements/engagement-1/runs/engagement-run-1/strategies" &&
+      request.method() === "GET"
+    ) {
+      await route.fulfill({
+        json: [
+          {
+            id: "strategy-1",
+            engagement_target_id: "target-1",
+            status: "PROPOSED",
+            name: "Marketplace payment integration",
+            value_proposition: "Help integrate marketplace payments.",
+            outreach_angle: "Use the marketplace launch as context.",
+            target_roles: [],
+            reasoning: null,
+            hypotheses: persistedRun.targets[0].hypotheses,
+            created_at: persistedRun.completed_at,
+            updated_at: persistedRun.updated_at,
+          },
+        ],
+      });
       return;
     }
     if (path === "/api/backend/api/v1/explorations/exploration-1/runs") {
@@ -322,4 +346,6 @@ test("create Campaign, select persisted Exploration support, generate Strategies
   await expect(
     page.getByText("The company needs payment integration support."),
   ).toBeVisible();
+  await expect(page.getByText("Marketplace payment integration")).toBeVisible();
+  expect(sequence).toEqual(["campaign-create", "run-create"]);
 });
