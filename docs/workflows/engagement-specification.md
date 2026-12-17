@@ -747,9 +747,9 @@ backups contain development/test data only. Phase 1 added the nine Engagement
 tables and required shared execution constraint updates by modifying
 `alembic/versions/0001_initial_schema.py`. Phase 2 aligned the strategy defaults in the same baseline. These edits apply
 when the initial revision runs on an empty database. Development/test
-databases may be recreated. Legacy backup/restore compatibility shims remain
-unchanged until a separate cleanup after a clean test dataset is generated
-and backup/restore behavior is verified.
+databases may be recreated. Backup restoration supports only current-schema
+compatible archives and does not adapt historical database schemas; see the
+backup and restore runbook in the root README.
 
 ## Implementation invariants and acceptance criteria
 

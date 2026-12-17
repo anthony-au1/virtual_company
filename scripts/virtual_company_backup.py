@@ -23,333 +23,20 @@ BACKUP_FORMAT_VERSION = 1
 DATABASE_NAME_PATTERN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 RESTORE_TARGET_PATTERN = re.compile(r"^virtual_company_restore_[A-Za-z0-9_]{1,36}$")
 CHECKSUM_PATTERN = re.compile(r"^[0-9a-f]{64}$")
+MANIFEST_FIELDS = {
+    "backup_timestamp",
+    "postgresql_version",
+    "pg_dump_version",
+    "application_git_commit",
+    "alembic_revision",
+    "database_identity",
+    "backup_format",
+    "backup_format_version",
+    "sha256",
+}
 PRIMARY_DATABASE = "virtual_company"
 POSTGRES_SERVICE = "postgres"
 RECOVERY_WAIT_SECONDS = 30
-RESTORE_SCHEMA_COMPATIBILITY_SQL = """
-BEGIN;
-DO $compatibility$
-DECLARE
-    has_name boolean;
-    has_explorations boolean;
-    unexpected_dependency text;
-    restored_revision text;
-    application_table text;
-    timestamp_column text;
-    timestamp_type oid;
-    timestamp_default text;
-    baseline timestamptz := transaction_timestamp();
-BEGIN
-    IF to_regclass('public.alembic_version') IS NULL THEN
-        RAISE EXCEPTION
-            'Restore compatibility failed: public.alembic_version table is missing';
-    END IF;
-
-    SELECT string_agg(version_num, ', ' ORDER BY version_num)
-      INTO restored_revision
-    FROM public.alembic_version;
-    IF restored_revision IS NULL THEN
-        RAISE EXCEPTION
-            'Restore compatibility failed: public.alembic_version has no revision';
-    END IF;
-    IF restored_revision <> '0001_initial_schema' THEN
-        RAISE EXCEPTION
-            'Restore compatibility refused: Alembic revision % is not recognized by this checkout (expected 0001_initial_schema); inspect and reconcile revision metadata deliberately',
-            restored_revision;
-    END IF;
-
-    -- Validate the entire timestamp surface before changing any table. A bad
-    -- definition fails the surrounding transaction without partial repair.
-    FOREACH application_table IN ARRAY ARRAY[
-        'campaign',
-        'campaign_target',
-        'research_company',
-        'research_run',
-        'research_evidence',
-        'research_company_qualification',
-        'exploration',
-        'exploration_obligation',
-        'exploration_run',
-        'workflow_execution',
-        'exploration_company',
-        'exploration_evidence',
-        'exploration_fact',
-        'exploration_hypothesis',
-        'exploration_fact_evidence',
-        'exploration_hypothesis_fact'
-    ] LOOP
-        IF to_regclass(format('public.%I', application_table)) IS NULL THEN
-            RAISE EXCEPTION
-                'Restore compatibility failed: required application table public.% is missing',
-                application_table;
-        END IF;
-
-        FOREACH timestamp_column IN ARRAY ARRAY['created_at', 'updated_at'] LOOP
-            SELECT attribute.atttypid, pg_get_expr(default_value.adbin, default_value.adrelid)
-              INTO timestamp_type, timestamp_default
-            FROM pg_attribute AS attribute
-            LEFT JOIN pg_attrdef AS default_value
-              ON default_value.adrelid = attribute.attrelid
-             AND default_value.adnum = attribute.attnum
-            WHERE attribute.attrelid = to_regclass(format('public.%I', application_table))
-              AND attribute.attname = timestamp_column
-              AND attribute.attnum > 0
-              AND NOT attribute.attisdropped;
-
-            IF FOUND THEN
-                IF timestamp_type <> 'timestamptz'::regtype THEN
-                    RAISE EXCEPTION
-                        'Restore compatibility failed: public.%.% must be TIMESTAMPTZ, found %',
-                        application_table,
-                        timestamp_column,
-                        format_type(timestamp_type, NULL);
-                END IF;
-                IF timestamp_default IS NOT NULL
-                   AND lower(btrim(timestamp_default)) <> 'now()' THEN
-                    RAISE EXCEPTION
-                        'Restore compatibility failed: public.%.% has unsupported default expression %; expected now() or no default',
-                        application_table,
-                        timestamp_column,
-                        timestamp_default;
-                END IF;
-            END IF;
-        END LOOP;
-    END LOOP;
-
-    -- Use one transaction-time baseline for missing creation times. Repair
-    -- only NULL values, deriving updated_at from the row's creation time.
-    FOREACH application_table IN ARRAY ARRAY[
-        'campaign',
-        'campaign_target',
-        'research_company',
-        'research_run',
-        'research_evidence',
-        'research_company_qualification',
-        'exploration',
-        'exploration_obligation',
-        'exploration_run',
-        'workflow_execution',
-        'exploration_company',
-        'exploration_evidence',
-        'exploration_fact',
-        'exploration_hypothesis',
-        'exploration_fact_evidence',
-        'exploration_hypothesis_fact'
-    ] LOOP
-        FOREACH timestamp_column IN ARRAY ARRAY['created_at', 'updated_at'] LOOP
-            IF NOT EXISTS (
-                SELECT 1
-                FROM pg_attribute
-                WHERE attrelid = to_regclass(format('public.%I', application_table))
-                  AND attname = timestamp_column
-                  AND attnum > 0
-                  AND NOT attisdropped
-            ) THEN
-                EXECUTE format(
-                    'ALTER TABLE public.%I ADD COLUMN %I TIMESTAMPTZ',
-                    application_table,
-                    timestamp_column
-                );
-            END IF;
-        END LOOP;
-
-        EXECUTE format(
-            'UPDATE public.%I SET created_at = $1 WHERE created_at IS NULL',
-            application_table
-        ) USING baseline;
-        EXECUTE format(
-            'UPDATE public.%I SET updated_at = created_at WHERE updated_at IS NULL',
-            application_table
-        );
-        EXECUTE format(
-            'ALTER TABLE public.%I ALTER COLUMN created_at SET DEFAULT now(), ALTER COLUMN created_at SET NOT NULL, ALTER COLUMN updated_at SET DEFAULT now(), ALTER COLUMN updated_at SET NOT NULL',
-            application_table
-        );
-    END LOOP;
-
-    IF to_regclass('public.exploration') IS NULL THEN
-        RAISE EXCEPTION 'Restore compatibility failed: public.exploration table is missing';
-    END IF;
-
-    SELECT EXISTS (
-        SELECT 1 FROM information_schema.columns
-        WHERE table_schema = 'public'
-          AND table_name = 'exploration'
-          AND column_name = 'name'
-    ) INTO has_name;
-
-    IF has_name THEN
-        IF NOT EXISTS (
-            SELECT 1 FROM information_schema.columns
-            WHERE table_schema = 'public'
-              AND table_name = 'exploration'
-              AND column_name = 'name'
-              AND data_type = 'character varying'
-              AND character_maximum_length = 255
-              AND is_nullable = 'NO'
-        ) THEN
-            RAISE EXCEPTION
-                'Restore compatibility failed: public.exploration.name must be VARCHAR(255) NOT NULL';
-        END IF;
-    ELSE
-        WITH RECURSIVE dependent_relations(relation_oid) AS (
-            SELECT 'public.exploration'::regclass::oid
-            UNION
-            SELECT constraint_row.conrelid
-            FROM pg_constraint AS constraint_row
-            JOIN dependent_relations AS parent
-              ON constraint_row.confrelid = parent.relation_oid
-            WHERE constraint_row.contype = 'f'
-        )
-        SELECT namespace.nspname || '.' || relation.relname
-          INTO unexpected_dependency
-        FROM dependent_relations AS dependent
-        JOIN pg_class AS relation ON relation.oid = dependent.relation_oid
-        JOIN pg_namespace AS namespace ON namespace.oid = relation.relnamespace
-        WHERE dependent.relation_oid <> 'public.exploration'::regclass::oid
-          AND (
-              namespace.nspname <> 'public'
-              OR relation.relname NOT IN (
-                  'exploration_obligation',
-                  'exploration_run',
-                  'exploration_company',
-                  'exploration_evidence',
-                  'exploration_fact',
-                  'exploration_hypothesis',
-                  'exploration_fact_evidence',
-                  'exploration_hypothesis_fact'
-              )
-          )
-        LIMIT 1;
-
-        IF unexpected_dependency IS NOT NULL THEN
-            RAISE EXCEPTION
-                'Restore compatibility refused: unexpected foreign-key dependency % references Exploration data',
-                unexpected_dependency;
-        END IF;
-
-        SELECT EXISTS (SELECT 1 FROM public.exploration)
-          INTO has_explorations;
-        IF has_explorations THEN
-            FOREACH unexpected_dependency IN ARRAY ARRAY[
-                'public.exploration_obligation',
-                'public.exploration_run',
-                'public.exploration_company',
-                'public.exploration_evidence',
-                'public.exploration_fact',
-                'public.exploration_hypothesis',
-                'public.exploration_fact_evidence',
-                'public.exploration_hypothesis_fact',
-                'public.workflow_execution'
-            ] LOOP
-                IF to_regclass(unexpected_dependency) IS NULL THEN
-                    RAISE EXCEPTION
-                        'Restore compatibility failed: required legacy table % is missing',
-                        unexpected_dependency;
-                END IF;
-            END LOOP;
-
-            DELETE FROM public.exploration_fact_evidence AS link
-            WHERE link.exploration_fact_id IN (
-                SELECT fact.id
-                FROM public.exploration_fact AS fact
-                JOIN public.exploration_company AS company
-                  ON company.id = fact.exploration_company_id
-                JOIN public.exploration_run AS run
-                  ON run.id = company.exploration_run_id
-                JOIN public.exploration AS exploration
-                  ON exploration.id = run.exploration_id
-            ) OR link.exploration_evidence_id IN (
-                SELECT evidence.id
-                FROM public.exploration_evidence AS evidence
-                LEFT JOIN public.exploration_company AS company
-                  ON company.id = evidence.exploration_company_id
-                LEFT JOIN public.exploration_run AS run
-                  ON run.id = company.exploration_run_id
-                WHERE run.exploration_id IN (
-                    SELECT id FROM public.exploration
-                ) OR evidence.exploration_obligation_id IN (
-                    SELECT id FROM public.exploration_obligation
-                    WHERE exploration_id IN (SELECT id FROM public.exploration)
-                )
-            );
-
-            DELETE FROM public.exploration_hypothesis_fact AS link
-            WHERE link.exploration_hypothesis_id IN (
-                SELECT hypothesis.id
-                FROM public.exploration_hypothesis AS hypothesis
-                JOIN public.exploration_company AS company
-                  ON company.id = hypothesis.exploration_company_id
-                JOIN public.exploration_run AS run
-                  ON run.id = company.exploration_run_id
-                WHERE run.exploration_id IN (SELECT id FROM public.exploration)
-            ) OR link.exploration_fact_id IN (
-                SELECT fact.id
-                FROM public.exploration_fact AS fact
-                JOIN public.exploration_company AS company
-                  ON company.id = fact.exploration_company_id
-                JOIN public.exploration_run AS run
-                  ON run.id = company.exploration_run_id
-                WHERE run.exploration_id IN (SELECT id FROM public.exploration)
-            );
-
-            DELETE FROM public.exploration_evidence AS evidence
-            WHERE evidence.exploration_company_id IN (
-                SELECT company.id
-                FROM public.exploration_company AS company
-                JOIN public.exploration_run AS run
-                  ON run.id = company.exploration_run_id
-                WHERE run.exploration_id IN (SELECT id FROM public.exploration)
-            ) OR evidence.exploration_obligation_id IN (
-                SELECT id FROM public.exploration_obligation
-                WHERE exploration_id IN (SELECT id FROM public.exploration)
-            );
-
-            DELETE FROM public.exploration_fact AS fact
-            USING public.exploration_company AS company,
-                  public.exploration_run AS run
-            WHERE fact.exploration_company_id = company.id
-              AND company.exploration_run_id = run.id
-              AND run.exploration_id IN (SELECT id FROM public.exploration);
-
-            DELETE FROM public.exploration_hypothesis AS hypothesis
-            USING public.exploration_company AS company,
-                  public.exploration_run AS run
-            WHERE hypothesis.exploration_company_id = company.id
-              AND company.exploration_run_id = run.id
-              AND run.exploration_id IN (SELECT id FROM public.exploration);
-
-            DELETE FROM public.exploration_company AS company
-            USING public.exploration_run AS run
-            WHERE company.exploration_run_id = run.id
-              AND run.exploration_id IN (SELECT id FROM public.exploration);
-
-            DELETE FROM public.workflow_execution AS execution
-            WHERE execution.workflow_type = 'exploration'
-              AND execution.run_id IN (
-                  SELECT id FROM public.exploration_run
-                  WHERE exploration_id IN (SELECT id FROM public.exploration)
-              );
-
-            DELETE FROM public.exploration_obligation
-            WHERE exploration_id IN (SELECT id FROM public.exploration);
-
-            DELETE FROM public.exploration_run
-            WHERE exploration_id IN (SELECT id FROM public.exploration);
-
-            DELETE FROM public.exploration;
-        END IF;
-
-        ALTER TABLE public.exploration
-            ADD COLUMN name VARCHAR(255) NOT NULL;
-    END IF;
-END
-$compatibility$;
-ALTER TABLE public.campaign DROP COLUMN IF EXISTS status;
-ALTER TABLE public.exploration DROP COLUMN IF EXISTS status;
-COMMIT;
-"""
-
 METADATA_SQL = """
 SELECT json_build_object(
   'database', current_database(),
@@ -554,25 +241,6 @@ class ComposePostgres:
         )
         return result.stdout.strip()
 
-    def reconcile_restored_schema(self, database: str) -> None:
-        """Reconcile retired status fields and the required Exploration name."""
-        _validate_database_name(database)
-        _run(
-            self._client(
-                "psql",
-                "-X",
-                "-v",
-                "ON_ERROR_STOP=1",
-                "-d",
-                database,
-                "-c",
-                RESTORE_SCHEMA_COMPATIBILITY_SQL,
-            ),
-            capture_output=True,
-            text=True,
-            cwd=self.cwd,
-        )
-
     def query_json(self, database: str, sql: str) -> dict[str, object]:
         try:
             value = json.loads(self.query(database, sql))
@@ -719,18 +387,14 @@ def sha256_file(path: Path) -> str:
 def validate_manifest(manifest: object) -> dict[str, object]:
     if not isinstance(manifest, dict):
         raise VerificationError("Backup manifest must contain a JSON object")
-    required = {
-        "backup_timestamp",
-        "postgresql_version",
-        "pg_dump_version",
-        "database_identity",
-        "backup_format",
-        "backup_format_version",
-        "sha256",
-    }
-    missing = sorted(required - manifest.keys())
+    missing = sorted(MANIFEST_FIELDS - manifest.keys())
     if missing:
         raise VerificationError(f"Backup manifest is missing fields: {', '.join(missing)}")
+    unexpected = sorted(manifest.keys() - MANIFEST_FIELDS)
+    if unexpected:
+        raise VerificationError(
+            f"Backup manifest contains unsupported fields: {', '.join(unexpected)}"
+        )
     if manifest["backup_format"] != BACKUP_FORMAT:
         raise VerificationError("Unsupported backup format")
     version = manifest["backup_format_version"]
@@ -739,7 +403,12 @@ def validate_manifest(manifest: object) -> dict[str, object]:
     if version != BACKUP_FORMAT_VERSION:
         raise VerificationError("Unsupported backup format version")
     identity = manifest["database_identity"]
-    if not isinstance(identity, dict) or not isinstance(identity.get("database"), str):
+    if (
+        not isinstance(identity, dict)
+        or set(identity) != {"database", "compose_service"}
+        or not isinstance(identity.get("database"), str)
+        or identity.get("compose_service") != POSTGRES_SERVICE
+    ):
         raise VerificationError("Manifest database_identity is invalid")
     try:
         _validate_database_name(identity["database"])
@@ -748,6 +417,14 @@ def validate_manifest(manifest: object) -> dict[str, object]:
     for field in ("backup_timestamp", "postgresql_version", "pg_dump_version"):
         if not isinstance(manifest[field], str) or not manifest[field]:
             raise VerificationError(f"Manifest field '{field}' is invalid")
+    if not isinstance(manifest["application_git_commit"], str) or not manifest[
+        "application_git_commit"
+    ]:
+        raise VerificationError("Manifest field 'application_git_commit' is invalid")
+    if manifest["alembic_revision"] is not None and not isinstance(
+        manifest["alembic_revision"], str
+    ):
+        raise VerificationError("Manifest field 'alembic_revision' is invalid")
     checksum = manifest["sha256"]
     if not isinstance(checksum, str) or not CHECKSUM_PATTERN.fullmatch(checksum):
         raise VerificationError("Manifest SHA-256 is invalid")
@@ -1082,7 +759,6 @@ def recover_primary_database(*, backup: str) -> None:
         print("Restoring backup into the verified-empty primary database")
         with archive.open("rb") as archive_stream:
             postgres.restore_primary(archive_stream)
-        postgres.reconcile_restored_schema(PRIMARY_DATABASE)
         restored_state = _validate_recovery_database(postgres, restored=True)
         print(
             "Primary database recovery verified: "
@@ -1154,14 +830,6 @@ def restore_backup(*, backup: str, target_database: str) -> None:
         raise RestoreError(
             f"Restore failed; target database {target_database} was left in place. "
             f"--single-transaction prevents partial schema/data changes. Details: {error}"
-        ) from error
-    try:
-        postgres.reconcile_restored_schema(target_database)
-    except BackupError as error:
-        raise RestoreError(
-            f"Restore completed, but schema compatibility failed for "
-            f"{target_database}. The restored target database was left in place. "
-            f"Details: {error}"
         ) from error
     print(f"Database restored: {target_database}")
 

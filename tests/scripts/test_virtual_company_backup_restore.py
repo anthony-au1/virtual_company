@@ -21,8 +21,6 @@ spec.loader.exec_module(backup)
 
 
 ARCHIVE_BYTES = b"synthetic PostgreSQL custom archive"
-OLD_REVISION = "historical_revision"
-
 
 class FakePostgres:
     """Small orchestration stub; these tests do not emulate PostgreSQL."""
@@ -34,9 +32,6 @@ class FakePostgres:
         self.databases = {"virtual_company"}
         self.commands: list[str] = []
         self.restore_error: str | None = None
-        self.compatibility_error: str | None = None
-        self.campaign_status_present = True
-        self.exploration_status_present = True
         self.metadata = {
             "database": "virtual_company",
             "postgresql_version": "16.4",
@@ -78,12 +73,7 @@ class FakePostgres:
         if self.restore_error:
             raise backup.BackupError(self.restore_error)
 
-    def reconcile_restored_schema(self, database: str) -> None:
-        self.commands.append("reconcile_restored_schema:" + database)
-        if self.compatibility_error:
-            raise backup.BackupError(self.compatibility_error)
-        self.campaign_status_present = False
-        self.exploration_status_present = False
+
 
 
 class FakeRecoveryPostgres:
@@ -95,11 +85,9 @@ class FakeRecoveryPostgres:
         *,
         unsafe: str | None = None,
         restore_error: str | None = None,
-        compatibility_error: str | None = None,
     ) -> None:
         self.unsafe = unsafe
         self.restore_error = restore_error
-        self.compatibility_error = compatibility_error
         self.restored = False
         self.commands: list[str] = []
 
@@ -145,16 +133,12 @@ class FakeRecoveryPostgres:
             raise backup.BackupError(self.restore_error)
         self.restored = True
 
-    def reconcile_restored_schema(self, database: str) -> None:
-        self.commands.append("reconcile_restored_schema:" + database)
-        if self.compatibility_error:
-            raise backup.BackupError(self.compatibility_error)
+
 
 
 def _write_backup(
     directory: Path,
     *,
-    old_fields: bool = True,
     source_database: str = "virtual_company",
 ) -> Path:
     directory.mkdir(parents=True)
@@ -168,6 +152,8 @@ def _write_backup(
         "backup_timestamp": "2026-11-15T00:00:00+00:00",
         "postgresql_version": "16.2",
         "pg_dump_version": "pg_dump (PostgreSQL) 16.2",
+        "application_git_commit": "test-commit",
+        "alembic_revision": "0001_initial_schema",
         "database_identity": {
             "database": source_database,
             "compose_service": "postgres",
@@ -176,13 +162,6 @@ def _write_backup(
         "backup_format_version": backup.BACKUP_FORMAT_VERSION,
         "sha256": checksum,
     }
-    if old_fields:
-        manifest.update(
-            application_git_commit="old-commit",
-            alembic_revision=OLD_REVISION,
-            counts={"campaign_count": 7},
-            uuid_fingerprints={"campaign.id": "0" * 32},
-        )
     (directory / "manifest.json").write_text(
         json.dumps(manifest), encoding="utf-8"
     )
@@ -214,14 +193,29 @@ def _recovery_compose_config() -> dict[str, object]:
     }
 
 
-def test_load_manifest_accepts_legacy_backup_with_removed_metadata(tmp_path: Path) -> None:
-    directory = _write_backup(tmp_path / "legacy")
-
+def test_current_manifest_is_accepted_and_missing_current_metadata_is_rejected(
+    tmp_path: Path,
+) -> None:
+    directory = _write_backup(tmp_path / "current")
     _, archive, manifest = backup.load_manifest(directory)
-
     assert archive.read_bytes() == ARCHIVE_BYTES
-    assert manifest["alembic_revision"] == OLD_REVISION
-    assert manifest["counts"] == {"campaign_count": 7}
+    assert manifest["alembic_revision"] == "0001_initial_schema"
+
+    manifest.pop("alembic_revision")
+    (directory / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(backup.VerificationError, match="manifest is missing fields"):
+        backup.load_manifest(directory)
+
+
+def test_manifest_rejects_obsolete_fields(tmp_path: Path) -> None:
+    directory = _write_backup(tmp_path / "obsolete")
+    manifest_path = directory / "manifest.json"
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest["counts"] = {"campaign_count": 1}
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    with pytest.raises(backup.VerificationError, match="unsupported fields: counts"):
+        backup.load_manifest(directory)
 
 
 def test_checksum_mismatch_is_rejected(tmp_path: Path) -> None:
@@ -281,103 +275,25 @@ def test_restore_refuses_source_target_identity_before_database_access(
         )
 
 
-def test_restore_accepts_legacy_revision_without_checkout_revision_gate(
+def test_restore_uses_native_archive_without_schema_adaptation(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     postgres = FakePostgres()
     monkeypatch.setattr(backup.ComposePostgres, "connect", lambda: postgres)
-    directory = _write_backup(tmp_path / "backup", old_fields=True)
-
-    backup.restore_backup(
-        backup=str(directory), target_database="virtual_company_restore_legacy"
-    )
-
-    assert "create_database:virtual_company_restore_legacy" in postgres.commands
-    assert "restore:virtual_company_restore_legacy" in postgres.commands
-    assert (
-        "reconcile_restored_schema:virtual_company_restore_legacy"
-        in postgres.commands
-    )
-    assert postgres.campaign_status_present is False
-    assert postgres.exploration_status_present is False
-    restore_index = postgres.commands.index("restore:virtual_company_restore_legacy")
-    cleanup_index = postgres.commands.index(
-        "reconcile_restored_schema:virtual_company_restore_legacy"
-    )
-    assert restore_index < cleanup_index
-
-
-def test_current_format_restore_still_runs_compatibility_after_archive_restore(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    postgres = FakePostgres()
-    monkeypatch.setattr(backup.ComposePostgres, "connect", lambda: postgres)
-    directory = _write_backup(tmp_path / "current", old_fields=False)
+    directory = _write_backup(tmp_path / "current")
 
     backup.restore_backup(
         backup=str(directory), target_database="virtual_company_restore_current"
     )
 
-    assert postgres.commands.index("restore:virtual_company_restore_current") < (
-        postgres.commands.index(
-            "reconcile_restored_schema:virtual_company_restore_current"
-        )
-    )
-    assert postgres.campaign_status_present is False
-    assert postgres.exploration_status_present is False
-
-
-@pytest.mark.parametrize(
-    ("campaign_present", "exploration_present"),
-    [(True, True), (True, False), (False, True), (False, False)],
-)
-def test_restore_compatibility_is_idempotent_for_legacy_column_combinations(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    campaign_present: bool,
-    exploration_present: bool,
-) -> None:
-    postgres = FakePostgres()
-    postgres.campaign_status_present = campaign_present
-    postgres.exploration_status_present = exploration_present
-    monkeypatch.setattr(backup.ComposePostgres, "connect", lambda: postgres)
-    directory = _write_backup(tmp_path / "backup")
-
-    backup.restore_backup(
-        backup=str(directory), target_database="virtual_company_restore_no_status"
-    )
-
-    assert postgres.commands[-1] == (
-        "reconcile_restored_schema:virtual_company_restore_no_status"
-    )
-    assert postgres.campaign_status_present is False
-    assert postgres.exploration_status_present is False
-
-
-def test_restore_compatibility_failure_propagates_and_does_not_report_success(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
-    postgres = FakePostgres()
-    postgres.compatibility_error = "column operation failed"
-    monkeypatch.setattr(backup.ComposePostgres, "connect", lambda: postgres)
-    directory = _write_backup(tmp_path / "backup")
-
-    with pytest.raises(
-        backup.RestoreError, match="schema compatibility failed"
-    ) as error:
-        backup.restore_backup(
-            backup=str(directory), target_database="virtual_company_restore_sql_error"
-        )
-
-    assert isinstance(error.value.__cause__, backup.BackupError)
-    assert "restore:virtual_company_restore_sql_error" in postgres.commands
-    assert (
-        "reconcile_restored_schema:virtual_company_restore_sql_error"
-        in postgres.commands
-    )
-    assert postgres.campaign_status_present is True
-    assert postgres.exploration_status_present is True
-    assert "Database restored:" not in capsys.readouterr().out
+    assert "restore:virtual_company_restore_current" in postgres.commands
+    assert postgres.commands == [
+        "metadata",
+        "inspect_archive",
+        "database_exists:virtual_company_restore_current",
+        "create_database:virtual_company_restore_current",
+        "restore:virtual_company_restore_current",
+    ]
 
 
 def test_restore_failure_leaves_new_target_and_reports_transactional_behavior(
@@ -393,10 +309,7 @@ def test_restore_failure_leaves_new_target_and_reports_transactional_behavior(
             backup=str(directory), target_database="virtual_company_restore_failed"
         )
     assert "virtual_company_restore_failed" in postgres.databases
-    assert not any(
-        command.startswith("reconcile_restored_schema:")
-        for command in postgres.commands
-    )
+    assert postgres.commands[-1] == "restore:virtual_company_restore_failed"
 
 
 def test_verify_checks_archive_without_target_database(
@@ -481,112 +394,6 @@ def test_native_command_arguments_include_safe_transactional_restore_options(
     assert "--single-transaction" in restore_command
     assert restore_command[-1] == "virtual_company_restore_test"
     assert restore_kwargs["stdin"] is not None
-
-
-def test_compatibility_uses_configured_psql_and_transactional_sql(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    commands: list[tuple[list[str], dict[str, object]]] = []
-
-    def run(command: list[str], **kwargs: object) -> SimpleNamespace:
-        commands.append((command, kwargs))
-        return SimpleNamespace(returncode=0, stdout="ALTER TABLE", stderr="")
-
-    monkeypatch.setattr(backup, "_run", run)
-    postgres = backup.ComposePostgres(
-        ["docker", "compose"], "virtual_company", "virtual_company"
-    )
-    postgres.reconcile_restored_schema("virtual_company_restore_test")
-
-    command, kwargs = commands[0]
-    assert command[:5] == ["docker", "compose", "exec", "-T", "postgres"]
-    assert command[5:12] == [
-        "psql",
-        "-U",
-        "virtual_company",
-        "-X",
-        "-v",
-        "ON_ERROR_STOP=1",
-        "-d",
-    ]
-    assert command[12:14] == ["virtual_company_restore_test", "-c"]
-    sql = command[14]
-    assert sql.startswith("\nBEGIN;\nDO $compatibility$")
-    assert sql.endswith("COMMIT;\n")
-    assert "ALTER TABLE public.campaign DROP COLUMN IF EXISTS status;" in sql
-    assert "ALTER TABLE public.exploration DROP COLUMN IF EXISTS status;" in sql
-    assert "ADD COLUMN name VARCHAR(255) NOT NULL" in sql
-    assert "character_maximum_length = 255" in sql
-    assert "is_nullable = 'NO'" in sql
-    assert "unexpected foreign-key dependency" in sql
-    assert "IF to_regclass('public.exploration') IS NULL" in sql
-    assert "IF has_name THEN" in sql
-    assert "SELECT EXISTS (SELECT 1 FROM public.exploration)" in sql
-    assert "IF has_explorations THEN" in sql
-    assert "execution.workflow_type = 'exploration'" in sql
-    assert "restored_revision <> '0001_initial_schema'" in sql
-    assert "alembic_version has no revision" in sql
-    assert "inspect and reconcile revision metadata deliberately" in sql
-    assert "transaction_timestamp()" in sql
-    assert "TIMESTAMPTZ" in sql
-    assert "timestamp_type <> 'timestamptz'::regtype" in sql
-    assert "unsupported default expression" in sql
-    assert "lower(btrim(timestamp_default)) <> 'now()'" in sql
-    assert "required application table public.% is missing" in sql
-    assert "SET created_at = $1 WHERE created_at IS NULL" in sql
-    assert "SET updated_at = created_at WHERE updated_at IS NULL" in sql
-    assert "ALTER COLUMN created_at SET DEFAULT now()" in sql
-    assert "ALTER COLUMN updated_at SET DEFAULT now()" in sql
-    assert "ALTER COLUMN created_at SET NOT NULL" in sql
-    assert "ALTER COLUMN updated_at SET NOT NULL" in sql
-    assert "UPDATE public.alembic_version" not in sql
-    timestamp_reconciliation = sql.split(
-        "    IF to_regclass('public.exploration') IS NULL THEN", maxsplit=1
-    )[0]
-    assert "DELETE FROM" not in timestamp_reconciliation
-    for table_name in (
-        "campaign",
-        "campaign_target",
-        "research_company",
-        "research_run",
-        "research_evidence",
-        "research_company_qualification",
-        "exploration",
-        "exploration_obligation",
-        "exploration_run",
-        "workflow_execution",
-        "exploration_company",
-        "exploration_evidence",
-        "exploration_fact",
-        "exploration_hypothesis",
-        "exploration_fact_evidence",
-        "exploration_hypothesis_fact",
-    ):
-        assert f"'{table_name}'" in sql
-    assert sql.index("unexpected_dependency IS NOT NULL") < sql.index(
-        "DELETE FROM public.exploration_fact_evidence"
-    )
-    assert "TRUNCATE" not in sql.upper()
-    assert "DELETE FROM public.research_run" not in sql
-    assert "DELETE FROM public.research_company" not in sql
-    assert kwargs["capture_output"] is True
-
-
-def test_compatibility_sql_errors_are_reported(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    def fail_on_sql(command, **kwargs):
-        assert command[12:14] == ["virtual_company_restore_test", "-c"]
-        assert "BEGIN;" in command[14]
-        raise backup.BackupError("psql compatibility SQL failed")
-
-    monkeypatch.setattr(backup, "_run", fail_on_sql)
-    postgres = backup.ComposePostgres(
-        ["docker", "compose"], "virtual_company", "virtual_company"
-    )
-
-    with pytest.raises(backup.BackupError, match="psql compatibility SQL failed"):
-        postgres.reconcile_restored_schema("virtual_company_restore_test")
 
 
 def test_successful_command_warnings_are_reported(
@@ -721,7 +528,6 @@ def test_recovery_uses_primary_database_and_stops_only_owned_postgres(
         "version:virtual_company",
         "inspect",
         "restore:virtual_company",
-        "reconcile_restored_schema:virtual_company",
         "state:virtual_company",
         "count_alembic:virtual_company",
     ]
@@ -797,32 +603,7 @@ def test_recovery_propagates_restore_failure_and_stops_owned_service(
 
     with pytest.raises(backup.RecoveryError, match="archive restore failed"):
         backup.recover_primary_database(backup=str(directory))
-    assert "reconcile_restored_schema:virtual_company" not in postgres.commands
-    assert lifecycle[-1][-2:] == ["stop", "postgres"]
-
-
-def test_recovery_compatibility_failure_propagates_and_stops_owned_service(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    postgres = FakeRecoveryPostgres(compatibility_error="column operation failed")
-    lifecycle: list[list[str]] = []
-    monkeypatch.setattr(backup, "_validate_recovery_compose", lambda compose: None)
-    monkeypatch.setattr(backup, "_running_services", lambda compose, *services: False)
-    monkeypatch.setattr(
-        backup,
-        "_run",
-        lambda command, **kwargs: lifecycle.append(list(command))
-        or SimpleNamespace(stdout="", stderr=""),
-    )
-    monkeypatch.setattr(backup, "_wait_for_primary", lambda compose: None)
-    monkeypatch.setattr(backup.ComposePostgres, "connect", lambda **kwargs: postgres)
-    directory = _write_backup(tmp_path / "backup")
-
-    with pytest.raises(backup.RecoveryError, match="column operation failed"):
-        backup.recover_primary_database(backup=str(directory))
-
-    assert "reconcile_restored_schema:virtual_company" in postgres.commands
-    assert postgres.commands[-1] == "reconcile_restored_schema:virtual_company"
+    assert postgres.commands[-1] == "restore:virtual_company"
     assert lifecycle[-1][-2:] == ["stop", "postgres"]
 
 

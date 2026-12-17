@@ -1,6 +1,6 @@
 # Database Schema
 
-## Standard timestamps and restored schemas
+## Standard timestamps and database initialization
 
 Every application-owned table, including association tables, has
 `created_at` and `updated_at` as `TIMESTAMPTZ NOT NULL DEFAULT now()`. ORM
@@ -9,14 +9,12 @@ set `updated_at` directly. Arbitrary SQL writers must maintain `updated_at`
 themselves because no PostgreSQL trigger is installed.
 
 The single initial Alembic revision defines the complete current schema for a
-fresh database. Historical full backups stamped with `0001_initial_schema` may
-have older physical columns; the restore and recovery compatibility step
-reconciles timestamps independently of that revision stamp. It preserves
-non-NULL timestamp values, uses one restoration-time baseline for missing
-creation times, and fills missing update times from creation times. The
-baseline does not represent a known historical event time. Unknown or removed
-Alembic revisions fail closed and are never rewritten. This compatibility is
-temporary and is intended to be removed after historical backups are retired.
+fresh database. Fresh initialization runs `alembic upgrade head`. Backup
+restoration is separate: PostgreSQL restores the archive's schema and data
+without applying migrations or adapting historical columns, defaults,
+constraints, values or Alembic metadata. Only backups made from a schema
+compatible with the current application are supported; historical incompatible
+backups are intentionally unsupported.
 
 ## Research entities
 
@@ -934,5 +932,5 @@ Implemented secondary indexes are:
 
 The schema is implemented in ORM metadata and the pre-production initial
 revision `alembic/versions/0001_initial_schema.py`; no new revision or
-compatibility migration was added. Legacy backup/restore compatibility shims
-remain unchanged.
+compatibility migration was added. Backup restore does not modify or reconcile
+that revision.

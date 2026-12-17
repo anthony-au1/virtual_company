@@ -110,18 +110,13 @@ schema and does not certify a deployed database's revision.
 
 The current source migration history contains only the initial schema revision,
 which creates the complete current schema including both standard timestamps
-on every application table. It is intended for a fresh, empty database.
-Historical full backups restored through the supported restore or recovery
-commands run the temporary compatibility step, which inspects and repairs
-timestamp columns regardless of the `0001_initial_schema` stamp. It preserves
-non-NULL timestamps, uses one transaction-time baseline for missing creation
-times, and derives missing update times from creation times. This is not
-historical timestamp reconstruction. Unknown or removed Alembic revisions fail
-closed with an actionable error; revision metadata is never rewritten. A
-database copied or restored outside these commands still needs physical schema
-inspection and explicit reconciliation before the current application uses it.
-The temporary restore compatibility can be removed after historical backups
-are retired and replaced with current-format backups.
+on every application table. `make migrate` initializes a fresh configured local
+Compose database by applying `alembic upgrade head`. Backup restoration is a
+separate operation: PostgreSQL restores the archive as-is without running
+migrations or adapting schemas. Only backups made from a schema compatible with
+the current application are supported; historical incompatible backups are
+intentionally unsupported. See the [backup and restore runbook](../README.md#virtual-company-database-backup--restore)
+for prerequisites, safeguards and commands.
 
 ## Tests, coverage, lint, and builds
 

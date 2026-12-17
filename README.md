@@ -349,9 +349,11 @@ workflows or call external providers.
 - Docker Compose must already be running and the `postgres` service must be healthy.
 - The scripts use PostgreSQL client tools inside that already-running container;
   backup, disposable restore, and verification do not start or restart services.
-- Backups are written on the host to `$HOME/virtual-company-backups` by default,
-  outside the repository and Docker-managed volumes. They survive
-  `docker compose down -v`. Override with `BACKUP_DIR`.
+- `make virtual-company-backup` writes on the host to
+  `$HOME/Downloads/virtual-company-backups` by default, outside the repository
+  and Docker-managed volumes. They survive `docker compose down -v`. Override
+  with `BACKUP_DIR`. Direct invocation of `scripts/virtual_company_backup.py`
+  defaults to `$HOME/virtual-company-backups`.
 - A backup directory contains `database.dump` (PostgreSQL custom format),
   `database.dump.sha256`, and `manifest.json`. The manifest records source identity
   without credentials, PostgreSQL/tool versions, Alembic revision, Git commit, and
@@ -382,9 +384,9 @@ make virtual-company-backup SOURCE_DB=virtual_company
 List and inspect backups without exposing credentials:
 
 ```bash
-find "$HOME/virtual-company-backups" -mindepth 2 -maxdepth 2 \
+find "$HOME/Downloads/virtual-company-backups" -mindepth 2 -maxdepth 2 \
   -name manifest.json -print
-cat "$HOME/virtual-company-backups/<backup-directory>/manifest.json"
+cat "$HOME/Downloads/virtual-company-backups/<backup-directory>/manifest.json"
 ```
 
 Do not commit backups to Git. They contain company data and source excerpts. Keep
@@ -401,41 +403,31 @@ There is no overwrite mode.
 
 ```bash
 make virtual-company-restore \
-  BACKUP="$HOME/virtual-company-backups/<backup-directory>" \
+  BACKUP="$HOME/Downloads/virtual-company-backups/<backup-directory>" \
   TARGET_DB=virtual_company_restore_01
 ```
 
 You may pass either the backup directory or its `database.dump` file. The manifest,
 checksum, custom archive, and PostgreSQL major version are checked before creating
-the target. Alembic revision and Git commit are informational; an older valid backup
-is not rejected merely because this checkout has advanced. Restore does not run
-migrations. Manifest revision metadata remains informational; after restore the
-physical `alembic_version` must be the recognized `0001_initial_schema` revision.
-The restore runs in one PostgreSQL transaction and stops on the first
-error. If it fails, schema/data changes roll back and the newly created empty target
+the target. Restore requires a backup made from a schema compatible with the
+current application. Historical schema versions are unsupported. Restoration
+uses `pg_restore` as-is: it does not apply Alembic migrations, add or remove
+columns, transform data, or reconcile revision metadata. The Alembic revision in
+the manifest is traceability information; the archive's own `alembic_version`
+table is restored unchanged. Fresh database initialization is a separate
+operation described below.
+
+The restore runs in one PostgreSQL transaction and stops on the first error. If
+it fails, schema/data changes roll back and the newly created empty target
 database remains for inspection; choose a different fresh target for the next
 attempt. The source and any existing database are never dropped, replaced, or
-cleaned. After `pg_restore` succeeds, the existing compatibility step runs in its
-own transaction. It repairs missing timestamp columns on the 16 application tables
-and retains the existing legacy status/name handling. A compatibility failure is
-reported and leaves the restored target in place for inspection; its compatibility
-transaction rolls back.
-
-Timestamp reconciliation is independent of the archive's schema stamp. Historical
-archives stamped `0001_initial_schema` are reconciled to the current timestamp
-shape without rerunning Alembic. Unknown or removed revisions, including
-`0002_timestamp_standardization`, fail closed and require deliberate revision
-reconciliation. The compatibility step preserves non-NULL timestamp values; where
-creation time is unavailable it uses one restoration-time baseline, and fills a
-missing update time from the row's creation time. These fallback values are not
-claims about historical event times. This compatibility path is temporary and can
-be removed after historical backups are retired and replaced.
+cleaned.
 
 ### Verify the restored data
 
 ```bash
 make virtual-company-verify \
-  BACKUP="$HOME/virtual-company-backups/<backup-directory>"
+  BACKUP="$HOME/Downloads/virtual-company-backups/<backup-directory>"
 ```
 
 Verification checks that the backup files and manifest exist, the archive is
@@ -454,7 +446,7 @@ accepts a restore target name and never replaces an existing database.
 
 ```bash
 make virtual-company-recover \
-  BACKUP="$HOME/virtual-company-backups/<backup-directory>"
+  BACKUP="$HOME/Downloads/virtual-company-backups/<backup-directory>"
 
 make up
 ```
@@ -465,9 +457,9 @@ Compose configuration is this repository's PostgreSQL 16 setup with its persiste
 It starts only `postgres` if needed, waits for readiness, and refuses if the primary
 database contains any user-created objects or Alembic state. An initialized schema is
 refused even when its tables contain no application rows. The archive restore uses
-one transaction, then the compatibility transaction reconciles historical timestamp
-columns and performs the existing legacy schema handling. Schema/catalog checks run
-afterward without applying Alembic migrations.
+one transaction and performs read-only schema/catalog checks afterward. Recovery
+requires a current-schema compatible backup and does not apply migrations or adapt
+historical schemas.
 If recovery started PostgreSQL, it stops only that service afterward; the PostgreSQL
 data volume is retained. If PostgreSQL was already running, its state is preserved.
 The command never starts the application or worker and never removes volumes. A
@@ -491,6 +483,22 @@ recover Redis queue state or cluster-global PostgreSQL roles/tablespaces.
 The command-line entry points are `scripts/virtual_company_backup.py`,
 `scripts/backup-virtual-company.sh`, `scripts/restore-virtual-company.sh`,
 `scripts/verify-virtual-company.sh`, and `scripts/recover-virtual-company.sh`.
+
+### Initialize a fresh database
+
+Fresh initialization uses the current Alembic migration and is separate from
+restoring a backup:
+
+```bash
+make migrate
+```
+
+This initializes the configured local Compose PostgreSQL database and applies
+`alembic upgrade head`. It does not read a backup. Conversely, restore copies
+the complete database archive and never runs Alembic. Backup and restore require
+Docker Compose with a healthy PostgreSQL 16 `postgres` service and PostgreSQL
+client tools in that container. Historical, schema-incompatible backups are
+intentionally unsupported.
 
 ### Connect the application to a restored database
 
