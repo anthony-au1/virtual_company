@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     langfuse_capture_io: bool = False
     llm_provider: str = "openai"
     llm_research_provider: str | None = None
+    llm_research_source_ranking_provider: str | None = None
     llm_extraction_provider: str | None = None
     llm_obligation_generation_provider: str | None = None
     llm_exploration_query_generation_provider: str | None = None
@@ -67,7 +68,9 @@ class Settings(BaseSettings):
     openai_research_max_output_tokens: int | None = Field(default=4_096, ge=1)
     openai_reasoning_effort: OpenAIReasoningEffort | None = None
     openai_research_reasoning_effort: OpenAIReasoningEffort | None = None
+    openai_research_source_ranking_reasoning_effort: OpenAIReasoningEffort = "low"
     openai_research_model: str = "gpt-6.1-terra"
+    openai_research_source_ranking_model: str = "gpt-6-luna"
     openai_extraction_model: str = "gpt-6-luna"
     openai_qualification_fact_extraction_model: str = "gpt-6.1-terra"
     openai_obligation_generation_model: str = "gpt-6.1-terra"
@@ -80,6 +83,7 @@ class Settings(BaseSettings):
     openai_engagement_outreach_generation_model: str = "gpt-6.1-terra"
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-sonnet-5"
+    anthropic_research_source_ranking_model: str = "claude-sonnet-5"
     anthropic_obligation_generation_model: str = "claude-sonnet-5"
     anthropic_exploration_query_generation_model: str = "claude-sonnet-5"
     anthropic_exploration_evidence_extraction_model: str = "claude-sonnet-5"

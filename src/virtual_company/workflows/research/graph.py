@@ -30,6 +30,7 @@ class ResearchWorkflow:
         campaigns: CampaignService,
         research: ResearchService,
         research_llm: LLMProvider | None = None,
+        source_ranking_llm: LLMProvider | None = None,
         extraction_llm: LLMProvider | None = None,
         qualification_llm: LLMProvider | None = None,
         llm: LLMProvider | None = None,
@@ -42,6 +43,7 @@ class ResearchWorkflow:
             campaigns=campaigns,
             research=research,
             research_llm=research_llm,
+            source_ranking_llm=source_ranking_llm,
             extraction_llm=extraction_llm,
             qualification_llm=qualification_llm,
             llm=llm,
@@ -219,6 +221,9 @@ def create_configured_research_workflow(
         campaigns=campaigns,
         research=research,
         research_llm=InstrumentedLLMProvider(LLMRegistry().for_role(LLMRole.RESEARCH)),
+        source_ranking_llm=InstrumentedLLMProvider(
+            LLMRegistry().for_role(LLMRole.RESEARCH_SOURCE_RANKING)
+        ),
         extraction_llm=InstrumentedLLMProvider(
             LLMRegistry().for_role(LLMRole.EXTRACTION)
         ),

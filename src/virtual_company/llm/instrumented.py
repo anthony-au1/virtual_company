@@ -39,6 +39,10 @@ class InstrumentedLLMProvider:
     def role(self) -> str:
         return str(getattr(self._provider, "role", "unknown"))
 
+    @property
+    def reasoning_effort(self) -> str | None:
+        return getattr(self._provider, "reasoning_effort", None)
+
     async def generate_structured(
         self,
         *,

@@ -65,6 +65,12 @@ class LLMRegistry:
         )
 
     def _provider_for_role(self, role: LLMRole) -> str:
+        if role is LLMRole.RESEARCH_SOURCE_RANKING:
+            return (
+                self._settings.llm_research_source_ranking_provider
+                or self._settings.llm_research_provider
+                or self._settings.llm_provider
+            ).lower()
         if role is LLMRole.RESEARCH:
             return (
                     self._settings.llm_research_provider or self._settings.llm_provider
@@ -118,6 +124,8 @@ class LLMRegistry:
         ).lower()
 
     def _openai_model_for_role(self, role: LLMRole) -> str:
+        if role is LLMRole.RESEARCH_SOURCE_RANKING:
+            return self._settings.openai_research_source_ranking_model
         if role is LLMRole.RESEARCH:
             return self._settings.openai_research_model
         if role is LLMRole.EXTRACTION:
@@ -149,6 +157,8 @@ class LLMRegistry:
         return self._settings.openai_max_output_tokens
 
     def _openai_reasoning_effort_for_role(self, role: LLMRole) -> str | None:
+        if role is LLMRole.RESEARCH_SOURCE_RANKING:
+            return self._settings.openai_research_source_ranking_reasoning_effort
         if (
                 role is LLMRole.RESEARCH
                 and self._settings.openai_research_reasoning_effort is not None
@@ -157,6 +167,8 @@ class LLMRegistry:
         return self._settings.openai_reasoning_effort
 
     def _anthropic_model_for_role(self, role: LLMRole) -> str:
+        if role is LLMRole.RESEARCH_SOURCE_RANKING:
+            return self._settings.anthropic_research_source_ranking_model
         if role is LLMRole.OBLIGATION_GENERATION:
             return self._settings.anthropic_obligation_generation_model
         if role is LLMRole.EXPLORATION_QUERY_GENERATION:

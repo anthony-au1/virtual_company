@@ -29,6 +29,7 @@ from virtual_company.domain.research.qualification import (
     ResearchCompanyQualification,
     ResearchCompanyQualificationStatus,
 )
+from virtual_company.llm import InstrumentedLLMProvider
 from virtual_company.repositories.dtos import ResearchEvidenceCreate
 from virtual_company.services.research import ResearchService
 from virtual_company.tools.web_fetch import (
@@ -62,6 +63,7 @@ from virtual_company.workflows.research.models import (
     InvestigationStopReason,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
+    RankedCompanySources,
     ResearchCompany,
     ValidatedResearchEvidence,
 )
@@ -77,6 +79,7 @@ from virtual_company.workflows.research.prompts import (
     EXTRACT_QUALIFICATION_FACTS_PROMPT,
     FOLLOWUP_COMPANY_QUERY_PROMPT,
     RANK_COMPANY_CANDIDATES_PROMPT,
+    RANK_COMPANY_SOURCES_PROMPT,
     company_query_system_prompt,
     company_query_user_prompt,
     extract_company_candidates_system_prompt,
@@ -85,6 +88,7 @@ from virtual_company.workflows.research.prompts import (
     followup_company_query_user_prompt,
     rank_company_candidates_system_prompt,
     rank_company_candidates_user_prompt,
+    rank_company_sources_system_prompt,
     validate_company_page_attribution_system_prompt,
 )
 
@@ -328,6 +332,14 @@ class ResearchFake:
         self.prompts.append(str(kwargs["user_prompt"]))
         model = kwargs["response_model"]
         self.models.append(model)
+        if model is RankedCompanySources:
+            candidates = json.loads(str(kwargs["user_prompt"]))["candidates"]
+            return RankedCompanySources(
+                ranked_candidates=[
+                    {"candidate_id": candidate_id, "reason": "Relevant source candidate."}
+                    for candidate_id in candidates
+                ]
+            )
         if model is GeneratedSearchQueries:
             return GeneratedSearchQueries(queries=["Australian fintech companies"])
         if model is GeneratedCompanySearchQueries:
@@ -606,6 +618,7 @@ async def test_company_search_trace_correlates_duplicate_results_by_query(
 
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(campaign()),
             "research_companies": [company],
             "company_search_results": output["company_search_results"],
             "investigations": output["investigations"],
@@ -752,6 +765,7 @@ async def test_later_round_preserves_prior_result_occurrence_decisions() -> None
     )
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {
                 company.id: [SearchResult(title="Company", url=unrelated_url)]
@@ -844,65 +858,6 @@ def test_fair_result_merge_deduplicates_overlapping_urls() -> None:
     assert contributions == [2, 1, 1]
 
 
-@pytest.mark.asyncio
-async def test_source_selection_reserves_available_sources_for_unknown_criteria() -> (
-    None
-):
-    model = campaign()
-    model.target_market = None
-    model.industry = None
-    model.keywords = [
-        "Java",
-        "Spring Boot",
-    ]
-    company = ResearchCompany(id=uuid4(), name="Acme", domain="acme.example")
-    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
-    nodes._company_research_followup_successful_fetch_target_per_company = 2
-    output = await nodes.select_company_sources(
-        {
-            "research_companies": [company],
-            "active_company_ids": [company.id],
-            "adaptive_mode": True,
-            "company_search_results": {
-                company.id: [
-                    SearchResult(
-                        title="Engineering careers technology",
-                        url="https://acme.example/careers/engineering/technology",
-                    ),
-                    SearchResult(
-                        title="Java systems",
-                        snippet="Java services are used by Acme",
-                        url="https://third-party.example/acme-java",
-                    ),
-                    SearchResult(
-                        title="Spring Boot architecture",
-                        snippet="Acme uses Spring Boot",
-                        url="https://third-party.example/acme-spring",
-                    ),
-                ]
-            },
-            "criterion_qualifications": {
-                company.id: [
-                    CriterionQualification(
-                        "keyword",
-                        subject,
-                        QualificationStatus.UNKNOWN,
-                        [],
-                        "Missing",
-                    )
-                    for subject in ("Java", "Spring Boot")
-                ]
-            },
-            "investigations": {
-                company.id: CompanyInvestigationState(company_id=company.id)
-            },
-        }
-    )  # type: ignore[arg-type]
-    urls = {item.url for item in output["selected_company_sources"][company.id]}
-    assert "https://third-party.example/acme-java" in urls
-    assert "https://third-party.example/acme-spring" in urls
-
-
 def test_staged_prompt_semantics() -> None:
     extraction, ranking = (
         extract_company_candidates_system_prompt().lower(),
@@ -932,6 +887,14 @@ def test_staged_prompt_semantics() -> None:
         and "supporting_source_ids" in ranking
         and "source ids are references only and have no ranking meaning" in ranking
     )
+
+
+def test_source_ranking_prompt_requests_candidate_specific_reasons() -> None:
+    prompt = rank_company_sources_system_prompt().lower()
+    assert RANK_COMPANY_SOURCES_PROMPT.version == "v2"
+    assert "candidate-specific reason" in prompt
+    assert "no more than 20 words" in prompt
+    assert "unread page establishes a criterion" in prompt
 
 
 def _expand_ranking_payload(prompt: str) -> list[dict[str, object]]:
@@ -2149,51 +2112,179 @@ async def test_unknown_campaign_does_not_create_run() -> None:
 
 
 @pytest.mark.asyncio
-async def test_source_selection_deduplicates_and_prefers_first_party_pages() -> None:
+@pytest.mark.parametrize(("round_number", "fetch_target"), [(1, 5), (2, 3)])
+async def test_source_ranking_preserves_eligibility_budget_and_backfill(
+    round_number: int, fetch_target: int, caplog: pytest.LogCaptureFixture
+) -> None:
     model = campaign()
-    company = ResearchCompany(
-        id=uuid4(), name="Acme", website=None, domain="acme.example"
-    )
-    sources = [
-        SearchResult(
-            title="Profile",
-            url="https://directory.example/acme",
-            snippet="Company profile",
-        ),
-        SearchResult(title="Acme", url="https://acme.example/", snippet=None),
-        SearchResult(
-            title="Backend jobs",
-            url="https://acme.example/careers/backend",
-            snippet="Java",
-        ),
-        SearchResult(
-            title="Duplicate",
-            url="https://acme.example/careers/backend?utm_source=search",
-        ),
-        SearchResult(
-            title="Engineering",
-            url="https://acme.example/blog/engineering",
-            snippet="Platform",
-        ),
-        SearchResult(
-            title="Independent", url="https://news.example/acme", snippet="Funding"
-        ),
+    company = ResearchCompany(id=uuid4(), name="Acme", domain="acme.example")
+    eligible = [
+        SearchResult(title=f"Page {index}", url=f"https://acme.example/{index}")
+        for index in range(6)
     ]
+    eligible[0].snippet = "Product overview"
+    duplicate = SearchResult(title="Duplicate", url=eligible[0].url + "?utm_source=test")
+    processed = SearchResult(title="Processed", url="https://acme.example/processed")
+    exhausted = SearchResult(title="Exhausted", url="https://acme.example/exhausted")
+    malformed = SearchResult(title="Malformed", url="https://acme.example:bad/")
+    ranking_call = AsyncMock(
+        return_value=RankedCompanySources(
+            ranked_candidates=[
+                {"candidate_id": f"s{i}", "reason": f"Reason for source {i}."}
+                for i in range(6, 0, -1)
+            ]
+        )
+    )
     nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
-    nodes._company_research_successful_fetch_target_per_company = 3
-    output = await nodes.select_company_sources(
+    nodes._source_ranking_llm = InstrumentedLLMProvider(
+        SimpleNamespace(
+            generate_structured=ranking_call,
+            provider="openai",
+            model="ranking-model",
+            role="research_source_ranking",
+            reasoning_effort="high",
+        )
+    )
+    fetcher = FetchFake({eligible[-1].url: WebFetchHttpError(403)})
+    nodes._web_fetch = fetcher
+    state = {
+        "campaign": CampaignCriteria.model_validate(model),
+        "research_companies": [company],
+        "company_search_started": True,
+        "adaptive_mode": round_number == 2,
+        "company_search_results": {
+            company.id: [processed, eligible[0], duplicate, exhausted, malformed, *eligible[1:]]
+        },
+        "criterion_qualifications": {
+            company.id: [
+                CriterionQualification("keyword", "Java", QualificationStatus.MATCH, [], ""),
+                CriterionQualification("keyword", "Kafka", QualificationStatus.UNKNOWN, [], ""),
+            ]
+        },
+        "investigations": {
+            company.id: CompanyInvestigationState(
+                company_id=company.id,
+                round=round_number,
+                attempted_urls={processed.url},
+                transient_fetch_failures={exhausted.url: 2, eligible[0].url: 1},
+            ),
+        },
+    }
+
+    with caplog.at_level("INFO", logger="virtual_company.observability.runtime"):
+        selected = await nodes.select_company_sources(state)
+
+    ranking_call.assert_awaited_once()
+    request_event = next(
+        record.context for record in caplog.records if record.msg == "llm_request_started"
+    )
+    assert request_event["prompt_name"] == "rank_company_sources"
+    assert request_event["prompt_version"] == "v2"
+    assert request_event["model"] == "ranking-model"
+    assert request_event["reasoning_effort"] == "high"
+    request = ranking_call.call_args.kwargs
+    assert request["response_model"] is RankedCompanySources
+    payload = json.loads(request["user_prompt"])
+    assert payload["company"]["domain"] == company.domain
+    assert payload["campaign"]["industry"] == model.industry
+    assert payload["unresolved_criteria"] == [{"criterion": "keyword", "subject": "Kafka"}]
+    assert payload["retrieval_target"] == fetch_target
+    assert list(payload["candidates"].values()) == [source.model_dump() for source in eligible]
+    ordered = list(reversed(eligible))
+    assert selected["selected_company_sources"][company.id] == ordered[:fetch_target]
+    assert selected["company_source_candidates"][company.id] == ordered
+
+    fetched = await nodes.fetch_company_sources({**state, **selected})
+    assert fetcher.calls == [source.url for source in ordered[:fetch_target + 1]]
+    assert len(fetched["company_web_pages"][company.id]) == fetch_target
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("result", "failure_reason"),
+    [
+        (["s2", "unknown"], "invalid_candidate_order"),
+        (["s2", "s2"], "invalid_candidate_order"),
+        (["s2"], "invalid_candidate_order"),
+        (TimeoutError("ranking unavailable"), "ranking_failed"),
+    ],
+)
+async def test_source_ranking_falls_back_to_eligible_order(
+    result: list[str] | Exception,
+    failure_reason: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    telemetry = ObservabilityFake()
+    monkeypatch.setattr(
+        "virtual_company.workflows.research.nodes.get_observability", lambda: telemetry
+    )
+    model = campaign()
+    company = ResearchCompany(id=uuid4(), name="Acme")
+    sources = [
+        SearchResult(title="First", url="https://directory.example/acme"),
+        SearchResult(title="Second", url="https://acme.example/careers"),
+    ]
+    ranking_call = (
+        AsyncMock(side_effect=result)
+        if isinstance(result, Exception)
+        else AsyncMock(
+            return_value=RankedCompanySources(
+                ranked_candidates=[
+                    {"candidate_id": candidate_id, "reason": "Relevant."}
+                    for candidate_id in result
+                ]
+            )
+        )
+    )
+    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
+    nodes._source_ranking_llm = SimpleNamespace(generate_structured=ranking_call)
+    nodes._company_research_successful_fetch_target_per_company = 1
+
+    selected = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
         }
-    )  # type: ignore[arg-type]
-    selected = output["selected_company_sources"][company.id]
-    assert [source.url for source in selected][:2] == [
-        "https://acme.example/careers/backend",
-        "https://acme.example/blog/engineering",
-    ]
-    assert len(selected) == 3
-    assert all("utm_source" not in source.url for source in selected)
+    )
+
+    ranking_call.assert_awaited_once()
+    assert selected["selected_company_sources"][company.id] == sources[:1]
+    assert selected["company_source_candidates"][company.id] == sources
+    assert any(
+        name == "company_source_ranking_fallback" and fields["reason"] == failure_reason
+        for name, fields in telemetry.events
+    )
+    selection_event = next(
+        fields for name, fields in telemetry.events if name == "company_sources_selected"
+    )
+    assert all(
+        decision["ranking_reason"] is None
+        for decision in selection_event["candidate_decisions"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1])
+async def test_source_ranking_skips_empty_and_single_candidate_pools(count: int) -> None:
+    model = campaign()
+    company = ResearchCompany(id=uuid4(), name="Acme")
+    sources = [SearchResult(title="First", url="https://acme.example")][:count]
+    ranking_call = AsyncMock()
+    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
+    nodes._source_ranking_llm = SimpleNamespace(generate_structured=ranking_call)
+
+    selected = await nodes.select_company_sources(
+        {
+            "campaign": CampaignCriteria.model_validate(model),
+            "research_companies": [company],
+            "company_search_results": {company.id: sources},
+        }
+    )
+
+    ranking_call.assert_not_awaited()
+    assert selected["selected_company_sources"][company.id] == sources
+    assert selected["company_source_candidates"][company.id] == sources
 
 
 @pytest.mark.asyncio
@@ -2284,6 +2375,7 @@ async def test_fetch_uses_ranked_candidates_until_success_target_is_reached() ->
     nodes._web_fetch = fetch
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
         }
@@ -2343,6 +2435,7 @@ async def test_source_selection_and_fetch_emit_correlated_candidate_diagnostics(
     nodes._web_fetch = fetch
     nodes._company_research_successful_fetch_target_per_company = 1
     state = {
+        "campaign": CampaignCriteria.model_validate(model),
         "research_companies": [company],
         "company_search_results": {company.id: [preferred, backfill, unattempted]},
         "investigations": {
@@ -2397,19 +2490,15 @@ async def test_source_selection_and_fetch_emit_correlated_candidate_diagnostics(
     assert decisions[0] == {
         "normalized_url": "https://acme.example/java/",
         "merged_pool_position": 1,
-        "selection_score": nodes._source_selection_score(
-            preferred,
-            company,
-            state["criterion_qualifications"][company.id],
-        ),
-        "matched_unresolved_targets": ["keyword/Java"],
         "preferred": True,
         "preferred_position": 1,
         "candidate_position": 1,
         "fetch_target": 1,
+        "ranking_reason": "Relevant source candidate.",
     }
     assert decisions[1]["preferred"] is False
     assert decisions[1]["candidate_position"] == 2
+    assert decisions[1]["ranking_reason"] == "Relevant source candidate."
     assert decisions[2]["preferred"] is False
 
     fetched = await nodes.fetch_company_sources(
@@ -2467,6 +2556,7 @@ async def test_fetch_stops_at_target_when_initial_candidates_succeed() -> None:
     nodes._web_fetch = fetch
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
         }
@@ -2497,6 +2587,7 @@ async def test_fetch_success_counts_even_when_evidence_extraction_finds_nothing(
     nodes._web_fetch = fetch
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {
                 company.id: [SearchResult(title="Acme", url=page.url)]
@@ -2553,6 +2644,7 @@ async def test_fetch_keeps_global_concurrency_bounded() -> None:
     )
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
         }
@@ -2578,6 +2670,7 @@ async def test_fetch_all_candidates_failing_completes_normally() -> None:
     nodes._web_fetch = fetch
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
         }
@@ -2616,6 +2709,7 @@ async def test_fetch_candidate_exhaustion_is_normal_and_does_not_search_again() 
     )
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
         }
@@ -2647,6 +2741,7 @@ async def test_followup_fetch_uses_success_target_of_three() -> None:
     nodes._company_research_followup_successful_fetch_target_per_company = 3
     selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "company_search_results": {company.id: sources},
             "adaptive_mode": True,
@@ -3108,6 +3203,7 @@ async def test_attempted_urls_are_not_selected_or_fetched_again() -> None:
     nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
     output = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "active_company_ids": [company.id],
             "adaptive_mode": True,
@@ -3142,6 +3238,7 @@ async def test_attempted_urls_are_not_selected_or_fetched_again() -> None:
     assert fetched["investigations"][company.id].attempted_urls == {old_url, new_url}
     repeated = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "active_company_ids": [company.id],
             "adaptive_mode": True,
@@ -3172,6 +3269,7 @@ async def test_transient_fetch_failure_remains_available_for_one_later_retry() -
     investigation = CompanyInvestigationState(company_id=company.id)
     first_selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "active_company_ids": [company.id],
             "company_search_results": {company.id: [result]},
@@ -3193,6 +3291,7 @@ async def test_transient_fetch_failure_remains_available_for_one_later_retry() -
 
     second_selection = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "active_company_ids": [company.id],
             "company_search_results": {company.id: [result]},
@@ -3290,6 +3389,7 @@ async def test_transient_fetch_retry_exhaustion_and_nonretryable_failure_are_ter
 
     retry = await nodes.select_company_sources(
         {
+            "campaign": CampaignCriteria.model_validate(model),
             "research_companies": [company],
             "active_company_ids": [company.id],
             "company_search_results": {company.id: [result]},
@@ -4538,110 +4638,6 @@ async def test_all_unknown_criteria_are_scheduled_equally() -> None:
     output = await nodes.check_evidence_coverage(state)  # type: ignore[arg-type]
     assert output["active_company_ids"] == [complete.id, unresolved.id]
     assert output["investigations"][complete.id].stopped is False
-
-
-@pytest.mark.asyncio
-async def test_source_selection_scores_unresolved_qualification_not_raw_coverage() -> (
-    None
-):
-    model = campaign()
-    model.target_market = None
-    model.industry = None
-    model.keywords = [
-        "Spring",
-    ]
-    company = ResearchCompany(id=uuid4(), name="Acme", domain="acme.example")
-    generic = SearchResult(
-        title="Careers", url="https://acme.example/careers", snippet="Open roles"
-    )
-    targeted = SearchResult(
-        title="Engineering",
-        url="https://acme.example/engineering",
-        snippet="Spring platform roles",
-    )
-    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
-    nodes._company_research_followup_successful_fetch_target_per_company = 1
-    output = await nodes.select_company_sources(
-        {
-            "research_companies": [company],
-            "active_company_ids": [company.id],
-            "adaptive_mode": True,
-            "company_search_results": {company.id: [generic, targeted]},
-            "criterion_qualifications": {
-                company.id: [
-                    CriterionQualification(
-                        "keyword",
-                        "Spring",
-                        QualificationStatus.UNKNOWN,
-                        [uuid4()],
-                        "Covered but inconclusive",
-                    )
-                ]
-            },
-            "investigations": {
-                company.id: CompanyInvestigationState(
-                    company_id=company.id,
-                    coverage=[
-                        CriterionCoverage(
-                            criterion=EvidenceCriterion.KEYWORD,
-                            subject="Spring",
-                            status=CoverageStatus.FOUND,
-                            evidence_ids=[uuid4()],
-                        )
-                    ],
-                )
-            },
-        }
-    )  # type: ignore[arg-type]
-    assert output["selected_company_sources"][company.id] == [targeted]
-
-
-@pytest.mark.asyncio
-async def test_source_selection_prioritizes_company_specific_unknown_subjects() -> None:
-    model = campaign()
-    model.target_market = None
-    model.industry = None
-    model.keywords = ["Java", "Spring", "Kafka"]
-    company = ResearchCompany(id=uuid4(), name="Iress")
-    generic = SearchResult(
-        title="Iress careers", url="https://www.iress.com/careers", snippet="Join us"
-    )
-    unrelated = SearchResult(
-        title="Java and Spring jobs",
-        url="https://other.example/jobs",
-        snippet="Java Spring engineering roles",
-    )
-    targeted = SearchResult(
-        title="Iress Java engineer",
-        url="https://jobs.example/iress-java",
-        snippet="Iress Spring platform team",
-    )
-    unknown = [
-        CriterionQualification(
-            "keyword",
-            subject,
-            QualificationStatus.UNKNOWN,
-            [],
-            "No evidence",
-        )
-        for subject in ("Java", "Spring")
-    ]
-    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
-    nodes._company_research_followup_successful_fetch_target_per_company = 1
-    output = await nodes.select_company_sources(
-        {
-            "research_companies": [company],
-            "active_company_ids": [company.id],
-            "adaptive_mode": True,
-            "company_search_results": {company.id: [generic, unrelated, targeted]},
-            "criterion_qualifications": {company.id: unknown},
-            "investigations": {
-                company.id: CompanyInvestigationState(company_id=company.id)
-            },
-            "company_search_started": True,
-        }
-    )  # type: ignore[arg-type]
-    assert output["selected_company_sources"][company.id] == [targeted]
 
 
 @pytest.mark.asyncio

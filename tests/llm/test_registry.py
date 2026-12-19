@@ -45,6 +45,52 @@ def test_default_roles_resolve_to_openai_terra_and_luna() -> None:
     assert extraction._model == "gpt-6-luna"
 
 
+def test_research_source_ranking_settings_are_independent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings(openai_api_key=SecretStr("test-key"))
+    ranking = LLMRegistry(settings).for_role(LLMRole.RESEARCH_SOURCE_RANKING)
+    assert isinstance(ranking, OpenAIProvider)
+    assert ranking.model == "gpt-6-luna"
+    assert ranking.reasoning_effort == "low"
+
+    monkeypatch.setenv("OPENAI_RESEARCH_SOURCE_RANKING_MODEL", "ranking-model")
+    monkeypatch.setenv("OPENAI_RESEARCH_SOURCE_RANKING_REASONING_EFFORT", "high")
+    registry = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_research_model="query-model",
+            openai_research_reasoning_effort="medium",
+        )
+    )
+    ranking = registry.for_role(LLMRole.RESEARCH_SOURCE_RANKING)
+    research = registry.for_role(LLMRole.RESEARCH)
+    assert isinstance(ranking, OpenAIProvider)
+    assert ranking.model == "ranking-model"
+    assert ranking.reasoning_effort == "high"
+    assert isinstance(research, OpenAIProvider)
+    assert research.model == "query-model"
+    assert research.reasoning_effort == "medium"
+
+
+def test_research_source_ranking_supports_anthropic() -> None:
+    settings = Settings(
+        llm_research_provider="anthropic",
+        openai_api_key=SecretStr("test-key"),
+        anthropic_api_key=SecretStr("test-key"),
+        anthropic_research_source_ranking_model="ranking-model",
+    )
+    ranking = LLMRegistry(settings).for_role(LLMRole.RESEARCH_SOURCE_RANKING)
+    assert isinstance(ranking, AnthropicProvider)
+    assert ranking.model == "ranking-model"
+
+    settings.llm_research_source_ranking_provider = "openai"
+    assert isinstance(
+        LLMRegistry(settings).for_role(LLMRole.RESEARCH_SOURCE_RANKING),
+        OpenAIProvider,
+    )
+
+
 def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles() -> None:
     registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
 

@@ -8,12 +8,13 @@ from virtual_company.api import dependencies
 from virtual_company.llm import LLMRole
 
 
-def test_api_research_workflow_injects_separate_qualification_provider(
+def test_api_research_workflow_injects_dedicated_providers(
     monkeypatch,
 ) -> None:
     research_llm = object()
     extraction_llm = object()
     qualification_llm = object()
+    source_ranking_llm = object()
     captured: dict[str, object] = {}
 
     class WorkflowStub:
@@ -23,6 +24,9 @@ def test_api_research_workflow_injects_separate_qualification_provider(
     monkeypatch.setattr(dependencies, "CampaignService", lambda _: object())
     monkeypatch.setattr(dependencies, "ResearchService", lambda _: object())
     monkeypatch.setattr(dependencies, "get_llm_provider", lambda: research_llm)
+    monkeypatch.setattr(
+        dependencies, "get_source_ranking_llm_provider", lambda: source_ranking_llm
+    )
     monkeypatch.setattr(
         dependencies, "get_extraction_llm_provider", lambda: extraction_llm
     )
@@ -38,11 +42,12 @@ def test_api_research_workflow_injects_separate_qualification_provider(
     dependencies.get_research_workflow(object())  # type: ignore[arg-type]
 
     assert captured["research_llm"] is research_llm
+    assert captured["source_ranking_llm"] is source_ranking_llm
     assert captured["extraction_llm"] is extraction_llm
     assert captured["qualification_llm"] is qualification_llm
 
 
-def test_worker_research_workflow_resolves_and_injects_all_three_roles(
+def test_worker_research_workflow_resolves_and_injects_all_roles(
     monkeypatch,
 ) -> None:
     from virtual_company.llm import LLMRegistry
@@ -58,6 +63,7 @@ def test_worker_research_workflow_resolves_and_injects_all_three_roles(
         )
         for role in (
             LLMRole.RESEARCH,
+            LLMRole.RESEARCH_SOURCE_RANKING,
             LLMRole.EXTRACTION,
             LLMRole.QUALIFICATION_FACT_EXTRACTION,
         )
@@ -79,6 +85,7 @@ def test_worker_research_workflow_resolves_and_injects_all_three_roles(
 
     assert set(requested_roles) == set(providers)
     assert nodes._research_llm._provider is providers[LLMRole.RESEARCH]
+    assert nodes._source_ranking_llm._provider is providers[LLMRole.RESEARCH_SOURCE_RANKING]
     assert nodes._extraction_llm._provider is providers[LLMRole.EXTRACTION]
     assert (
         nodes._qualification_extractor._provider._provider

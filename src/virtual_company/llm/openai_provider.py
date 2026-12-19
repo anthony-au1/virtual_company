@@ -97,6 +97,11 @@ class OpenAIProvider:
         """Return the configured application role."""
         return self._role
 
+    @property
+    def reasoning_effort(self) -> str | None:
+        """Return the effective reasoning effort sent to OpenAI."""
+        return self._reasoning_effort
+
     async def generate_structured(
         self,
         *,

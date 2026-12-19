@@ -109,6 +109,13 @@ def get_extraction_llm_provider() -> LLMProvider:
     return InstrumentedLLMProvider(LLMRegistry().for_role(LLMRole.EXTRACTION))
 
 
+def get_source_ranking_llm_provider() -> LLMProvider:
+    """Build the configured Research source ranking provider."""
+    return InstrumentedLLMProvider(
+        LLMRegistry().for_role(LLMRole.RESEARCH_SOURCE_RANKING)
+    )
+
+
 def get_qualification_fact_extraction_llm_provider() -> LLMProvider:
     """Build the configured research qualification fact extraction provider."""
     return InstrumentedLLMProvider(
@@ -132,6 +139,7 @@ def get_research_workflow(session: SessionDependency) -> ResearchWorkflow:
         campaigns=CampaignService(session),
         research=ResearchService(session),
         research_llm=get_llm_provider(),
+        source_ranking_llm=get_source_ranking_llm_provider(),
         extraction_llm=get_extraction_llm_provider(),
         qualification_llm=get_qualification_fact_extraction_llm_provider(),
         web_search=get_web_search_tool(),

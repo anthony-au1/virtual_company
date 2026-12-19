@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -69,6 +68,7 @@ from virtual_company.workflows.research.models import (
     InvestigationStopReason,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
+    RankedCompanySources,
     ResearchCompany,
     ValidatedResearchEvidence,
 )
@@ -83,6 +83,7 @@ from virtual_company.workflows.research.prompts import (
     EXTRACT_COMPANY_EVIDENCE_PROMPT,
     FOLLOWUP_COMPANY_QUERY_PROMPT,
     RANK_COMPANY_CANDIDATES_PROMPT,
+    RANK_COMPANY_SOURCES_PROMPT,
     SEARCH_QUERY_PROMPT,
     VALIDATE_COMPANY_PAGE_ATTRIBUTION_PROMPT,
     company_query_system_prompt,
@@ -95,6 +96,8 @@ from virtual_company.workflows.research.prompts import (
     followup_company_query_user_prompt,
     rank_company_candidates_system_prompt,
     rank_company_candidates_user_prompt,
+    rank_company_sources_system_prompt,
+    rank_company_sources_user_prompt,
     search_query_system_prompt,
     search_query_user_prompt,
     validate_company_page_attribution_system_prompt,
@@ -116,6 +119,7 @@ class ResearchNodes:
         campaigns: CampaignService,
         research: ResearchService,
         research_llm: LLMProvider | None = None,
+        source_ranking_llm: LLMProvider | None = None,
         extraction_llm: LLMProvider | None = None,
         qualification_llm: LLMProvider | None = None,
         llm: LLMProvider | None = None,
@@ -153,6 +157,7 @@ class ResearchNodes:
             or self._qualification_llm is None
         ):
             raise ValueError("Research and extraction LLM providers are required")
+        self._source_ranking_llm = source_ranking_llm or self._research_llm
         self._qualification_extractor = QualificationEvidenceExtractor(
             self._qualification_llm,
             concurrency=evidence_extraction_concurrency,
@@ -906,7 +911,7 @@ class ResearchNodes:
     async def select_company_sources(
         self, state: ResearchWorkflowState
     ) -> dict[str, dict[UUID, list[SearchResult]]]:
-        """Deterministically select a small, useful source set per company."""
+        """Rank eligible sources and reserve the retrieval prefix per company."""
         selected: dict[UUID, list[SearchResult]] = {}
         candidates: dict[UUID, list[SearchResult]] = {}
         investigations = dict(state.get("investigations", {}))
@@ -935,9 +940,9 @@ class ResearchNodes:
                 for url, attempt_count in investigation.transient_fetch_failures.items()
                 if attempt_count >= 2
             )
-            unique_results: list[tuple[int, SearchResult]] = []
-            for index, result in enumerate(
-                state["company_search_results"].get(company.id, [])
+            unique_results: dict[str, tuple[int, SearchResult]] = {}
+            for position, result in enumerate(
+                state["company_search_results"].get(company.id, []), start=1
             ):
                 try:
                     key = normalize_fetch_url(result.url)
@@ -946,80 +951,35 @@ class ResearchNodes:
                 if key in seen_urls:
                     continue
                 seen_urls.add(key)
-                unique_results.append((index, result))
-            targets = self._investigation_targets(state, company.id)
-            ordered = sorted(
-                unique_results,
-                key=lambda item: (
-                    -self._source_selection_score(item[1], company, targets),
-                    item[0],
-                ),
-            )
-            sources: list[SearchResult] = []
-            selected_keys: set[str] = set()
-            history = investigations.get(
-                company.id, CompanyInvestigationState(company_id=company.id)
-            )
-            for target in self._prioritize_targets_by_history(
-                targets,
-                history.attempted_queries,
-            ):
-                candidate = next(
-                    (
-                        result
-                        for _, result in ordered
-                        if normalize_fetch_url(result.url) not in selected_keys
-                        and self._result_matches_target(result, target)
-                    ),
-                    None,
+                unique_results[key] = (position, result)
+            candidate_pool = [result for _, result in unique_results.values()]
+            ranking_reasons: dict[str, str] = {}
+            if len(candidate_pool) > 1:
+                candidate_pool, ranking_reasons = await self._rank_company_sources(
+                    self._campaign(state),
+                    company,
+                    self._investigation_targets(state, company.id),
+                    fetch_target,
+                    candidate_pool,
+                    investigation.round,
                 )
-                if candidate is None or len(sources) >= fetch_target:
-                    continue
-                sources.append(candidate)
-                selected_keys.add(normalize_fetch_url(candidate.url))
-            for _, result in ordered:
-                key = normalize_fetch_url(result.url)
-                if key not in selected_keys:
-                    if len(sources) < fetch_target:
-                        sources.append(result)
-                    selected_keys.add(key)
-            preferred_keys = {normalize_fetch_url(source.url) for source in sources}
-            candidate_pool = sources + [
-                result
-                for _, result in ordered
-                if normalize_fetch_url(result.url) not in preferred_keys
-            ]
-            preferred_positions = {
-                normalize_fetch_url(source.url): position
-                for position, source in enumerate(sources, start=1)
-            }
-            merged_positions = {
-                normalize_fetch_url(result.url): index + 1
-                for index, result in unique_results
-            }
+            sources = candidate_pool[:fetch_target]
             candidate_decisions = []
             for candidate_position, result in enumerate(candidate_pool, start=1):
                 normalized_url = normalize_fetch_url(result.url)
                 candidate_decisions.append(
                     {
                         "normalized_url": sanitize_observability_url(result.url),
-                        "merged_pool_position": merged_positions[normalized_url],
-                        "selection_score": self._source_selection_score(
-                            result, company, targets
+                        "merged_pool_position": unique_results[normalized_url][0],
+                        "preferred": candidate_position <= fetch_target,
+                        "preferred_position": (
+                            candidate_position
+                            if candidate_position <= fetch_target
+                            else None
                         ),
-                        "matched_unresolved_targets": [
-                            (
-                                f"{target.criterion}/{target.subject}"
-                                if target.subject
-                                else target.criterion
-                            )
-                            for target in targets
-                            if self._result_matches_target(result, target)
-                        ],
-                        "preferred": normalized_url in preferred_keys,
-                        "preferred_position": preferred_positions.get(normalized_url),
                         "candidate_position": candidate_position,
                         "fetch_target": fetch_target,
+                        "ranking_reason": ranking_reasons.get(normalized_url),
                     }
                 )
             decisions_by_url = {
@@ -1067,6 +1027,62 @@ class ResearchNodes:
             "company_source_candidates": candidates,
             "investigations": investigations,
         }
+
+    async def _rank_company_sources(
+        self,
+        campaign: CampaignCriteria,
+        company: ResearchCompany,
+        targets: list[CriterionQualification],
+        fetch_target: int,
+        eligible: list[SearchResult],
+        investigation_round: int,
+    ) -> tuple[list[SearchResult], dict[str, str]]:
+        candidates = {
+            f"s{position}": result for position, result in enumerate(eligible, start=1)
+        }
+        llm = self._source_ranking_llm
+        observability = get_observability()
+        with observability.context(
+            company_id=str(company.id),
+            investigation_round=str(investigation_round),
+            prompt_name=RANK_COMPANY_SOURCES_PROMPT.name,
+            prompt_version=RANK_COMPANY_SOURCES_PROMPT.version,
+            model=getattr(llm, "model", "unknown"),
+            reasoning_effort=getattr(llm, "reasoning_effort", None) or "provider_default",
+        ):
+            try:
+                response = await llm.generate_structured(
+                    system_prompt=rank_company_sources_system_prompt(),
+                    user_prompt=rank_company_sources_user_prompt(
+                        campaign, company, targets, fetch_target, candidates
+                    ),
+                    response_model=RankedCompanySources,
+                )
+                ranked_candidates = RankedCompanySources.model_validate(
+                    response
+                ).ranked_candidates
+            except Exception as error:  # noqa: BLE001 - keep retrieval available on provider failure
+                observability.event(
+                    "company_source_ranking_fallback",
+                    reason="ranking_failed",
+                    error_type=type(error).__name__,
+                )
+                return eligible, {}
+            ordered_ids = [item.candidate_id for item in ranked_candidates]
+            if (
+                len(ordered_ids) != len(candidates)
+                or set(ordered_ids) != candidates.keys()
+            ):
+                observability.event(
+                    "company_source_ranking_fallback", reason="invalid_candidate_order"
+                )
+                return eligible, {}
+            ordered_sources = [candidates[candidate_id] for candidate_id in ordered_ids]
+            reasons_by_url = {
+                normalize_fetch_url(candidates[item.candidate_id].url): item.reason
+                for item in ranked_candidates
+            }
+            return ordered_sources, reasons_by_url
 
     async def fetch_company_sources(
         self, state: ResearchWorkflowState
@@ -1852,106 +1868,6 @@ class ResearchNodes:
         }
 
     @staticmethod
-    def _source_selection_score(
-        result: SearchResult,
-        company: ResearchCompany,
-        targets: list[CriterionQualification] | None = None,
-    ) -> int:
-        """Rank clear first-party and research-relevant result signals conservatively."""
-        try:
-            parsed = urlsplit(result.url)
-            host = normalize_domain(parsed.hostname)
-        except ValueError:
-            return -100
-
-        path = parsed.path.casefold()
-        text = " ".join(
-            value for value in (result.title, result.snippet or "") if value
-        ).casefold()
-        searchable = f"{host or ''} {path} {text}"
-
-        score = 0
-
-        if company.domain and host == normalize_domain(company.domain):
-            score += 100
-        else:
-            company_identity = ResearchNodes._compact(
-                normalize_company_name(company.name)
-            )
-            if company_identity and company_identity in ResearchNodes._compact(
-                searchable
-            ):
-                score += 100
-
-        if any(token in path or token in text for token in ("career", "job")):
-            score += 20
-        elif "engineering" in path or "engineering" in text:
-            score += 15
-
-        if any(
-            token in path or token in text
-            for token in (
-                "case-study",
-                "capability",
-                "transformation",
-                "operations",
-                "technology",
-                "tech-stack",
-                "developer",
-            )
-        ):
-            score += 10
-
-        if "blog" in path:
-            score += 5
-
-        for item in targets or []:
-            if item.subject and item.subject.casefold() in searchable:
-                score += 54
-
-            if item.criterion == EvidenceCriterion.COMPANY_SIZE.value:
-                if any(
-                    token in text
-                    for token in (
-                        "employee",
-                        "employees",
-                        "workforce",
-                        "people",
-                        "headcount",
-                    )
-                ):
-                    score += 4
-
-                if any(
-                    token in path
-                    for token in (
-                        "/about",
-                        "/company",
-                        "/our-company",
-                        "/who-we-are",
-                    )
-                ):
-                    score += 2
-
-        if result.snippet:
-            score += 3
-
-        if path in {"", "/"} and not result.snippet:
-            score -= 30
-
-        if host in {
-            "google.com",
-            "linkedin.com",
-            "facebook.com",
-            "instagram.com",
-            "x.com",
-            "twitter.com",
-        }:
-            score -= 25
-
-        return score
-
-    @staticmethod
     def _query_subjects(criteria: list[CriterionQualification]) -> list[str]:
         return [
             f"{item.criterion}/{item.subject}" if item.subject else item.criterion
@@ -2450,25 +2366,6 @@ class ResearchNodes:
         return focuses[-4:]
 
     @staticmethod
-    def _result_matches_target(
-        result: SearchResult, target: CriterionQualification
-    ) -> bool:
-        if target.criterion == EvidenceCriterion.COMPANY_SIZE.value:
-            search_text = " ".join(
-                value.casefold() for value in (result.title, result.snippet or "")
-            )
-            return any(
-                token in search_text
-                for token in ("employee", "headcount", "workforce", "staff", "people")
-            )
-        subject = " ".join((target.subject or "").casefold().split())
-        searchable = " ".join(
-            value.casefold()
-            for value in (result.title, result.snippet or "", result.url)
-        )
-        return bool(subject and subject in searchable)
-
-    @staticmethod
     def _fair_merge_search_results(
         result_groups: Sequence[Sequence[SearchResult]],
         limit: int,
@@ -2576,12 +2473,6 @@ class ResearchNodes:
     @staticmethod
     def _campaign_keywords(campaign: CampaignCriteria) -> list[str]:
         return campaign.keywords
-
-    @staticmethod
-    def _compact(value: str) -> str:
-        return "".join(
-            character for character in value.casefold() if character.isalnum()
-        )
 
     @classmethod
     def _deduplicate_evidence(

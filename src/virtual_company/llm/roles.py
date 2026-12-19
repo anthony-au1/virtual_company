@@ -7,6 +7,7 @@ class LLMRole(StrEnum):
     """Select an explicitly configured LLM workload."""
 
     RESEARCH = "research"
+    RESEARCH_SOURCE_RANKING = "research_source_ranking"
     EXTRACTION = "extraction"
     QUALIFICATION_FACT_EXTRACTION = "qualification_fact_extraction"
     OBLIGATION_GENERATION = "obligation_generation"

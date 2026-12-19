@@ -20,6 +20,15 @@ guarantee factual correctness.
   Evidence/qualification fact extraction. Final qualification status is
   calculated by deterministic application logic in
   `services/qualification.py`.
+- The `research_source_ranking` role uses
+  `LLM_RESEARCH_SOURCE_RANKING_PROVIDER`, which falls back to
+  `LLM_RESEARCH_PROVIDER` and then `LLM_PROVIDER`.
+  `OPENAI_RESEARCH_SOURCE_RANKING_MODEL` defaults to `gpt-6-luna`, and
+  `OPENAI_RESEARCH_SOURCE_RANKING_REASONING_EFFORT` defaults to `low`.
+  `ANTHROPIC_RESEARCH_SOURCE_RANKING_MODEL` defaults to `claude-sonnet-5`.
+  The Anthropic adapter uses provider default reasoning behavior. The ranking
+  request records its model, effective reasoning setting and prompt version
+  in existing LLM telemetry.
 - Exploration uses models for obligation generation, query generation, Evidence
   extraction, Fact extraction, and Hypothesis generation. Graph routing,
   persistence, ownership validation, and lifecycle status are application

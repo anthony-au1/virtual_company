@@ -56,6 +56,15 @@ having produced complete Evidence.
 
 ## Search, sources, and qualification
 
+The source selector deduplicates eligible URLs and sends the current pool to
+the Research source ranking role when at least two candidates remain. The
+model uses campaign criteria, unresolved criteria, the retrieval target, and
+available URL, title and snippet metadata to order the complete pool. An
+invalid ordering or a failed call falls back to the eligible input order.
+The existing retrieval target determines the preferred prefix, and the rest
+of the queue supplies backfill after failed requests. The selector uses the
+same prompt for initial and follow-up investigation.
+
 Discovery results are not automatically accepted as company evidence.
 Before evidence extraction, the attribution prompt asks the extraction model
 to establish company identity and check for substantive coverage. For an
