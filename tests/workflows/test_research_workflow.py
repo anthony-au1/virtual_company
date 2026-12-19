@@ -864,8 +864,8 @@ def test_staged_prompt_semantics() -> None:
         rank_company_candidates_system_prompt().lower(),
     )
     assert (
-        EXTRACT_COMPANY_CANDIDATES_PROMPT.version == "v2"
-        and RANK_COMPANY_CANDIDATES_PROMPT.version == "v6"
+        EXTRACT_COMPANY_CANDIDATES_PROMPT.version == "v1"
+        and RANK_COMPANY_CANDIDATES_PROMPT.version == "v1"
     )
     assert (
         "optimizes for recall" in extraction and "do not rank companies" in extraction
@@ -891,7 +891,7 @@ def test_staged_prompt_semantics() -> None:
 
 def test_source_ranking_prompt_requests_candidate_specific_reasons() -> None:
     prompt = rank_company_sources_system_prompt().lower()
-    assert RANK_COMPANY_SOURCES_PROMPT.version == "v2"
+    assert RANK_COMPANY_SOURCES_PROMPT.version == "v1"
     assert "candidate-specific reason" in prompt
     assert "no more than 20 words" in prompt
     assert "unread page establishes a criterion" in prompt
@@ -1062,8 +1062,8 @@ def test_ranking_payload_keeps_same_url_records_with_different_content_distinct(
 def test_evidence_extraction_prompt_requires_company_specific_keyword_support() -> None:
     prompt = extract_company_evidence_system_prompt().lower()
 
-    assert EXTRACT_COMPANY_EVIDENCE_PROMPT.version == "v8"
-    assert EXTRACT_QUALIFICATION_FACTS_PROMPT.version == "v11"
+    assert EXTRACT_COMPANY_EVIDENCE_PROMPT.version == "v1"
+    assert EXTRACT_QUALIFICATION_FACTS_PROMPT.version == "v1"
     assert (
         "extract concrete, company-specific functionality, use cases, and customer"
         in prompt
@@ -1107,7 +1107,7 @@ def test_company_query_prompt_uses_industry_context_without_logical_guesses() ->
     )
 
     prompt = company_query_system_prompt().lower()
-    assert COMPANY_QUERY_PROMPT.version == "v8"
+    assert COMPANY_QUERY_PROMPT.version == "v1"
     assert "no longer than 256 characters" in prompt
     assert "exactly the requested number of queries" in prompt
     assert "no explanations, commentary, or prose" in prompt
@@ -2179,7 +2179,7 @@ async def test_source_ranking_preserves_eligibility_budget_and_backfill(
         record.context for record in caplog.records if record.msg == "llm_request_started"
     )
     assert request_event["prompt_name"] == "rank_company_sources"
-    assert request_event["prompt_version"] == "v2"
+    assert request_event["prompt_version"] == "v1"
     assert request_event["model"] == "ranking-model"
     assert request_event["reasoning_effort"] == "high"
     request = ranking_call.call_args.kwargs
@@ -2981,7 +2981,7 @@ async def test_evidence_persistence_collapses_same_statement_across_sources() ->
 
 def test_followup_prompt_requires_diverse_company_attributable_strategies() -> None:
     prompt = followup_company_query_system_prompt()
-    assert FOLLOWUP_COMPANY_QUERY_PROMPT.version == "v8"
+    assert FOLLOWUP_COMPANY_QUERY_PROMPT.version == "v1"
     for instruction in (
         "no longer than 256 characters",
         "no explanations, commentary, or prose",
@@ -4011,7 +4011,7 @@ async def test_adaptive_pages_must_pass_attribution(
     assert set(events) == {page.url for page in pages}
     for _, context in events.values():
         assert context["prompt_name"] == "validate_company_page_attribution"
-        assert context["prompt_version"] == "v2"
+        assert context["prompt_version"] == "v1"
     assert events[pages[0].url][1]["attributable"] is True
     assert events[pages[1].url][1]["attributable"] is False
     assert events[pages[2].url][1]["error_type"] == "RuntimeError"

@@ -9,7 +9,7 @@ from pydantic import BaseModel
 from virtual_company.llm.prompts import PromptIdentity
 
 GENERATE_EXPLORATION_OBLIGATIONS_PROMPT = PromptIdentity(
-    "generate_exploration_obligations", "v2"
+    "generate_exploration_obligations", "v1"
 )
 GENERATE_EXPLORATION_QUERIES_PROMPT = PromptIdentity(
     "generate_exploration_queries", "v1"

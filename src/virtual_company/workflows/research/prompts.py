@@ -29,20 +29,20 @@ class ResearchQualificationEvidencePromptItem(Protocol):
     evidence_text: str
 
 
-SEARCH_QUERY_PROMPT = PromptIdentity("generate_search_queries", "v3")
-EXTRACT_COMPANY_CANDIDATES_PROMPT = PromptIdentity("extract_company_candidates", "v2")
-RANK_COMPANY_CANDIDATES_PROMPT = PromptIdentity("rank_company_candidates", "v6")
-RANK_COMPANY_SOURCES_PROMPT = PromptIdentity("rank_company_sources", "v2")
-COMPANY_QUERY_PROMPT = PromptIdentity("generate_company_queries", "v8")
-EXTRACT_COMPANY_EVIDENCE_PROMPT = PromptIdentity("extract_company_evidence", "v8")
+SEARCH_QUERY_PROMPT = PromptIdentity("generate_search_queries", "v1")
+EXTRACT_COMPANY_CANDIDATES_PROMPT = PromptIdentity("extract_company_candidates", "v1")
+RANK_COMPANY_CANDIDATES_PROMPT = PromptIdentity("rank_company_candidates", "v1")
+RANK_COMPANY_SOURCES_PROMPT = PromptIdentity("rank_company_sources", "v1")
+COMPANY_QUERY_PROMPT = PromptIdentity("generate_company_queries", "v1")
+EXTRACT_COMPANY_EVIDENCE_PROMPT = PromptIdentity("extract_company_evidence", "v1")
 FOLLOWUP_COMPANY_QUERY_PROMPT = PromptIdentity(
-    "generate_followup_company_queries", "v8"
+    "generate_followup_company_queries", "v1"
 )
 VALIDATE_COMPANY_PAGE_ATTRIBUTION_PROMPT = PromptIdentity(
-    "validate_company_page_attribution", "v2"
+    "validate_company_page_attribution", "v1"
 )
 EXTRACT_QUALIFICATION_FACTS_PROMPT = PromptIdentity(
-    "extract_qualification_facts", "v11"
+    "extract_qualification_facts", "v1"
 )
 
 _CAMPAIGN_DESCRIPTION_TRUST_BOUNDARY = (

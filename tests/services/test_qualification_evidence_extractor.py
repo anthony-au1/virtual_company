@@ -273,7 +273,7 @@ async def test_extraction_records_correlated_fact_and_prompt_provenance(
 
     assert result.provenance_by_criterion["criterion_2"] == {
         "prompt_name": "extract_qualification_facts",
-        "prompt_version": "v11",
+        "prompt_version": "v1",
         "model": "test-model",
         "evaluation_stage": "intermediate",
         "investigation_round": "1",
@@ -299,7 +299,7 @@ async def test_extraction_records_correlated_fact_and_prompt_provenance(
     assert record.context["criterion_id"] == "criterion_2"
     assert record.context["fact_state"] == "supported"
     assert record.context["evidence_ids"] == [str(item.id)]
-    assert record.context["prompt_version"] == "v11"
+    assert record.context["prompt_version"] == "v1"
     assert record.context["model"] == "test-model"
     assert "api_key" not in caplog.text.casefold()
 
@@ -311,7 +311,7 @@ def test_qualification_prompt_requires_complete_support_and_grounded_reasons() -
     )
 
     prompt = extract_qualification_facts_system_prompt()
-    assert EXTRACT_QUALIFICATION_FACTS_PROMPT.version == "v11"
+    assert EXTRACT_QUALIFICATION_FACTS_PROMPT.version == "v1"
     for instruction in (
         "Interpret each criterion as a whole",
         "equivalent descriptions of one category, and genuinely permitted alternatives",

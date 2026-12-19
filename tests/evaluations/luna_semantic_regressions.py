@@ -298,7 +298,12 @@ async def main(repetitions: int = 1) -> None:
     for repetition in range(1, repetitions + 1):
         for index, case in enumerate(CASES, start=1):
             # Fresh extraction each time: previous facts must not mask variability.
-            result = await extractor.extract(_campaign(case), [_evidence(case)])
+            result = await extractor.extract(
+                _campaign(case),
+                [_evidence(case)],
+                research_run_id=EVALUATION_RUN_ID,
+                company_id=EVALUATION_COMPANY_ID,
+            )
             actual = actual_result(case, result)
             passed = actual == case.expected
             failures += not passed

@@ -137,7 +137,7 @@ async def test_generator_records_capability_prompt_and_result_count() -> None:
     assert metadata["provider"] == "test-provider"
     assert metadata["model"] == "test-reasoning-model"
     assert metadata["prompt_name"] == "generate_exploration_obligations"
-    assert metadata["prompt_version"] == "v2"
+    assert metadata["prompt_version"] == "v1"
     assert metadata["max_obligations"] == 3
     assert metadata["generated_obligation_count"] == len(result_value.obligations)
 
@@ -238,7 +238,7 @@ def test_prompt_identity_and_contract_are_versioned() -> None:
     assert GENERATE_EXPLORATION_OBLIGATIONS_PROMPT.name == (
         "generate_exploration_obligations"
     )
-    assert GENERATE_EXPLORATION_OBLIGATIONS_PROMPT.version == "v2"
+    assert GENERATE_EXPLORATION_OBLIGATIONS_PROMPT.version == "v1"
     prompt = generate_exploration_obligations_system_prompt().casefold()
     for requirement in (
         "free-text",

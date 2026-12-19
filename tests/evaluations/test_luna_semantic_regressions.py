@@ -76,7 +76,10 @@ async def test_cases_preserve_exact_criteria_excerpts_and_expected_fact_processi
             assert payload["evidence"][0]["subject"] == case.subject
             assert payload["evidence"][0]["evidence_text"] == case.evidence
             assert payload["evidence"][0]["claim"] == (case.claim or case.evidence)
-            assert "Normalize spelling, not meaning" in system_prompt
+            assert (
+                "Normalize spelling and formatting without changing the concept"
+                in system_prompt
+            )
             return facts
 
     entry = await QualificationEvidenceExtractor(Provider()).extract(
