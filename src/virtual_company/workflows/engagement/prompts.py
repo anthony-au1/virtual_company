@@ -8,7 +8,7 @@ from typing import TypedDict
 from virtual_company.llm.prompts import PromptIdentity
 
 GENERATE_ENGAGEMENT_STRATEGIES_PROMPT = PromptIdentity(
-    "generate_engagement_strategies", "v2"
+    "generate_engagement_strategies", "v1"
 )
 
 
