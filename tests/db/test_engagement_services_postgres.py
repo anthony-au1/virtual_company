@@ -2631,6 +2631,125 @@ async def test_strategy_management_and_zero_contact_history_guard_postgres(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "expected_status"),
+    [("approve", "APPROVED"), ("discard", "DISCARDED")],
+)
+async def test_strategy_transition_api_returns_persisted_response_postgres(
+    migrated_database_url: str,
+    operation: str,
+    expected_status: str,
+) -> None:
+    """Real endpoint projection must not trigger implicit async ORM loading."""
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def request_session_dependency():
+        async with sessions() as session:
+            yield session
+
+    previous_override = app.dependency_overrides.get(get_session)
+    app.dependency_overrides[get_session] = request_session_dependency
+    try:
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            async with session.begin():
+                hypothesis = ExplorationHypothesis(
+                    exploration_company_id=observation_id,
+                    statement="A persisted transition regression hypothesis",
+                )
+                session.add(hypothesis)
+                await session.flush()
+                hypothesis_id = hypothesis.id
+            service = EngagementService(session)
+            campaign = await service.create_campaign(
+                EngagementCreate(
+                    name=f"Strategy {operation} API regression",
+                    exploration_id=exploration_id,
+                )
+            )
+            started = await service.create_run(
+                EngagementRunCreate(
+                    engagement_id=campaign.id,
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
+                )
+            )
+            (strategy,) = await service.save_proposed_strategies(
+                started.targets[0].id,
+                [
+                    StrategyInput(
+                        name="API transition response",
+                        value_proposition="Return the persisted lifecycle state",
+                        outreach_angle="Keep response projection fully loaded",
+                        target_roles=[
+                            {
+                                "role": "CTO",
+                                "priority": 1,
+                                "reason": "Technical decision maker",
+                            }
+                        ],
+                        hypothesis_ids=[hypothesis_id],
+                    )
+                ],
+            )
+            campaign_id = campaign.id
+            run_id = started.run.id
+            strategy_id = strategy.id
+
+        endpoint = (
+            f"/api/v1/engagements/{campaign_id}/runs/{run_id}"
+            f"/strategies/{strategy_id}/{operation}"
+        )
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.post(endpoint)
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["id"] == str(strategy_id)
+        assert payload["status"] == expected_status
+        assert payload["name"] == "API transition response"
+        assert payload["value_proposition"] == (
+            "Return the persisted lifecycle state"
+        )
+        assert payload["outreach_angle"] == "Keep response projection fully loaded"
+        assert payload["target_roles"] == [
+            {
+                "role": "CTO",
+                "priority": 1,
+                "reason": "Technical decision maker",
+            }
+        ]
+        assert payload["hypotheses"] == [
+            {
+                "id": str(hypothesis_id),
+                "statement": "A persisted transition regression hypothesis",
+            }
+        ]
+        response_updated_at = datetime.fromisoformat(payload["updated_at"])
+        assert response_updated_at.tzinfo is not None
+
+        async with sessions() as observer:
+            persisted = await observer.get(EngagementStrategy, strategy_id)
+            assert persisted is not None
+            assert persisted.status == expected_status
+            assert persisted.updated_at == response_updated_at
+    finally:
+        if previous_override is None:
+            app.dependency_overrides.pop(get_session, None)
+        else:
+            app.dependency_overrides[get_session] = previous_override
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_contact_discovery_rest_api_postgres_lifecycle_and_scoping(
     migrated_database_url: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:

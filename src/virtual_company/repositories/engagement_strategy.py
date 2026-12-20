@@ -178,6 +178,7 @@ class EngagementStrategyRepository:
     ) -> EngagementStrategy:
         strategy.status = status.value
         await self._session.flush()
+        await self._session.refresh(strategy, attribute_names=["updated_at"])
         return strategy
 
     async def has_contact_discovery_runs(self, strategy_id: UUID) -> bool:
