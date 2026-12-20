@@ -857,17 +857,16 @@ person may appear in different discovery runs. Indexes: primary-key index on (`i
 
 An editable generated outreach message owned by one discovered contact.
 
-| Column                  | PostgreSQL type | Nullable / default               | Description                                                   |
-|-------------------------|-----------------|----------------------------------|---------------------------------------------------------------|
-| `id`                    | UUID            | NO; PK                           | Draft identifier                                              |
-| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact receiving the draft                                   |
-| `message_type`          | VARCHAR(32)     | NO                               | `INITIAL`, `FOLLOW_UP`                                        |
-| `channel`               | VARCHAR(32)     | NO                               | `EMAIL`, `LINKEDIN`                                           |
-| `subject`               | TEXT            | YES                              | Optional subject                                              |
-| `body`                  | TEXT            | NO                               | Message body                                                  |
-| `reason`                | TEXT            | YES                              | Concise generated angle justification; null for manual drafts |
-| `created_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Creation time                                                 |
-| `updated_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Last update time                                              |
+| Column                  | PostgreSQL type | Nullable / default               | Description                 |
+|-------------------------|-----------------|----------------------------------|-----------------------------|
+| `id`                    | UUID            | NO; PK                           | Draft identifier            |
+| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact receiving the draft |
+| `message_type`          | VARCHAR(32)     | NO                               | `INITIAL`, `FOLLOW_UP`      |
+| `channel`               | VARCHAR(32)     | NO                               | `EMAIL`, `LINKEDIN`         |
+| `subject`               | TEXT            | YES                              | Optional subject            |
+| `body`                  | TEXT            | NO                               | Message body                |
+| `created_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Creation time               |
+| `updated_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Last update time            |
 
 Database relationship: one contact may have multiple drafts. No draft status,
 sequence order, sending/delivery fields, or outreach job/run table is part of

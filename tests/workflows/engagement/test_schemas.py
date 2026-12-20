@@ -106,15 +106,17 @@ def test_strategy_output_schema_and_defaults_are_preserved() -> None:
         )
 
 
-def test_outreach_output_requires_bounded_body_and_user_facing_reason() -> None:
+def test_outreach_output_contains_only_bounded_message_content() -> None:
     output = EngagementOutreachDraftOutput(
         subject="  A relevant subject  ",
         body="  A concise grounded message.  ",
-        reason="  Strategy angle matches the contact's role.  ",
     )
     assert output.subject == "A relevant subject"
     assert output.body == "A concise grounded message."
-    assert output.reason == "Strategy angle matches the contact's role."
 
     with pytest.raises(ValidationError):
-        EngagementOutreachDraftOutput(subject=None, body="  ", reason="Reason")
+        EngagementOutreachDraftOutput(subject=None, body="  ")
+    with pytest.raises(ValidationError):
+        EngagementOutreachDraftOutput.model_validate(
+            {"subject": None, "body": "A message", "reason": "Internal rationale"}
+        )

@@ -780,7 +780,6 @@ def _outreach_draft_response(
         channel=draft.channel,
         subject=draft.subject,
         body=draft.body,
-        reason=draft.reason,
         created_at=draft.created_at,
         updated_at=draft.updated_at,
     )

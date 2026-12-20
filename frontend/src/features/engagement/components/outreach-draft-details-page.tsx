@@ -342,10 +342,6 @@ function DraftEditor({
         <Value label="Message type" value={draft.message_type} />
         <Value label="Created" value={formatDate(draft.created_at)} />
         <Value label="Updated" value={formatDate(draft.updated_at)} />
-        <Value
-          label="Reason"
-          value={draft.reason || "No generation reason was persisted."}
-        />
       </dl>
 
       <form className="space-y-4 rounded-lg border p-4" onSubmit={save}>

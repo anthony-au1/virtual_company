@@ -115,7 +115,6 @@ def _install_repositories(monkeypatch, strategy, contacts, status="COMPLETED"):
                 engagement_contact_id=contact_id,
                 subject=data.subject,
                 body=data.body,
-                reason=data.reason,
                 created_at=now,
                 updated_at=now,
             )
@@ -154,12 +153,11 @@ class FakeProvider:
         return {
             "subject": "A relevant introduction" if self.channel == "EMAIL" else None,
             "body": "Would you be open to a brief conversation?",
-            "reason": "The strategy's integration angle relates to the CTO role.",
         }
 
 
 @pytest.mark.asyncio
-async def test_generates_each_contact_independently_and_persists_reason(monkeypatch):
+async def test_generates_and_persists_each_contact_independently(monkeypatch):
     strategy, contacts = _context()
     _install_repositories(monkeypatch, strategy, contacts)
     session = SessionStub()
@@ -186,6 +184,7 @@ async def test_generates_each_contact_independently_and_persists_reason(monkeypa
     assert all(item.draft_id is not None for item in result.results)
     assert len(result.drafts) == 2
     assert result.successful_count == len(result.drafts)
+    assert "reason" not in result.drafts[0].model_dump()
     assert all('"approved_strategy"' in prompt for prompt in provider.prompts)
     assert all('"source_attributions"' in prompt for prompt in provider.prompts)
 
@@ -366,7 +365,6 @@ async def test_provider_concurrency_is_bounded_and_timeout_covers_each_provider_
             return {
                 "subject": "A relevant introduction",
                 "body": "Would you be open to a conversation?",
-                "reason": "Relevant to the approved Strategy.",
             }
 
     bounded_provider = DelayedProvider(delay=0.005)

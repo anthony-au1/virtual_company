@@ -390,7 +390,6 @@ class OutreachDraftResponse(BaseModel):
     channel: OutreachChannel
     subject: str | None
     body: str
-    reason: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -430,19 +429,18 @@ class OutreachDraftUpdateRequest(BaseModel):
 
     subject: str | None = Field(default=None, max_length=200)
     body: str | None = Field(default=None, max_length=4000)
-    reason: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
     def validate_patch_fields(self) -> OutreachDraftUpdateRequest:
         if not self.model_fields_set:
             raise ValueError("at least one draft field must be provided")
-        for field_name in {"subject", "body", "reason"} & self.model_fields_set:
+        for field_name in {"subject", "body"} & self.model_fields_set:
             value = getattr(self, field_name)
             if isinstance(value, str):
                 value = value.strip()
-                if not value and field_name != "reason":
+                if not value:
                     raise ValueError(f"{field_name} must not be empty")
-                setattr(self, field_name, value or None)
+                setattr(self, field_name, value)
         if "body" in self.model_fields_set and self.body is None:
             raise ValueError("body cannot be null")
         return self

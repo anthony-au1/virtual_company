@@ -330,6 +330,13 @@ Any existing Strategy blocks another generation or persistence attempt,
 regardless of status. Strategies are never appended, replaced, or implicitly
 deleted; there is no incremental top-up.
 
+The Strategy prompt asks for recognizable roles suited to each outreach
+objective. The lowest priority number identifies the strongest initial contact
+for that Strategy. Complementary roles are included when they add distinct
+value, and an empty list is valid when no role is defensible. Each reason
+connects likely responsibilities to the proposed engagement. A suggested role
+is a discovery target and may be an inference from the company evidence.
+
 The existing transactional Strategy save operation persists every accepted
 Strategy under the requested Target with initial status `PROPOSED` and creates
 the referenced Strategy-Hypothesis association rows. The save operation checks
@@ -586,14 +593,12 @@ descriptions are summaries, not verbatim excerpts. Hypotheses remain labeled
 as uncertain, Facts as factual statements, and Evidence as supporting excerpts.
 No searches or page fetches occur during generation.
 
-Each contact gets an independent structured LLM result and each successful
-result is saved as a new draft row. `reason` is nullable for manual drafts and
-contains a concise, user-facing explanation for generated drafts; it describes
-the selected angle and its relation to the recipient role and approved Strategy
-or Evidence. It is not private chain-of-thought and is not a claim of additional
-evidence. The Phase 7B API permits editing subject, body, and reason while
-preserving message type, channel, and ownership. The generation role uses
-dedicated provider/model settings, defaults to OpenAI `gpt-6.1-terra`, and
+Each contact gets an independent structured LLM result containing the message
+subject and body, and each successful result is saved as a new draft row. Only
+customer-facing message content is persisted; generation explanations are not
+part of the Outreach Draft model. The Phase 7B API permits editing subject and
+body while preserving message type, channel, and ownership. The generation role
+uses dedicated provider/model settings, defaults to OpenAI `gpt-6.1-terra`, and
 uses low reasoning effort for OpenAI only.
 Anthropic uses the same role with its configured Anthropic model.
 
@@ -607,7 +612,7 @@ Strategy, and Contact Discovery Run. It exposes:
 | `POST`   | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/generate`   |   `200` | Synchronously generate drafts for selected contacts            |
 | `GET`    | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts`            |   `200` | List persisted drafts, newest first, with `limit` and `offset` |
 | `GET`    | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `200` | Retrieve one draft                                             |
-| `PATCH`  | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `200` | Edit subject, body, or reason                                  |
+| `PATCH`  | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `200` | Edit subject or body                                           |
 | `DELETE` | `/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}` |   `204` | Delete only that draft                                         |
 
 Generation reuses the synchronous Phase 7A service. The request supplies
@@ -619,11 +624,12 @@ limit and provider controls. CRUD reads and edits never invoke an LLM.
 
 Draft listing returns `{items, total, limit, offset}` with stable newest-first
 ordering. PATCH is partial: omitted fields remain unchanged, body cannot be
-empty or null, and explicit null is accepted for nullable reason and LinkedIn
-subject. Email drafts require a nonempty subject; LinkedIn drafts must have no
-subject. Subject, body, and reason are limited to 200, 4,000, and 600
-characters. Message type, channel, contact, and run ownership are immutable.
-These endpoints manage drafts only; they do not send email or LinkedIn messages.
+empty or null, and explicit null is accepted for a LinkedIn subject. Email
+drafts require a nonempty subject; LinkedIn drafts must have no subject.
+Subject and body are limited to 200 and 4,000 characters. Message type,
+channel, contact, and run ownership are immutable.
+These endpoints manage drafts only; they do not send email or LinkedIn
+messages.
 
 Example generation request:
 
@@ -664,9 +670,9 @@ saved results before another generation. No automatic retries occur.
 Draft history is paginated and newest first; multiple Drafts for a contact are
 retained. Details use
 `/engagements/{engagement_id}/runs/{run_id}/strategies/{strategy_id}/contact-discovery-runs/{discovery_run_id}/outreach-drafts/{draft_id}`.
-The UI edits only subject and body; generation reason is displayed read-only.
-Email subject and message body are required, with the API's 200-character
-subject and 4,000-character body limits. LinkedIn Drafts have no subject.
+The UI edits subject and body. Email subject and message body are required,
+with the API's 200-character subject and 4,000-character body limits. LinkedIn
+Drafts have no subject.
 Subject (Email) and body can be copied without metadata. Deletion is confirmed
 and removes only that Draft. These features do not provide a rich-text editor,
 approval step, automatic sending, or delivery tracking.

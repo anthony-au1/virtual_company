@@ -66,7 +66,6 @@ describe("Outreach Draft generation and history", () => {
           channel: "EMAIL",
           subject: "Hello",
           body: "Message",
-          reason: null,
           created_at: "2026-12-16T01:00:00Z",
           updated_at: "2026-12-16T01:00:00Z",
         },

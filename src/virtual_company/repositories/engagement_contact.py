@@ -300,7 +300,6 @@ class EngagementContactRepository:
             channel=data.channel.value,
             subject=data.subject,
             body=data.body,
-            reason=data.reason,
         )
         self._session.add(draft)
         await self._session.flush()

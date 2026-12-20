@@ -8,7 +8,7 @@ from typing import TypedDict
 from virtual_company.llm.prompts import PromptIdentity
 
 GENERATE_ENGAGEMENT_STRATEGIES_PROMPT = PromptIdentity(
-    "generate_engagement_strategies", "v1"
+    "generate_engagement_strategies", "v2"
 )
 
 
@@ -74,12 +74,30 @@ def generate_engagement_strategies_system_prompt() -> str:
         "Ground each value proposition, outreach angle, target role, and concise rationale "
         "in the selected Exploration Hypotheses. Do not "
         "invent company facts, needs, budgets, buying intent, urgency, plans, or evidence; "
-        "qualify uncertainty and do not claim that a hypothesis is proven. Return only the "
-        "requested fields. Use hypothesis_refs only for supplied hypothesis labels that "
-        "support that Strategy, without duplicates. A role is optional when no role can be "
-        "defensibly identified; when present, each role needs a distinct positive priority "
-        "and a concise evidence-based reason. reasoning is a concise business rationale, "
-        "not private chain-of-thought. max_strategies is a ceiling, not a target: return "
+        "qualify uncertainty and do not claim that a hypothesis is proven.\n\n"
+        "Choose target_roles for the commercial objective and outreach angle of each Strategy. "
+        "Consider who could own the relevant function, sponsor or influence the initiative, "
+        "evaluate its commercial or technical value, or help implement or validate it. A title "
+        "mentioned in the evidence or a person using the system may be relevant without being "
+        "the right first contact. Choose recognizable professional role categories that fit the "
+        "company, industry, and opportunity and can guide contact discovery. "
+        "Avoid inventing narrow titles from products or activities. Include complementary roles "
+        "when they add distinct value. Keep the list focused by omitting redundant or unrelated "
+        "roles and avoiding generic executive roles repeated across Strategies. Use an empty "
+        "target_roles list if no role is defensible.\n\n"
+        "Assign distinct positive integer priorities, with the lowest number for the strongest "
+        "justified initial contact. Rank by fit for the outreach, likely responsibilities, and "
+        "what each role adds to the set. A specialist can rank first when their responsibilities "
+        "make them the best contact. Seniority alone does not determine priority. In each role's "
+        "reason, give a brief business justification connecting its likely responsibilities to "
+        "the proposed engagement and explaining why that contact is appropriate. Distinguish "
+        "typical responsibilities inferred from the context from facts about the company. "
+        "Do not claim a role or employee exists at the company, or imply purchasing authority "
+        "or willingness to engage, without evidence.\n\n"
+        "Return only the requested fields. Use hypothesis_refs only for supplied hypothesis "
+        "labels that support that Strategy, without duplicates. Keep Strategy reasoning and role "
+        "reasons to concise business justifications without private chain-of-thought. "
+        "max_strategies is a ceiling, not a target: return "
         "fewer Strategies, including zero, when that is appropriate. Do not pad the result."
     )
 
@@ -148,10 +166,8 @@ def generate_engagement_outreach_draft_system_prompt() -> str:
         "prior contact. FOLLOW_UP must not claim a previous message was sent, received, "
         "read, or answered; use neutral follow-up language. EMAIL requires a concise subject "
         "and short readable body. LINKEDIN requires subject null and a shorter conversational "
-        "body without email formatting. Return a concise user-facing reason explaining why "
-        "this angle fits the recipient's role and which approved Strategy or supporting "
-        "Evidence informed it. The reason is not hidden chain-of-thought and must not invent "
-        "support. If useful context is insufficient for a truthful message, fail rather than "
+        "body without email formatting. If useful context is insufficient for a truthful "
+        "message, fail rather than "
         "fabricate. Return only the requested structured fields."
     )
 

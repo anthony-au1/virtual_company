@@ -224,6 +224,35 @@ async def test_generation_uses_selected_context_structured_output_and_persists_l
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("include_roles", [True, False], ids=["complementary", "empty"])
+async def test_generation_passes_validated_roles_to_persistence(include_roles: bool):
+    target = target_context()
+    output = generated_output("H1").model_dump()
+    roles = [
+        {
+            "role": "Head of Product",
+            "priority": 1,
+            "reason": "Likely to assess how the proposed integration fits the platform roadmap.",
+        },
+        {
+            "role": "Integration Architect",
+            "priority": 2,
+            "reason": "Could assess compatibility with the platform and scope a technical trial.",
+        },
+    ]
+    expected_roles = roles if include_roles else []
+    output["strategies"][0]["target_roles"] = expected_roles
+    provider = ProviderStub(output)
+    service, persistence = make_service(provider, target)
+
+    (strategy,) = await service.generate_for_target(target.id)
+
+    assert len(provider.calls) == 1
+    assert strategy.status == "PROPOSED"
+    assert [role.model_dump() for role in persistence.inputs[0].target_roles] == expected_roles
+
+
+@pytest.mark.asyncio
 async def test_prompt_context_labels_and_sorts_selected_exploration_relationships():
     target = target_context(hypotheses=[])
     first_hypothesis_id = UUID(int=1)

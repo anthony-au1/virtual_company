@@ -22,7 +22,6 @@ const draft = {
   channel: "EMAIL",
   subject: "Hello Ada",
   body: "Persisted message",
-  reason: "A reason for this message",
   created_at: "2026-12-16T01:00:00Z",
   updated_at: "2026-12-16T01:00:00Z",
 };
@@ -140,7 +139,6 @@ describe("Persisted Outreach Draft details", () => {
     const invalidate = vi.spyOn(client, "invalidateQueries");
 
     expect(await screen.findByText("Ada Example")).toBeInTheDocument();
-    expect(screen.getByText("A reason for this message")).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText("Subject"), {
       target: { value: "Updated subject" },
     });

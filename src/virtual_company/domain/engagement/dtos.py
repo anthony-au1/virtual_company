@@ -284,7 +284,6 @@ class OutreachDraftCreate(_EngagementInput):
     channel: OutreachChannel
     subject: str | None = None
     body: str
-    reason: str | None = None
 
 
 class OutreachGenerationRequest(_EngagementInput):
@@ -328,7 +327,6 @@ class OutreachDraftProjection(_EngagementInput):
     channel: OutreachChannel
     subject: str | None
     body: str
-    reason: str | None
     created_at: datetime
     updated_at: datetime
 
@@ -352,7 +350,6 @@ class OutreachGenerationBatchResult(_EngagementInput):
 class OutreachDraftUpdate(_EngagementInput):
     subject: str | None = Field(default=None, max_length=200)
     body: str | None = Field(default=None, max_length=4000)
-    reason: str | None = Field(default=None, max_length=600)
 
     @model_validator(mode="after")
     def require_body_and_prevent_null_body(self) -> OutreachDraftUpdate:

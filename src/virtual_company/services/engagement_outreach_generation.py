@@ -167,7 +167,6 @@ def _draft_projection(
         channel=request.channel,
         subject=draft.subject,
         body=draft.body,
-        reason=draft.reason,
         created_at=draft.created_at,
         updated_at=draft.updated_at,
     )
@@ -371,7 +370,6 @@ class EngagementOutreachGenerationService:
                             channel=request.channel,
                             subject=item.subject,
                             body=item.body,
-                            reason=item.reason,
                         ),
                     )
                     draft_projection = _draft_projection(draft, request)

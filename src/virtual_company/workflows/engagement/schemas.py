@@ -45,15 +45,14 @@ class EngagementStrategyGenerationOutput(BaseModel):
 
 
 class EngagementOutreachDraftOutput(BaseModel):
-    """One bounded, structured outreach draft and its user-facing rationale."""
+    """One bounded, structured customer-facing outreach draft."""
 
     model_config = ConfigDict(extra="forbid")
 
     subject: str | None = Field(max_length=200)
     body: str = Field(min_length=1, max_length=4000)
-    reason: str = Field(min_length=1, max_length=600)
 
-    @field_validator("subject", "body", "reason")
+    @field_validator("subject", "body")
     @classmethod
     def normalize_text(cls, value: str | None) -> str | None:
         if value is None:

@@ -881,7 +881,6 @@ def upgrade() -> None:
         sa.Column("channel", sa.String(32), nullable=False),
         sa.Column("subject", sa.Text()),
         sa.Column("body", sa.Text(), nullable=False),
-        sa.Column("reason", sa.Text()),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

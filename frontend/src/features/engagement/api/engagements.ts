@@ -187,7 +187,6 @@ export type OutreachDraft = {
   channel: OutreachChannel;
   subject: string | null;
   body: string;
-  reason: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -217,7 +216,6 @@ export type OutreachDraftList = {
 export type UpdateOutreachDraft = {
   subject?: string | null;
   body?: string;
-  reason?: string | null;
 };
 
 const root = (engagementId: string) =>

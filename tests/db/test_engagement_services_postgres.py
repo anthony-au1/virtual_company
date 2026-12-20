@@ -1856,7 +1856,6 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
             )
             assert updated_draft is not None
             assert updated_draft.body == "Edited message body."
-            assert updated_draft.reason is None
 
             async with session.begin():
                 saved_discovery = await session.get(
@@ -1872,7 +1871,6 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                     return response_model(
                         subject="A supported introduction",
                         body="Would a short conversation be useful?",
-                        reason="The approved integration angle is relevant to this role.",
                     )
 
             outreach_service = EngagementOutreachGenerationService(
@@ -1898,9 +1896,6 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                     generated_draft_id,
                 )
                 assert saved_generated_draft is not None
-                assert saved_generated_draft.reason == (
-                    "The approved integration angle is relevant to this role."
-                )
                 assert (
                     (await contact_service.list_nested_drafts(
                         engagement_id,
@@ -1965,10 +1960,10 @@ async def test_engagement_services_validate_provenance_and_control_deletion(
                 strategy_ids[0],
                 discovery_id,
                 generated_draft_id,
-                OutreachDraftUpdate(reason="Edited user-facing explanation"),
+                OutreachDraftUpdate(subject="Edited subject"),
             )
             assert edited_generated_draft is not None
-            assert edited_generated_draft.reason == "Edited user-facing explanation"
+            assert edited_generated_draft.subject == "Edited subject"
 
             with pytest.raises(EngagementConflictError):
                 await contact_service.delete_contact(discovery_id, contact_id)
@@ -3066,7 +3061,6 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
     provider.generate_structured.return_value = {
         "subject": None,
         "body": "Following up about the integration.",
-        "reason": "The Strategy identifies this role as the technical owner.",
     }
     monkeypatch.setattr(
         "virtual_company.api.dependencies.create_configured_engagement_outreach_generation_service",
@@ -3171,6 +3165,7 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             assert generated.status_code == 200, generated.text
             generated_draft = generated.json()["drafts"][0]
             assert generated.json()["successful_count"] == 1
+            assert "reason" not in generated_draft
             assert generated_draft["contact_id"] == str(contact.id)
             assert generated_draft["channel"] == "LINKEDIN"
             assert generated_draft["message_type"] == "FOLLOW_UP"
@@ -3247,6 +3242,7 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             )
             assert updated.status_code == 200
             assert updated.json()["body"] == "Saved through service"
+            assert "reason" not in updated.json()
 
             original_delete = EngagementContactRepository.delete_draft
 
@@ -3272,6 +3268,114 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             provider.generate_structured.assert_awaited_once()
     finally:
         app.dependency_overrides.clear()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_empty_outreach_draft_history_returns_200_before_discovery_postgres(
+    migrated_database_url: str,
+) -> None:
+    """Fresh migration and real API return an empty Draft page for a queued Run."""
+    engine = create_async_engine(migrated_database_url)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+
+    async def request_session_dependency():
+        async with sessions() as session:
+            yield session
+
+    previous_override = app.dependency_overrides.get(get_session)
+    app.dependency_overrides[get_session] = request_session_dependency
+    try:
+        async with engine.connect() as connection:
+            columns = await connection.run_sync(
+                lambda sync_connection: {
+                    column["name"]
+                    for column in inspect(sync_connection).get_columns(
+                        "engagement_outreach_draft"
+                    )
+                }
+            )
+        assert "reason" not in columns
+        assert {
+            "engagement_contact_id",
+            "message_type",
+            "channel",
+            "subject",
+            "body",
+            "created_at",
+            "updated_at",
+        } <= columns
+
+        async with sessions() as session:
+            (exploration_id, observation_id), _ = await create_observations(session)
+            hypothesis_id = await hypothesis_for(session, observation_id)
+            engagement = await EngagementService(session).create_campaign(
+                EngagementCreate(
+                    name="Empty Outreach Draft history API",
+                    exploration_id=exploration_id,
+                )
+            )
+            started = await EngagementService(session).create_run(
+                EngagementRunCreate(
+                    engagement_id=engagement.id,
+                    targets=[
+                        {
+                            "exploration_company_id": observation_id,
+                            "hypothesis_ids": [hypothesis_id],
+                        }
+                    ],
+                )
+            )
+            (strategy,) = await EngagementService(session).save_proposed_strategies(
+                started.targets[0].id,
+                [
+                    StrategyInput(
+                        name="Empty history test",
+                        value_proposition="Preserve a working draft history",
+                        outreach_angle="Validate the draft retrieval contract",
+                        target_roles=[
+                            {
+                                "role": "CTO",
+                                "priority": 1,
+                                "reason": "Owns technical decisions",
+                            }
+                        ],
+                    )
+                ],
+            )
+            await EngagementService(session).approve_strategy(
+                engagement.id, started.run.id, strategy.id
+            )
+            discovery = await EngagementContactService(session).create_discovery_run(
+                ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+                engagement_id=engagement.id,
+                engagement_run_id=started.run.id,
+            )
+            assert discovery.status == "QUEUED"
+            path = (
+                f"/api/v1/engagements/{engagement.id}/runs/{started.run.id}"
+                f"/strategies/{strategy.id}/contact-discovery-runs/{discovery.id}"
+                "/outreach-drafts"
+            )
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app, raise_app_exceptions=False),
+            base_url="http://test",
+        ) as client:
+            response = await client.get(path, params={"limit": 25, "offset": 0})
+
+        assert response.status_code == 200, response.text
+        assert response.json() == {
+            "items": [],
+            "total": 0,
+            "limit": 25,
+            "offset": 0,
+        }
+    finally:
+        if previous_override is None:
+            app.dependency_overrides.pop(get_session, None)
+        else:
+            app.dependency_overrides[get_session] = previous_override
         await engine.dispose()
 
 

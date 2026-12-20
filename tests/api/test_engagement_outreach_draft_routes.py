@@ -156,7 +156,6 @@ class ContactStub:
         channel: str = "EMAIL",
         body: str = "Draft body",
         subject: str | None = "Subject",
-        reason: str | None = "Reason",
         created_at: datetime | None = None,
     ) -> SimpleNamespace:
         now = created_at or datetime.now(UTC)
@@ -168,7 +167,6 @@ class ContactStub:
             channel=channel,
             subject=subject,
             body=body,
-            reason=reason,
             created_at=now,
             updated_at=now,
         )
@@ -212,7 +210,6 @@ class GeneratorStub:
                     channel=OutreachChannel.EMAIL,
                     subject=saved.subject,
                     body=saved.body,
-                    reason=saved.reason,
                     created_at=saved.created_at,
                     updated_at=saved.updated_at,
                 )
@@ -274,7 +271,7 @@ def test_generate_returns_persisted_drafts_and_safe_partial_failures():
     assert payload["requested_count"] == 2
     assert payload["successful_count"] == payload["failed_count"] == 1
     assert payload["drafts"][0]["body"] == "Draft body"
-    assert payload["drafts"][0]["reason"] == "Reason"
+    assert "reason" not in payload["drafts"][0]
     assert payload["failures"][0]["error_category"] == "provider_error"
     assert len(generator.requests) == 1
 
@@ -374,10 +371,15 @@ def test_run_scoped_list_detail_update_and_delete():
     assert detail.status_code == 200
     assert detail.json()["contact_id"] == str(first.engagement_contact_id)
 
-    updated = client.patch(f"{path}/{first.id}", json={"reason": None})
+    updated = client.patch(
+        f"{path}/{first.id}", json={"subject": "Edited subject"}
+    )
     assert updated.status_code == 200
-    assert updated.json()["reason"] is None
+    assert updated.json()["subject"] == "Edited subject"
     assert updated.json()["body"] == "Draft body"
+
+    removed_field = client.patch(f"{path}/{first.id}", json={"reason": None})
+    assert removed_field.status_code == 422
 
     assert client.delete(f"{path}/{first.id}").status_code == 204
     assert client.get(f"{path}/{first.id}").status_code == 404
