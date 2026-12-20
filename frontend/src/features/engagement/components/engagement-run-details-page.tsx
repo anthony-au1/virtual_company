@@ -495,7 +495,7 @@ function EngagementStrategiesSection({
                 <th className="px-3 py-3 font-medium" scope="col">
                   Updated At
                 </th>
-                <th className="px-3 py-3 font-medium" scope="col">
+                <th className="px-4 py-3 font-medium" scope="col">
                   Actions
                 </th>
               </tr>
@@ -523,7 +523,7 @@ function EngagementStrategiesSection({
                   <td className="px-3 py-3 whitespace-nowrap">
                     {formatDate(strategy.updated_at)}
                   </td>
-                  <td className="px-3 py-3">
+                  <td className="px-4 py-3">
                     <Link
                       className={cn(
                         buttonVariants({ variant: "outline", size: "sm" }),
