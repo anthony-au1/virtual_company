@@ -119,10 +119,12 @@ describe("Persisted Engagement Run details", () => {
       "href",
       "/engagements/eng-1/runs/run-1/strategies/strategy-1",
     );
+    const strategiesTable = screen.getByRole("table");
     const actionsHeader = screen.getByRole("columnheader", { name: "Actions" });
     const viewButton = screen.getByRole("link", { name: "View" });
-    expect(actionsHeader).toHaveClass("px-4");
-    expect(viewButton.closest("td")).toHaveClass("px-4");
+    expect(strategiesTable).toHaveClass("table-fixed", "min-w-[57rem]");
+    expect(actionsHeader).toHaveClass("w-28", "px-4", "text-right");
+    expect(viewButton.closest("td")).toHaveClass("px-4", "text-right");
     expect(fetchSpy.mock.calls[0][0]).toContain(
       "/api/v1/engagements/eng-1/runs/run-1",
     );

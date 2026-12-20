@@ -477,25 +477,28 @@ function EngagementStrategiesSection({
         </p>
       ) : (
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[850px] text-left text-sm">
+          <table className="w-full min-w-[57rem] table-fixed text-left text-sm">
             <thead className="bg-muted/50 text-muted-foreground border-b text-xs">
               <tr>
-                <th className="px-3 py-3 font-medium" scope="col">
+                <th className="w-40 px-3 py-3 font-medium" scope="col">
                   Strategy
                 </th>
-                <th className="px-3 py-3 font-medium" scope="col">
+                <th className="w-24 px-3 py-3 font-medium" scope="col">
                   Status
                 </th>
-                <th className="px-3 py-3 font-medium" scope="col">
+                <th className="w-56 px-3 py-3 font-medium" scope="col">
                   Value proposition
                 </th>
-                <th className="px-3 py-3 font-medium" scope="col">
+                <th className="w-40 px-3 py-3 font-medium" scope="col">
                   Created At
                 </th>
-                <th className="px-3 py-3 font-medium" scope="col">
+                <th className="w-40 px-3 py-3 font-medium" scope="col">
                   Updated At
                 </th>
-                <th className="px-4 py-3 font-medium" scope="col">
+                <th
+                  className="w-28 px-4 py-3 text-right font-medium"
+                  scope="col"
+                >
                   Actions
                 </th>
               </tr>
@@ -523,7 +526,7 @@ function EngagementStrategiesSection({
                   <td className="px-3 py-3 whitespace-nowrap">
                     {formatDate(strategy.updated_at)}
                   </td>
-                  <td className="px-4 py-3">
+                  <td className="px-4 py-3 text-right">
                     <Link
                       className={cn(
                         buttonVariants({ variant: "outline", size: "sm" }),
