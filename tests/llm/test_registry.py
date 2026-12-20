@@ -312,6 +312,23 @@ def test_contact_discovery_openai_model_is_independent_of_extraction_model() -> 
     assert fallback.model == "gpt-6-luna"
 
 
+def test_contact_discovery_extraction_reasoning_effort_is_independent() -> None:
+    default = LLMRegistry(
+        Settings(openai_api_key=SecretStr("test-key"))
+    ).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+    configured = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("test-key"),
+            openai_engagement_contact_discovery_reasoning_effort="high",
+        )
+    ).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
+
+    assert isinstance(default, OpenAIProvider)
+    assert default.reasoning_effort == "medium"
+    assert isinstance(configured, OpenAIProvider)
+    assert configured.reasoning_effort == "high"
+
+
 def test_contact_discovery_anthropic_model_is_independent_of_shared_model() -> None:
     dedicated = LLMRegistry(
         Settings(

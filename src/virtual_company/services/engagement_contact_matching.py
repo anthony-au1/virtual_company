@@ -13,7 +13,6 @@ from virtual_company.domain.engagement.dtos import (
     ContactSourceInput,
     TargetRoleInput,
 )
-from virtual_company.services.engagement_contact_roles import matches_target_role
 from virtual_company.utils.url_normalization import is_tracking_query_parameter
 from virtual_company.workflows.engagement.schemas import ContactFinding
 
@@ -27,6 +26,10 @@ _RESTRICTED_ACCESS_PATHS = {
 _PRIVATE_QUERY_KEYS = {"token", "access_token", "auth", "signature", "x-amz-signature"}
 _RECORD_START = r"(?:^|(?<=[.!?] )|(?<=\n))"
 _RECORD_END = r"(?=$|\n|[.!?](?:\s|$))"
+_NONCURRENT_TITLE = re.compile(
+    r"^(?:the |an? )?(?:(?:former|formerly|previously|retired|not|never|no longer)\s|ex-)",
+    re.IGNORECASE,
+)
 
 
 def compact(value: str) -> str:
@@ -147,6 +150,9 @@ def _owns_detail(
 def _supports_employment(
     evidence: _Evidence, name: str, title: str, company_name: str
 ) -> bool:
+    # A qualifier embedded in the extracted title cannot establish current work.
+    if _NONCURRENT_TITLE.match(title):
+        return False
     person, job, company = map(re.escape, (name, title, company_name))
     affiliation = rf"(?:at|of|for) {company}"
     role_at_company = rf"(?:the )?{job} {affiliation}"
@@ -241,7 +247,7 @@ def ground_contact(
     *,
     company_name: str,
     domain: str | None,
-    roles: list[TargetRoleInput],
+    role: TargetRoleInput,
     source_url: str,
     content: str,
     page_title: str | None = None,
@@ -264,14 +270,6 @@ def ground_contact(
         or not _supports_employment(evidence, comparison_name, comparison_title, comparison_company)
     ):
         return None
-    role = min(
-        (role for role in roles if matches_target_role(title, role.role)),
-        key=lambda role: role.priority,
-        default=None,
-    )
-    if role is None:
-        return None
-
     contact = ContactCreate(
         full_name=name,
         job_title=title,
@@ -288,7 +286,7 @@ def ground_contact(
             source_url=source_url,
             page_title=page_title or "",
         ),
-        discovery_reason=f"Public source lists a role matching the Strategy target: {role.role}.",
+        discovery_reason=compact(finding.reason or ""),
         source_urls=[
             ContactSourceInput(
                 url=source_url,

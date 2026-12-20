@@ -17,6 +17,12 @@ def test_contact_schema_preserves_fields_optional_values_and_limits() -> None:
     schema = ContactFinding.model_json_schema()
     assert schema["additionalProperties"] is False
     assert schema["required"] == ["full_name", "job_title", "excerpt"]
+    for field in ("matched_target_role_ref", "reason"):
+        assert schema["properties"][field]["default"] is None
+        assert schema["properties"][field]["anyOf"] == [
+            {"type": "string"},
+            {"type": "null"},
+        ]
     for field, minimum, maximum in (
         ("full_name", 1, 255),
         ("job_title", 1, 255),
@@ -43,6 +49,8 @@ def test_contact_models_preserve_validation_and_optional_defaults() -> None:
     finding = ContactFinding(
         full_name="Alex Chen",
         job_title="CTO",
+        matched_target_role_ref="r1",
+        reason="Relevant to the strategy.",
         excerpt="Alex Chen is CTO at Acme.",
     )
     assert finding.email is None

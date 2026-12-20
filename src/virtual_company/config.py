@@ -89,6 +89,7 @@ class Settings(BaseSettings):
         "low"
     )
     openai_engagement_contact_discovery_model: str = "gpt-6-luna"
+    openai_engagement_contact_discovery_reasoning_effort: OpenAIReasoningEffort = "medium"
     openai_engagement_outreach_generation_model: str = "gpt-6.1-terra"
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-sonnet-5"

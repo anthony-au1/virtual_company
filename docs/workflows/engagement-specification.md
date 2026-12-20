@@ -415,15 +415,20 @@ Generation failures, timeouts, and invalid plans fail the execution.
 Query reasons are available in opt-in diagnostic traces.
 
 The configured web search provider supplies candidate URLs. The public fetch
-tool retrieves those sources and the configured extraction LLM proposes
-contacts with short verbatim excerpts. The excerpt must contain a complete,
-positive current employment claim tying the person and title to the exact
-Target company. A dated appointment or a past-tense claim alone is
-insufficient. A joining date or prior tenure does not outweigh an explicit
-current claim. Everyday variants such as CTO and Chief Technology Officer,
-or VP Engineering and VP of Engineering, may match. Assistant and advisory
-titles remain distinct from the executive role, and an explicitly requested
-region or seniority must match. An optional
+tool retrieves those sources and the existing Contact Extraction operation
+proposes contacts with a factual job title, a request-local reference to one
+supplied Target Role, a concise discovery reason, and a short verbatim excerpt.
+The model assesses semantic and commercial role relevance; exact equality
+between the documented title and Target Role is not required. The application
+resolves the reference and uses the supplied role priority. The model can
+infer typical responsibilities from a documented title when the fit is clear
+and must qualify that inference in the discovery reason. A missing or invalid
+role reference or unusable reason rejects the individual finding. A contact is
+accepted only when its excerpt contains a complete, positive current
+employment claim tying the person and actual title to the exact Target company.
+A dated appointment or a past-tense claim alone is insufficient. A joining
+date or prior tenure does not outweigh an explicit current claim. A model
+selected role does not replace factual title verification. An optional
 business email on the company domain and an optional LinkedIn URL require
 person-specific evidence. The fetched LinkedIn profile's own title can
 identify its owner when the title and URL agree with the claimed profile.

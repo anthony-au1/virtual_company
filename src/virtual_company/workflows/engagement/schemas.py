@@ -27,6 +27,9 @@ class ContactFinding(BaseModel):
 
     full_name: str = Field(min_length=1, max_length=255)
     job_title: str = Field(min_length=1, max_length=255)
+    # Validate these per candidate so a missing value cannot invalidate the page.
+    matched_target_role_ref: str | None = None
+    reason: str | None = None
     excerpt: str = Field(min_length=1, max_length=1000)
     email: str | None = Field(default=None, max_length=320)
     linkedin_url: str | None = Field(default=None, max_length=400)

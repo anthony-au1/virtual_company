@@ -191,10 +191,17 @@ def grounded(
     **fields: str | None,
 ) -> RankedContact | None:
     return ground_contact(
-        ContactFinding(full_name=name, job_title=title, excerpt=excerpt, **fields),
+        ContactFinding(
+            full_name=name,
+            job_title=title,
+            matched_target_role_ref=fields.pop("matched_target_role_ref", "r1"),
+            reason=fields.pop("reason", "Relevant to the proposed engagement."),
+            excerpt=excerpt,
+            **fields,
+        ),
         company_name="Acme",
         domain="acme.example",
-        roles=ROLES if roles is None else roles,
+        role=(ROLES if roles is None else roles)[0],
         source_url=source,
         content=content if content is not None else excerpt,
         page_title=page_title,
@@ -206,10 +213,12 @@ def grounded(
     ("excerpt", "title"),
     [
         ("Morgan Lee is CTO at Acme.", "CTO"),
-        ("Alex Chen is Marketing Manager at Acme.", "Marketing Manager"),
         ("Alex Chen is CTO at another company.", "CTO"),
         ("Alex Chen was formerly CTO at Acme.", "CTO"),
-        ("Alex Chen is assistant to the CTO at Acme.", "assistant to the CTO"),
+        ("Alex Chen, former CTO at Acme.", "former CTO"),
+        ("Alex Chen is no longer CTO at Acme.", "no longer CTO"),
+        ("Alex Chen is the former CTO at Acme.", "the former CTO"),
+        ("Alex Chen is a former CTO at Acme.", "a former CTO"),
         ("In 2008 Alex Chen was CTO at Acme.", "CTO"),
         ("Alex Chen is CFO at Acme. Morgan Lee is CTO at Acme.", "CTO"),
         ("Alex Chen is CTO at Beta. Morgan Lee is CTO at Acme.", "CTO"),
@@ -301,44 +310,73 @@ def test_incidental_years_do_not_change_ranking() -> None:
     assert current and dated and current.rank == dated.rank
 
 
-@pytest.mark.parametrize(
-    ("target", "title", "matched"),
-    [
-        ("CTO", "Chief Technology Officer", True),
-        ("CTO", "Chief Technology Officer (CTO)", True),
-        ("CTO", "Assistant CTO", False),
-        ("CTO", "CTO's Executive Assistant", False),
-        ("CTO", "Executive Assistant to CTO", False),
-        ("CTO", "CTO Advisor", False),
-        ("Assistant CTO", "Assistant CTO", True),
-        ("VP of Engineering", "VP Engineering", True),
-        ("VP Engineering", "Vice President, Engineering", True),
-        ("VP Engineering", "SVP of Engineering", False),
-        ("VP Engineering", "Head of Engineering", False),
-        ("Head of IT", "IT Director", False),
-        ("IT Director", "IT Director", True),
-        ("COO", "Head of Operations", False),
-        ("CTO", "Chief Operating Officer", False),
-        ("CTO APAC", "APAC CTO", True),
-        ("CTO APAC", "CTO (APAC)", True),
-        ("CTO APAC", "CTO EMEA", False),
-        ("CTO APAC", "CTO", False),
-        ("Global CTO", "Regional CTO, APAC", False),
-        ("CTO", "Regional CTO, APAC", True),
-        ("C++ Engineer", "C Engineer", False),
-    ],
-)
-def test_title_matching_preserves_scope_and_evidence_title(
-    target: str, title: str, matched: bool
-) -> None:
+def test_grounded_alternative_title_uses_llm_selected_role_without_rewriting_title() -> None:
+    role = TargetRoleInput(
+        role="Service Operations Manager", priority=2, reason="Owns service workflows"
+    )
+    title = "Head of Service Operations"
     finding = grounded(
         f"Alex Chen is {title} at Acme.",
         title=title,
-        roles=[TargetRoleInput(role=target, priority=1, reason="Test relevance")],
+        roles=[role],
+        matched_target_role_ref="r1",
+        reason="The documented service operations role aligns with the proposed workflow pilot.",
     )
-    assert (finding is not None) is matched
-    if finding:
-        assert finding.contact.job_title == title
+    assert finding is not None
+    assert finding.contact.job_title == "Head of Service Operations"
+    assert finding.contact.discovery_reason == (
+        "The documented service operations role aligns with the proposed workflow pilot."
+    )
+    assert finding.rank[0] == 2
+
+
+@pytest.mark.asyncio
+async def test_invalid_semantic_fields_do_not_drop_valid_page_contacts() -> None:
+    service, search, fetch, extraction = engine()
+    url = "https://acme.example/team"
+    excerpt = "Alex Chen is Head of Engineering at Acme."
+    abbreviated = "Morgan Lee is CTO at Acme."
+    grounded_fields = {
+        "full_name": "Alex Chen",
+        "job_title": "Head of Engineering",
+        "excerpt": excerpt,
+    }
+    reason = "Engineering leadership could help evaluate the integration."
+    search.return_value = SearchResponse(
+        results=[SearchResult(url=url, title="Team")]
+    )
+    fetch.return_value = WebPage(url=url, content=f"{excerpt}\n{abbreviated}")
+    extraction.return_value = {
+        "contacts": [
+            {**grounded_fields, "matched_target_role_ref": "r9", "reason": reason},
+            {**grounded_fields, "matched_target_role_ref": "", "reason": reason},
+            {**grounded_fields, "matched_target_role_ref": None, "reason": reason},
+            {**grounded_fields, "reason": reason},
+            {**grounded_fields, "matched_target_role_ref": "r1"},
+            {**grounded_fields, "matched_target_role_ref": "r1", "reason": None},
+            {**grounded_fields, "matched_target_role_ref": "r1", "reason": " "},
+            {**grounded_fields, "matched_target_role_ref": "r1", "reason": "a\x00b"},
+            {**grounded_fields, "matched_target_role_ref": "r2", "reason": reason},
+            {
+                "full_name": "Morgan Lee",
+                "job_title": "CTO",
+                "excerpt": abbreviated,
+                "matched_target_role_ref": "r1",
+                "reason": "The technology leadership role could evaluate the proposal.",
+            },
+        ]
+    }
+
+    accepted = await service._discover(CONTEXT)
+
+    extraction.assert_awaited_once()
+    assert [(item.contact.job_title, item.rank[0]) for item in accepted] == [
+        ("Head of Engineering", 2),
+        ("CTO", 1),
+    ]
+    assert accepted[0].contact.discovery_reason == reason
+    assert accepted[0].contact.email is None
+    assert accepted[0].contact.linkedin_url is None
 
 
 def test_grounding_uses_canonical_unicode_and_preserves_readable_values() -> None:
@@ -715,8 +753,6 @@ def strategy_context(target_roles):
     [
         None,
         [],
-        [{"role": "   ", "priority": 1, "reason": " "}],
-        [{"role": "— / +", "priority": 1, "reason": "No usable title"}],
     ],
 )
 def test_context_rejects_strategies_without_usable_target_roles(roles) -> None:
@@ -724,18 +760,32 @@ def test_context_rejects_strategies_without_usable_target_roles(roles) -> None:
         _project_context(strategy_context(roles))
 
 
-def test_context_ignores_blank_entries_when_a_valid_role_exists() -> None:
+@pytest.mark.parametrize("role", ["Global APAC", "— / +", "Regional", "CTO APAC"])
+def test_context_accepts_structurally_valid_role_vocabulary(role: str) -> None:
     context = _project_context(
-        strategy_context(
-            [
-                {"role": "   ", "priority": 1, "reason": " "},
-                {"role": "---", "priority": 1, "reason": "No usable title"},
-                {"role": "CTO", "priority": 2, "reason": "Technical decisions"},
-                {"role": "VP, R&D", "priority": 3, "reason": "Technical decisions"},
-            ]
-        )
+        strategy_context([{"role": role, "priority": 1, "reason": "Valid reason"}])
     )
-    assert [role.role for role in context.roles] == ["CTO", "VP, R&D"]
+    assert [item.role for item in context.roles] == [role]
+
+
+@pytest.mark.parametrize(
+    "roles",
+    [
+        [{"role": " ", "priority": 1, "reason": "Reason"}],
+        [{"role": "Engineer", "priority": 1, "reason": " "}],
+        [{"role": "Engineer", "priority": 0, "reason": "Reason"}],
+        [{"role": "Engineer", "priority": True, "reason": "Reason"}],
+        [{"role": "Engineer", "priority": 1, "reason": "Reason"}, {"role": "Manager", "priority": 1, "reason": "Reason"}],
+    ],
+)
+def test_context_rejects_structurally_invalid_roles(roles) -> None:
+    with pytest.raises(EngagementValidationError):
+        _project_context(strategy_context(roles))
+
+
+def test_roles_are_sorted_by_priority() -> None:
+    context = _project_context(strategy_context([role.model_dump() for role in reversed(ROLES)]))
+    assert [role.priority for role in context.roles] == [1, 2]
 
 
 def test_context_accepts_equivalent_company_domain_spelling() -> None:
@@ -797,6 +847,42 @@ async def test_query_prompt_preserves_complete_target_role_values() -> None:
     )
     assert prompt["target_roles"] == [
         {"ref": "r1", "role": role.role, "priority": 1, "reason": role.reason}
+    ]
+
+
+@pytest.mark.asyncio
+async def test_extraction_prompt_preserves_roles_and_request_local_references() -> None:
+    role = TargetRoleInput(
+        role="Service Operations " + "Manager " * 30,
+        priority=2,
+        reason="Relevant to workflow ownership. " * 20,
+    )
+    service, search, fetch, extraction = engine()
+    context = _project_context(
+        strategy_context([role.model_dump(), ROLES[0].model_dump()])
+    )
+    url = "https://acme.example/team"
+    page = "Public page text.\nSecond line."
+    search.return_value = SearchResponse(results=[SearchResult(url=url, title="Team")])
+    fetch.return_value = WebPage(url=url, content=page)
+    extraction.return_value = {"contacts": []}
+
+    assert await service._discover(context) == []
+
+    payload = json.loads(extraction.await_args.kwargs["user_prompt"])
+    query = json.loads(
+        service._query_generation.generate_structured.await_args.kwargs["user_prompt"]
+    )
+    assert payload["source_url"] == url
+    assert payload["public_page"] == page
+    assert payload["target"]["company"]["country"] == "Australia"
+    assert payload["target"]["company"]["city"] == "Melbourne"
+    assert payload["target"]["strategy"]["commercial_rationale"] == (
+        "The platform expansion makes a feasibility discussion relevant."
+    )
+    assert payload["target"]["strategy"]["target_roles"] == query["target_roles"] == [
+        {"ref": "r1", **ROLES[0].model_dump()},
+        {"ref": "r2", **role.model_dump()},
     ]
 
 
@@ -932,7 +1018,7 @@ async def test_default_plan_runs_once_and_applies_search_page_and_contact_limits
     async def extract(*, user_prompt: str, **kwargs: object) -> dict[str, object]:
         excerpt = json.loads(user_prompt)["public_page"]
         name = excerpt.split(" is CTO at ", 1)[0]
-        return {"contacts": [{"full_name": name, "job_title": "CTO", "excerpt": excerpt}]}
+        return {"contacts": [{"full_name": name, "job_title": "CTO", "matched_target_role_ref": "r1", "reason": "Relevant to integration planning.", "excerpt": excerpt}]}
 
     extraction.side_effect = extract
     strategy_id, run_id = uuid4(), uuid4()
@@ -949,7 +1035,7 @@ async def test_default_plan_runs_once_and_applies_search_page_and_contact_limits
 
 
 @pytest.mark.asyncio
-async def test_ineligible_discovery_stops_before_any_external_provider_call() -> None:
+async def test_geographic_role_is_eligible_for_discovery() -> None:
     service, search, fetch, llm = engine()
     strategy_id, run_id = uuid4(), uuid4()
 
@@ -973,17 +1059,17 @@ async def test_ineligible_discovery_stops_before_any_external_provider_call() ->
 
     class Strategies:
         async def get_discovery_context(self, _strategy_id):
-            strategy = strategy_context([{"role": "---", "priority": 1, "reason": "Unusable"}])
+            strategy = strategy_context([{"role": "Global APAC", "priority": 1, "reason": "Geographic scope"}])
             strategy.status = "APPROVED"
             return strategy
 
     service._contacts = Contacts()  # type: ignore[assignment]
     service._strategies = Strategies()  # type: ignore[assignment]
 
-    with pytest.raises(ContactDiscoveryTargetRolesRequiredError):
+    with pytest.raises(AttributeError, match="has_execution"):
         await service.discover_contacts_for_strategy(strategy_id, run_id)
-    service._query_generation.generate_structured.assert_not_awaited()
-    search.assert_not_awaited()
+    assert service._query_generation.generate_structured.await_count == 1
+    search.assert_awaited_once()
     fetch.assert_not_awaited()
     llm.assert_not_awaited()
 
@@ -1014,6 +1100,8 @@ async def test_search_and_extraction_are_bounded_and_require_body_evidence() -> 
             {
                 "full_name": "Alex Chen",
                 "job_title": "CTO",
+                "matched_target_role_ref": "r1",
+                "reason": "Relevant to integration planning.",
                 "excerpt": "Alex Chen, CTO at Acme",
             },
         ]
@@ -1028,6 +1116,7 @@ async def test_search_and_extraction_are_bounded_and_require_body_evidence() -> 
     assert llm.await_args.kwargs["response_model"] is ContactFindings
     assert prompt == {
         "target": {"campaign": "Integration"},
+        "source_url": url,
         "public_page": page_text,
         "max_contacts": 1,
     }
@@ -1051,7 +1140,7 @@ async def test_raw_rows_do_not_use_the_next_page_budget(first_page_grounded: boo
         WebPage(url=first, content=excerpt if first_page_grounded else "Morgan is CTO at Acme."),
         WebPage(url=second, content=excerpt),
     ]
-    row = {"full_name": "Alex Chen", "job_title": "CTO", "excerpt": excerpt}
+    row = {"full_name": "Alex Chen", "job_title": "CTO", "matched_target_role_ref": "r1", "reason": "Relevant to integration planning.", "excerpt": excerpt}
     llm.side_effect = [{"contacts": [row, row]}, {"contacts": [row]}]
 
     accepted = await service._discover(CONTEXT)
@@ -1128,7 +1217,7 @@ async def test_final_source_provenance_is_separate_from_its_deduplication_key() 
         for url, final in zip(requested, final_urls, strict=True)
     ]
     llm.return_value = {"contacts": [
-        {"full_name": "Alex Chen", "job_title": "CTO", "excerpt": excerpt},
+        {"full_name": "Alex Chen", "job_title": "CTO", "matched_target_role_ref": "r1", "reason": "Relevant to integration planning.", "excerpt": excerpt},
     ]}
 
     accepted = await service._discover(CONTEXT)

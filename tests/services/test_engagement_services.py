@@ -549,11 +549,8 @@ async def test_contact_discovery_requires_approved_strategy_and_starts_without_t
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "roles",
-    [None, [], [{"role": "  ", "priority": 1, "reason": "   "}]],
-)
-async def test_contact_discovery_run_creation_rejects_missing_usable_roles(roles):
+@pytest.mark.parametrize("roles", [None, []])
+async def test_contact_discovery_run_creation_rejects_missing_roles(roles):
     service = EngagementContactService(SessionStub())  # type: ignore[arg-type]
     service._contacts = ContactRepositoryStub()
     service._strategies = EngagementStrategyRepositoryStub()
@@ -573,7 +570,7 @@ async def test_contact_discovery_run_creation_rejects_missing_usable_roles(roles
 
 
 @pytest.mark.asyncio
-async def test_blank_roles_are_ignored_when_a_usable_role_exists(
+async def test_invalid_role_is_rejected_when_another_role_is_valid(
     monkeypatch: pytest.MonkeyPatch,
 ):
     monkeypatch.setattr(
@@ -593,12 +590,13 @@ async def test_blank_roles_are_ignored_when_a_usable_role_exists(
     )
     service._strategies.items.append(strategy)
 
-    await service.create_discovery_run(
-        ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
-        engagement_id=uuid4(),
-        engagement_run_id=uuid4(),
-    )
-    assert service._contacts.created == 1
+    with pytest.raises(EngagementValidationError, match="Invalid Contact Discovery target roles"):
+        await service.create_discovery_run(
+            ContactDiscoveryRunCreate(engagement_strategy_id=strategy.id),
+            engagement_id=uuid4(),
+            engagement_run_id=uuid4(),
+        )
+    assert service._contacts.created == 0
 
 
 @pytest.mark.asyncio

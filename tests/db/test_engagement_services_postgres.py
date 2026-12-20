@@ -2134,6 +2134,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
     fetched_url = "https://original.example/leadership/?team=Engineering%20R%26D&x"
     first_profile = "https://www.linkedin.com/in/jo-rivera-one"
     second_profile = "https://www.linkedin.com/in/jo-rivera-two"
+    discovery_reason = "The documented CTO role could evaluate platform integration."
     excerpts = {
         url: (
             f"Jo Rivera is CTO at Original. Jo Rivera's LinkedIn profile: {first_profile}. "
@@ -2203,7 +2204,13 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                         value_proposition="Simplify platform integration",
                         outreach_angle="Discuss the expansion",
                         target_roles=(
-                            [{"role": "CTO", "priority": 1, "reason": "Architecture"}]
+                            [
+                                {
+                                    "role": "Chief Technology Officer",
+                                    "priority": 1,
+                                    "reason": "Architecture",
+                                }
+                            ]
                             if index == 0
                             else []
                         ),
@@ -2359,6 +2366,8 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                         {
                             "full_name": "Jo Rivera",
                             "job_title": "CTO",
+                            "matched_target_role_ref": "r1",
+                            "reason": discovery_reason,
                             "excerpt": excerpt,
                             "linkedin_url": first_profile
                             if first_profile in excerpt
@@ -2458,6 +2467,8 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             )
             assert {item.discovery_run_id for item in contacts} == {first, second}
             assert len(contacts) == 4
+            assert all(item.job_title == "CTO" for item in contacts)
+            assert all(item.discovery_reason == discovery_reason for item in contacts)
             for discovery_run_id in (first, second):
                 run_contacts = {
                     item.linkedin_url: item

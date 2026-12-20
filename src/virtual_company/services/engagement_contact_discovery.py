@@ -101,6 +101,19 @@ class _Context:
     query_context: dict[str, object]
 
 
+def _target_roles_by_ref(
+    roles: list[TargetRoleInput],
+) -> dict[str, TargetRoleInput]:
+    return {f"r{index}": role for index, role in enumerate(roles, start=1)}
+
+
+def _target_role_context(roles: list[TargetRoleInput]) -> list[dict[str, object]]:
+    return [
+        {"ref": ref, **role.model_dump()}
+        for ref, role in _target_roles_by_ref(roles).items()
+    ]
+
+
 class EngagementContactDiscoveryService:
     """Engine for one existing Discovery Run, independent of its worker lifecycle."""
 
@@ -214,20 +227,10 @@ class EngagementContactDiscoveryService:
 
     async def _generate_queries(self, context: _Context) -> list[ContactSearchQuery]:
         max_queries = self._settings.contact_discovery_max_queries
-        roles_by_ref = {
-            f"r{index}": role for index, role in enumerate(context.roles, start=1)
-        }
+        roles_by_ref = _target_roles_by_ref(context.roles)
         prompt_context = {
             **context.query_context,
-            "target_roles": [
-                {
-                    "ref": ref,
-                    "role": role.role,
-                    "priority": role.priority,
-                    "reason": role.reason,
-                }
-                for ref, role in roles_by_ref.items()
-            ],
+            "target_roles": _target_role_context(context.roles),
         }
         observability = get_observability()
         metadata = {
@@ -361,6 +364,7 @@ class EngagementContactDiscoveryService:
             self._settings.contact_discovery_max_candidates, MAX_CANDIDATES_PER_PAGE
         )
         queries = await self._generate_queries(context)
+        roles_by_ref = _target_roles_by_ref(context.roles)
         for url in await self._search_sources(queries):
             try:
                 page = await self._fetch.fetch(url)
@@ -372,20 +376,35 @@ class EngagementContactDiscoveryService:
                 raise
             final_url = public_source_url(page.final_url or page.url)
             content = page.content[:_MAX_PAGE_CHARS]
-            prompt_content = compact(content)
-            if not final_url or not prompt_content:
+            if not final_url or not content.strip():
                 continue
             key = source_url_key(final_url)
             if key in seen_urls:
                 continue
             seen_urls.add(key)
-            findings = await self._extract(context, prompt_content, row_limit)
+            findings = await self._extract(
+                context, content, row_limit, source_url=final_url
+            )
             for finding in findings.contacts:
+                role = roles_by_ref.get(finding.matched_target_role_ref or "")
+                if role is None:
+                    get_observability().event(
+                        "engagement_contact_candidate_rejected",
+                        rejection_stage="target_role_reference",
+                    )
+                    continue
+                reason = finding.reason or ""
+                if not reason.strip() or "\x00" in reason:
+                    get_observability().event(
+                        "engagement_contact_candidate_rejected",
+                        rejection_stage="discovery_reason",
+                    )
+                    continue
                 candidate = ground_contact(
                     finding,
                     company_name=context.company_name,
                     domain=context.domain,
-                    roles=context.roles,
+                    role=role,
                     source_url=final_url,
                     content=content,
                     page_title=page.title,
@@ -394,20 +413,29 @@ class EngagementContactDiscoveryService:
                 )
                 if candidate:
                     accepted.append(candidate)
+                else:
+                    get_observability().event(
+                        "engagement_contact_candidate_rejected",
+                        rejection_stage="factual_grounding",
+                    )
         return accepted
 
     async def _extract(
-        self, context: _Context, content: str, limit: int
+        self, context: _Context, content: str, limit: int, *, source_url: str
     ) -> ContactFindings:
         with get_observability().context(
             prompt_name=CONTACT_EXTRACTION_PROMPT.name,
             prompt_version=CONTACT_EXTRACTION_PROMPT.version,
+            provider=getattr(self._extraction, "provider", None),
+            model=getattr(self._extraction, "model", None),
+            reasoning_effort=getattr(self._extraction, "reasoning_effort", None),
         ):
             async with asyncio.timeout(_EXTRACTION_TIMEOUT_SECONDS):
                 response = await self._extraction.generate_structured(
                     system_prompt=contact_extraction_system_prompt(),
                     user_prompt=contact_extraction_user_prompt(
                         context.prompt_context,
+                        source_url=source_url,
                         content=content,
                         limit=limit,
                     ),
@@ -511,11 +539,19 @@ def _project_context(strategy: EngagementStrategy) -> _Context:
         }
         for hypothesis in hypotheses[:5]
     ]
-    company_context = {"name": name, "domain": domain, "industry": company.industry}
+    company_context = {
+        "name": name,
+        "domain": domain,
+        "industry": company.industry,
+        "country": company.country,
+        "state": company.state,
+        "city": company.city,
+    }
     strategy_context = {
         "name": strategy.name,
         "value_proposition": strategy.value_proposition[:1000],
         "outreach_angle": strategy.outreach_angle[:1000],
+        "commercial_rationale": (strategy.reasoning or "")[:1000] or None,
     }
     return _Context(
         name,
@@ -526,25 +562,16 @@ def _project_context(strategy: EngagementStrategy) -> _Context:
             "company": company_context,
             "strategy": {
                 **strategy_context,
-                "target_roles": [
-                    {"role": role.role[:120], "reason": role.reason[:300]}
-                    for role in roles[:10]
-                ],
+                "target_roles": _target_role_context(roles),
                 "hypotheses": hypothesis_context,
             },
         },
         {
             "company": {
                 **company_context,
-                "country": company.country,
-                "state": company.state,
-                "city": company.city,
                 "employee_number": company.employee_number,
             },
-            "strategy": {
-                **strategy_context,
-                "commercial_rationale": (strategy.reasoning or "")[:1000] or None,
-            },
+            "strategy": strategy_context,
         },
     )
 

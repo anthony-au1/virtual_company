@@ -126,6 +126,7 @@ def test_engagement_contact_discovery_settings_have_dedicated_defaults_and_overr
     env_names = (
         "LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER",
         "OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL",
+        "OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_REASONING_EFFORT",
         "ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL",
     )
     for name in env_names:
@@ -134,11 +135,15 @@ def test_engagement_contact_discovery_settings_have_dedicated_defaults_and_overr
     defaults = Settings()
     assert defaults.llm_engagement_contact_discovery_provider is None
     assert defaults.openai_engagement_contact_discovery_model == "gpt-6-luna"
+    assert defaults.openai_engagement_contact_discovery_reasoning_effort == "medium"
     assert defaults.anthropic_engagement_contact_discovery_model == "claude-sonnet-5"
 
     monkeypatch.setenv("LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER", "anthropic")
     monkeypatch.setenv(
         "OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL", "contact-openai-model"
+    )
+    monkeypatch.setenv(
+        "OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_REASONING_EFFORT", "high"
     )
     monkeypatch.setenv(
         "ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL", "contact-anthropic-model"
@@ -148,6 +153,7 @@ def test_engagement_contact_discovery_settings_have_dedicated_defaults_and_overr
     assert configured.openai_engagement_contact_discovery_model == (
         "contact-openai-model"
     )
+    assert configured.openai_engagement_contact_discovery_reasoning_effort == "high"
     assert configured.anthropic_engagement_contact_discovery_model == (
         "contact-anthropic-model"
     )

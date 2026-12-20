@@ -59,10 +59,13 @@ guarantee factual correctness.
 - Engagement Contact Discovery extraction uses the dedicated
   `engagement_contact_discovery` role. Its optional provider override falls
   back to the Extraction provider and then the global LLM provider. Its
-  optional OpenAI and Anthropic model overrides fall back to the existing
-  Extraction OpenAI model and shared Anthropic model, respectively. With no
-  dedicated overrides, the current defaults remain OpenAI `gpt-6-luna` or
-  Anthropic `claude-sonnet-5` when Anthropic is selected.
+  dedicated model settings default to OpenAI `gpt-6-luna` or Anthropic
+  `claude-sonnet-5`, depending on the resolved provider. OpenAI Contact
+  Extraction reasoning effort is independently configurable and defaults to
+  `medium`. The same extraction response identifies a supplied request-local
+  Target Role reference; application checks resolve it and continue verifying
+  the actual title, employment excerpt, company attribution, and optional
+  contact details deterministically.
 
 The above is a high-level map; inspect each workflow graph and service before
 changing call counts or semantics.
