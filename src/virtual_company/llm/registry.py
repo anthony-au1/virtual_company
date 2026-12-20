@@ -75,6 +75,11 @@ class LLMRegistry:
             return (
                     self._settings.llm_research_provider or self._settings.llm_provider
             ).lower()
+        if role is LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION:
+            return (
+                self._settings.llm_contact_discovery_query_generation_provider
+                or self._settings.llm_provider
+            ).lower()
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return (
                     self._settings.llm_engagement_contact_discovery_provider
@@ -149,6 +154,8 @@ class LLMRegistry:
             return self._settings.openai_exploration_hypothesis_generation_model
         if role is LLMRole.ENGAGEMENT_STRATEGY_GENERATION:
             return self._settings.openai_engagement_strategy_generation_model
+        if role is LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION:
+            return self._settings.openai_contact_discovery_query_generation_model
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return self._settings.openai_engagement_contact_discovery_model
         if role is LLMRole.ENGAGEMENT_OUTREACH_GENERATION:
@@ -164,6 +171,8 @@ class LLMRegistry:
         return self._settings.openai_max_output_tokens
 
     def _openai_reasoning_effort_for_role(self, role: LLMRole) -> str | None:
+        if role is LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION:
+            return self._settings.openai_contact_discovery_query_generation_reasoning_effort
         if role is LLMRole.RESEARCH_SOURCE_RANKING:
             return self._settings.openai_research_source_ranking_reasoning_effort
         if role is LLMRole.EXPLORATION_SOURCE_RANKING:
@@ -192,6 +201,8 @@ class LLMRegistry:
             return self._settings.anthropic_exploration_hypothesis_generation_model
         if role is LLMRole.ENGAGEMENT_STRATEGY_GENERATION:
             return self._settings.anthropic_engagement_strategy_generation_model
+        if role is LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION:
+            return self._settings.anthropic_contact_discovery_query_generation_model
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return self._settings.anthropic_engagement_contact_discovery_model
         if role is LLMRole.ENGAGEMENT_OUTREACH_GENERATION:

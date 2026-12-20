@@ -49,6 +49,13 @@ guarantee factual correctness.
   Hypothesis references before delegating transactional persistence. It does
   not search the web or start a background workflow; see the [Engagement
   specification](workflows/engagement-specification.md).
+- The `engagement_contact_query_generation` role plans prioritized searches
+  in one structured request per eligible Contact Discovery Run. Existing
+  diagnostics record the prompt identity, effective settings, LLM usage,
+  plan validation and query execution counts. The bounded validated plan is
+  available in optional trace metadata when `LANGFUSE_CAPTURE_IO` is enabled
+  and trace export is configured. The provider wrapper suppresses raw prompt
+  and response capture. See the [configuration guide](development-and-operations.md#configuration-and-migrations).
 - Engagement Contact Discovery extraction uses the dedicated
   `engagement_contact_discovery` role. Its optional provider override falls
   back to the Extraction provider and then the global LLM provider. Its

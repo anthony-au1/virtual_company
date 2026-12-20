@@ -1,9 +1,12 @@
 """Discover and persist public contacts for an approved Engagement Strategy."""
 
 import asyncio
+import json
 import re
 from collections.abc import Iterator
 from dataclasses import dataclass
+from time import perf_counter
+from unicodedata import normalize
 from uuid import UUID
 
 from pydantic import BaseModel, ValidationError
@@ -30,6 +33,7 @@ from virtual_company.llm import (
     LLMProvider,
     LLMRegistry,
     LLMRole,
+    LLMStructuredOutputError,
 )
 from virtual_company.observability import get_observability
 from virtual_company.repositories.engagement_contact import EngagementContactRepository
@@ -62,14 +66,20 @@ from virtual_company.tools.web_search import WebSearchTimeoutError, WebSearchToo
 from virtual_company.utils.url_normalization import normalize_domain
 from virtual_company.workflows.engagement.prompts import (
     CONTACT_EXTRACTION_PROMPT,
+    CONTACT_QUERY_GENERATION_PROMPT,
     contact_extraction_system_prompt,
     contact_extraction_user_prompt,
+    contact_query_generation_system_prompt,
+    contact_query_generation_user_prompt,
 )
 from virtual_company.workflows.engagement.schemas import (
     MAX_CANDIDATES_PER_PAGE,
     ContactFindings,
+    ContactQueryPlan,
+    ContactSearchQuery,
 )
 
+_QUERY_GENERATION_TIMEOUT_SECONDS = 30
 _SEARCH_TIMEOUT_SECONDS = 30
 _EXTRACTION_TIMEOUT_SECONDS = 60
 _MAX_PAGE_CHARS = 15_000
@@ -88,6 +98,7 @@ class _Context:
     domain: str | None
     roles: list[TargetRoleInput]
     prompt_context: dict[str, object]
+    query_context: dict[str, object]
 
 
 class EngagementContactDiscoveryService:
@@ -100,6 +111,7 @@ class EngagementContactDiscoveryService:
         search: WebSearchTool,
         fetch: WebFetchTool,
         extraction: LLMProvider,
+        query_generation: LLMProvider,
         settings: Settings | None = None,
     ) -> None:
         self._session = session
@@ -108,6 +120,7 @@ class EngagementContactDiscoveryService:
         self._search = search
         self._fetch = fetch
         self._extraction = extraction
+        self._query_generation = query_generation
         self._settings = settings or get_settings()
 
     async def discover_contacts_for_strategy(
@@ -199,7 +212,94 @@ class EngagementContactDiscoveryService:
             )
             return await self._contacts.create_contacts(run_id, batch) if batch else []
 
-    async def _search_sources(self, context: _Context) -> list[str]:
+    async def _generate_queries(self, context: _Context) -> list[ContactSearchQuery]:
+        max_queries = self._settings.contact_discovery_max_queries
+        roles_by_ref = {
+            f"r{index}": role for index, role in enumerate(context.roles, start=1)
+        }
+        prompt_context = {
+            **context.query_context,
+            "target_roles": [
+                {
+                    "ref": ref,
+                    "role": role.role,
+                    "priority": role.priority,
+                    "reason": role.reason,
+                }
+                for ref, role in roles_by_ref.items()
+            ],
+        }
+        observability = get_observability()
+        metadata = {
+            "provider": getattr(self._query_generation, "provider", None),
+            "model": getattr(self._query_generation, "model", None),
+            "max_queries": max_queries,
+        }
+        started = perf_counter()
+        query_count = None
+        with observability.context(
+            prompt_name=CONTACT_QUERY_GENERATION_PROMPT.name,
+            prompt_version=CONTACT_QUERY_GENERATION_PROMPT.version,
+            reasoning_effort=getattr(self._query_generation, "reasoning_effort", None),
+        ):
+            try:
+                async with asyncio.timeout(_QUERY_GENERATION_TIMEOUT_SECONDS):
+                    response = await self._query_generation.generate_structured(
+                        system_prompt=contact_query_generation_system_prompt(),
+                        user_prompt=contact_query_generation_user_prompt(
+                            prompt_context, max_queries=max_queries
+                        ),
+                        response_model=ContactQueryPlan,
+                    )
+                raw = (
+                    response.model_dump() if isinstance(response, BaseModel) else response
+                )
+                plan = ContactQueryPlan.model_validate(raw)
+                query_count = len(plan.queries)
+                queries = _validate_query_plan(plan, set(roles_by_ref), max_queries)
+            except (
+                ValidationError,
+                LLMStructuredOutputError,
+                EngagementValidationError,
+            ) as error:
+                observability.event(
+                    "engagement_contact_query_generation_failed",
+                    validation_outcome="invalid",
+                    generated_query_count=query_count,
+                    error_type=type(error).__name__,
+                    duration_ms=int((perf_counter() - started) * 1000),
+                    **metadata,
+                )
+                raise EngagementValidationError(
+                    "Invalid Contact Discovery query plan"
+                ) from None
+            except Exception as error:
+                observability.event(
+                    "engagement_contact_query_generation_failed",
+                    validation_outcome="not_validated",
+                    error_type=type(error).__name__,
+                    duration_ms=int((perf_counter() - started) * 1000),
+                    **metadata,
+                )
+                raise
+            observability.event(
+                "engagement_contact_query_generation_completed",
+                validation_outcome="valid",
+                generated_query_count=query_count,
+                duration_ms=int((perf_counter() - started) * 1000),
+                **metadata,
+            )
+            if observability.capture_io:
+                with observability.span(
+                    "engagement.contact_query_plan",
+                    query_plan=json.dumps(
+                        [item.model_dump() for item in queries], ensure_ascii=False
+                    ),
+                ):
+                    pass
+        return queries
+
+    async def _search_sources(self, queries: list[ContactSearchQuery]) -> list[str]:
         settings = self._settings
         limit = min(
             settings.contact_discovery_results_per_query,
@@ -209,27 +309,32 @@ class EngagementContactDiscoveryService:
             settings.contact_discovery_max_candidates,
             settings.web_search_max_total_results,
         )
-        roles = dict.fromkeys(role.role for role in context.roles)
-        results_by_role: list[Iterator[str]] = []
-        for role in list(roles)[: settings.contact_discovery_max_queries]:
-            company = context.company_name.replace('"', "")[:255]
-            title = compact(role).replace('"', "")[:120]
-            query = f'"{company}" "{title}" {context.domain or ""} leadership'.strip()
-            try:
-                async with asyncio.timeout(_SEARCH_TIMEOUT_SECONDS):
-                    response = await self._search.search(query, limit=limit)
-            except TimeoutError as error:
-                raise WebSearchTimeoutError(
-                    "Contact Discovery search timed out"
-                ) from error
-            results_by_role.append(
-                iter(
-                    [
-                        url
-                        for result in response.results[:limit]
-                        if (url := public_source_url(result.url)) is not None
-                    ]
+        observability = get_observability()
+        results_by_query: list[Iterator[str]] = []
+        executed = 0
+        try:
+            for item in queries:
+                with observability.context(contact_query_priority=str(item.priority)):
+                    try:
+                        async with asyncio.timeout(_SEARCH_TIMEOUT_SECONDS):
+                            executed += 1
+                            response = await self._search.search(item.query, limit=limit)
+                    except TimeoutError as error:
+                        raise WebSearchTimeoutError(
+                            "Contact Discovery search timed out"
+                        ) from error
+                results_by_query.append(
+                    iter(
+                        [
+                            url
+                            for result in response.results[:limit]
+                            if (url := public_source_url(result.url)) is not None
+                        ]
+                    )
                 )
+        finally:
+            observability.event(
+                "engagement_contact_queries_executed", query_execution_count=executed
             )
 
         # Give each prioritized query its next distinct source before taking
@@ -237,7 +342,7 @@ class EngagementContactDiscoveryService:
         sources: dict[str, str] = {}
         while len(sources) < page_limit:
             before = len(sources)
-            for results in results_by_role:
+            for results in results_by_query:
                 for url in results:
                     key = source_url_key(url)
                     if key not in sources:
@@ -255,7 +360,8 @@ class EngagementContactDiscoveryService:
         row_limit = min(
             self._settings.contact_discovery_max_candidates, MAX_CANDIDATES_PER_PAGE
         )
-        for url in await self._search_sources(context):
+        queries = await self._generate_queries(context)
+        for url in await self._search_sources(queries):
             try:
                 page = await self._fetch.fetch(url)
             except _SOURCE_UNAVAILABLE:
@@ -322,6 +428,31 @@ class EngagementContactDiscoveryService:
         return findings
 
 
+def _validate_query_plan(
+    plan: ContactQueryPlan, role_refs: set[str], max_queries: int
+) -> list[ContactSearchQuery]:
+    if len(plan.queries) > max_queries:
+        raise EngagementValidationError("Contact Discovery query budget exceeded")
+    priorities: set[int] = set()
+    query_keys: set[str] = set()
+    for item in plan.queries:
+        refs = set(item.target_role_refs)
+        if len(refs) != len(item.target_role_refs) or not refs <= role_refs:
+            raise EngagementValidationError(
+                "Invalid Contact Discovery query role references"
+            )
+        if item.priority in priorities:
+            raise EngagementValidationError("Duplicate Contact Discovery query priority")
+        key = compact(normalize("NFKC", item.query)).casefold()
+        if key in query_keys or not item.query.isprintable():
+            raise EngagementValidationError(
+                "Duplicate or invalid Contact Discovery query text"
+            )
+        priorities.add(item.priority)
+        query_keys.add(key)
+    return sorted(plan.queries, key=lambda item: item.priority)
+
+
 def _project_context(strategy: EngagementStrategy) -> _Context:
     target = strategy.engagement_target
     observation = target.exploration_company
@@ -380,22 +511,39 @@ def _project_context(strategy: EngagementStrategy) -> _Context:
         }
         for hypothesis in hypotheses[:5]
     ]
+    company_context = {"name": name, "domain": domain, "industry": company.industry}
+    strategy_context = {
+        "name": strategy.name,
+        "value_proposition": strategy.value_proposition[:1000],
+        "outreach_angle": strategy.outreach_angle[:1000],
+    }
     return _Context(
         name,
         domain,
         roles,
         {
             "campaign": campaign.name,
-            "company": {"name": name, "domain": domain, "industry": company.industry},
+            "company": company_context,
             "strategy": {
-                "name": strategy.name,
-                "value_proposition": strategy.value_proposition[:1000],
-                "outreach_angle": strategy.outreach_angle[:1000],
+                **strategy_context,
                 "target_roles": [
                     {"role": role.role[:120], "reason": role.reason[:300]}
                     for role in roles[:10]
                 ],
                 "hypotheses": hypothesis_context,
+            },
+        },
+        {
+            "company": {
+                **company_context,
+                "country": company.country,
+                "state": company.state,
+                "city": company.city,
+                "employee_number": company.employee_number,
+            },
+            "strategy": {
+                **strategy_context,
+                "commercial_rationale": (strategy.reasoning or "")[:1000] or None,
             },
         },
     )
@@ -405,12 +553,17 @@ def create_configured_engagement_contact_discovery_service(
     session: AsyncSession, settings: Settings | None = None
 ) -> EngagementContactDiscoveryService:
     settings = settings or get_settings()
+    registry = LLMRegistry(settings)
     return EngagementContactDiscoveryService(
         session,
         search=create_web_search_tool(settings, capture_results=False),
         fetch=create_web_fetch_tool(settings, capture_urls=False),
         extraction=InstrumentedLLMProvider(
-            LLMRegistry(settings).for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY),
+            registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY),
+            capture_io=False,
+        ),
+        query_generation=InstrumentedLLMProvider(
+            registry.for_role(LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION),
             capture_io=False,
         ),
         settings=settings,

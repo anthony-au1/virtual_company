@@ -56,7 +56,14 @@ constraints are defined in `config.py` and `.env.example`):
   `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` settings; provider selection
   falls back to `LLM_PROVIDER`.
 - Contact Discovery reuses `WEB_SEARCH_PROVIDER` (Exa or Tavily) and existing
-  fetch settings. Its LLM extraction uses the dedicated
+  fetch settings. The `engagement_contact_query_generation` role uses
+  `LLM_CONTACT_DISCOVERY_QUERY_GENERATION_PROVIDER` or inherits `LLM_PROVIDER`.
+  `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` defaults to `gpt-6-luna`,
+  `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT` to `low`, and
+  `ANTHROPIC_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` to `claude-sonnet-5`.
+  This operation has a 30-second timeout and uses the existing provider
+  retry policy. The app and worker receive these settings through Compose's
+  shared `.env` file. LLM extraction uses the dedicated
   `ENGAGEMENT_CONTACT_DISCOVERY` role. Provider selection uses
   `LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER`, then falls back to
   `LLM_EXTRACTION_PROVIDER`, then `LLM_PROVIDER`. OpenAI model selection uses
@@ -65,8 +72,8 @@ constraints are defined in `config.py` and `.env.example`):
   `ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` or falls back to
   `ANTHROPIC_MODEL`. Blank or unset dedicated values preserve existing
   Extraction configuration. Per Run,
-  `CONTACT_DISCOVERY_MAX_QUERIES` defaults to 3 (range 1–6),
-  `CONTACT_DISCOVERY_RESULTS_PER_QUERY` to 5 (1–10),
+  `CONTACT_DISCOVERY_MAX_QUERIES` defaults to 5 (range 1–6),
+  `CONTACT_DISCOVERY_RESULTS_PER_QUERY` to 10 (1–10),
   `CONTACT_DISCOVERY_MAX_CANDIDATES` to 20 (1–60), and
   `CONTACT_DISCOVERY_MAX_CONTACTS` to 10 (1–30). The existing global per-query
   and total search caps also apply. Within the page cap, Discovery takes the

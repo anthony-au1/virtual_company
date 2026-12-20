@@ -60,6 +60,7 @@ class Settings(BaseSettings):
     llm_exploration_fact_extraction_provider: str | None = None
     llm_exploration_hypothesis_generation_provider: str | None = None
     llm_engagement_strategy_generation_provider: str | None = None
+    llm_contact_discovery_query_generation_provider: str | None = None
     llm_engagement_contact_discovery_provider: str | None = None
     llm_engagement_outreach_generation_provider: str | None = None
     openai_api_key: SecretStr | None = None
@@ -83,6 +84,10 @@ class Settings(BaseSettings):
     openai_exploration_fact_extraction_model: str = "gpt-6.1-terra"
     openai_exploration_hypothesis_generation_model: str = "gpt-6.1-terra"
     openai_engagement_strategy_generation_model: str = "gpt-6.1-terra"
+    openai_contact_discovery_query_generation_model: str = "gpt-6-luna"
+    openai_contact_discovery_query_generation_reasoning_effort: OpenAIReasoningEffort = (
+        "low"
+    )
     openai_engagement_contact_discovery_model: str = "gpt-6-luna"
     openai_engagement_outreach_generation_model: str = "gpt-6.1-terra"
     anthropic_api_key: SecretStr | None = None
@@ -95,6 +100,7 @@ class Settings(BaseSettings):
     anthropic_exploration_fact_extraction_model: str = "claude-sonnet-5"
     anthropic_exploration_hypothesis_generation_model: str = "claude-sonnet-5"
     anthropic_engagement_strategy_generation_model: str = "claude-sonnet-5"
+    anthropic_contact_discovery_query_generation_model: str = "claude-sonnet-5"
     anthropic_engagement_contact_discovery_model: str = "claude-sonnet-5"
     anthropic_engagement_outreach_generation_model: str = "claude-sonnet-5"
     web_search_provider: Literal["tavily", "exa"] = "tavily"
@@ -149,8 +155,8 @@ class Settings(BaseSettings):
         ge=MIN_ENGAGEMENT_STRATEGIES,
         le=MAX_ENGAGEMENT_STRATEGIES,
     )
-    contact_discovery_max_queries: int = Field(default=3, ge=1, le=6)
-    contact_discovery_results_per_query: int = Field(default=5, ge=1, le=10)
+    contact_discovery_max_queries: int = Field(default=5, ge=1, le=6)
+    contact_discovery_results_per_query: int = Field(default=10, ge=1, le=10)
     contact_discovery_max_candidates: int = Field(default=20, ge=1, le=60)
     contact_discovery_max_contacts: int = Field(default=10, ge=1, le=30)
     engagement_outreach_generation_max_contacts: int = Field(default=10, ge=1, le=10)

@@ -406,6 +406,14 @@ The structured response is:
 }
 ```
 
+One structured LLM call plans the search using the target company profile,
+Strategy, prioritized Target Roles, and configured query budget. Each query
+has a priority, references to the supplied roles, and a short reason.
+Contact Discovery validates the entire plan before submitting any query and
+searches in ascending priority order. An empty plan is a successful result.
+Generation failures, timeouts, and invalid plans fail the execution.
+Query reasons are available in opt-in diagnostic traces.
+
 The configured web search provider supplies candidate URLs. The public fetch
 tool retrieves those sources and the configured extraction LLM proposes
 contacts with short verbatim excerpts. The excerpt must contain a complete,
@@ -436,8 +444,9 @@ query details. Source descriptions identify the employment claim
 without copying page excerpts into the database.
 See [configuration](../development-and-operations.md#configuration-and-migrations) for limits.
 
-Search, fetching, and extraction run outside database transactions. Validated
-results are written as one batch under a lock on the Discovery Run. Worker
+Query generation, search, fetching, and extraction run outside database
+transactions. Validated results are written as one batch under a lock on the
+Discovery Run. Worker
 execution also locks the live shared execution UUID before the Discovery Run,
 fencing a cancelled or stale worker. A Run with
 existing Contacts rejects another batch, and a separate Discovery Run

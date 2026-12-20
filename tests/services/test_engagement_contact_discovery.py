@@ -1,11 +1,12 @@
 """Grounding, ranking, and provider bounds for Contact Discovery."""
 
+import asyncio
 import json
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from itertools import permutations
 from types import SimpleNamespace
 from unicodedata import normalize
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, call
 from uuid import UUID, uuid4
 
 import pytest
@@ -40,7 +41,11 @@ from virtual_company.tools.web_search import (
     SearchResult,
     WebSearchTimeoutError,
 )
-from virtual_company.workflows.engagement.schemas import ContactFinding, ContactFindings
+from virtual_company.workflows.engagement.schemas import (
+    ContactFinding,
+    ContactFindings,
+    ContactQueryPlan,
+)
 
 
 def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
@@ -72,10 +77,15 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
         MagicMock(), Settings()
     )
 
-    assert resolved_roles == [LLMRole.ENGAGEMENT_CONTACT_DISCOVERY]
+    assert resolved_roles == [
+        LLMRole.ENGAGEMENT_CONTACT_DISCOVERY,
+        LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION,
+    ]
     assert isinstance(configured._extraction, InstrumentedLLMProvider)
     assert configured._extraction._provider is provider
     assert configured._extraction._capture_io_override is False
+    assert isinstance(configured._query_generation, InstrumentedLLMProvider)
+    assert configured._query_generation._capture_io_override is False
 
 
 @pytest.mark.parametrize(
@@ -164,7 +174,7 @@ ROLES = [
     TargetRoleInput(role="Chief Technology Officer", priority=1, reason="Architecture"),
     TargetRoleInput(role="VP of Engineering", priority=2, reason="Platform"),
 ]
-CONTEXT = _Context("Acme", "acme.example", ROLES, {"campaign": "Integration"})
+CONTEXT = _Context("Acme", "acme.example", ROLES, {"campaign": "Integration"}, {})
 PROFILE = "https://au.linkedin.com/in/alex-chen?utm_source=directory"
 
 
@@ -636,6 +646,20 @@ def test_equally_attributed_profiles_in_one_excerpt_are_omitted() -> None:
         assert [source.url for source in saved.source_urls] == ["https://acme.example/team"]
 
 
+def planned_query(
+    query: str = "Acme technical architecture team",
+    priority: int = 1,
+    **overrides: object,
+) -> dict[str, object]:
+    return {
+        "query": query,
+        "priority": priority,
+        "target_role_refs": ["r1"],
+        "reason": "Looks for the technical evaluator for the integration.",
+        **overrides,
+    }
+
+
 def engine(*, settings: Settings | None = None):
     session = MagicMock(spec=AsyncSession)
     search, fetch, extraction = (
@@ -647,6 +671,11 @@ def engine(*, settings: Settings | None = None):
         search=search,
         fetch=fetch,
         extraction=extraction,
+        query_generation=SimpleNamespace(
+            generate_structured=AsyncMock(
+                return_value={"queries": [planned_query()]}
+            )
+        ),
         settings=settings,
     )
     return service, search.search, fetch.fetch, extraction.generate_structured
@@ -654,7 +683,10 @@ def engine(*, settings: Settings | None = None):
 
 def strategy_context(target_roles):
     exploration_id = uuid4()
-    company = SimpleNamespace(name="Acme", domain="acme.example", website=None, industry="Software")
+    company = SimpleNamespace(
+        name="Acme", domain="acme.example", website=None, industry="Software",
+        country="Australia", state="Victoria", city="Melbourne", employee_number=120,
+    )
     observation = SimpleNamespace(
         company=company,
         run=SimpleNamespace(exploration_id=exploration_id),
@@ -674,6 +706,7 @@ def strategy_context(target_roles):
         name="Strategy",
         value_proposition="A value proposition",
         outreach_angle="An outreach angle",
+        reasoning="The platform expansion makes a feasibility discussion relevant.",
     )
 
 
@@ -712,6 +745,210 @@ def test_context_accepts_equivalent_company_domain_spelling() -> None:
 
 
 @pytest.mark.asyncio
+async def test_query_prompt_has_compact_persisted_context_and_configured_budget() -> None:
+    service, search, _, _ = engine(settings=Settings(contact_discovery_max_queries=1))
+    context = _project_context(strategy_context([role.model_dump() for role in reversed(ROLES)]))
+    query = planned_query(target_role_refs=["r1", "r2"])
+    generate = service._query_generation.generate_structured
+    generate.return_value = ContactQueryPlan.model_validate({"queries": [query]})
+    search.return_value = SearchResponse(results=[])
+
+    assert await service._discover(context) == []
+
+    generate.assert_awaited_once()
+    search.assert_awaited_once_with(query["query"], limit=10)
+    request = generate.await_args.kwargs
+    assert request["response_model"] is ContactQueryPlan
+    assert json.loads(request["user_prompt"]) == {
+        "max_queries": 1,
+        "company": {
+            "name": "Acme", "domain": "acme.example", "industry": "Software",
+            "country": "Australia", "state": "Victoria", "city": "Melbourne",
+            "employee_number": 120,
+        },
+        "strategy": {
+            "name": "Strategy",
+            "value_proposition": "A value proposition",
+            "outreach_angle": "An outreach angle",
+            "commercial_rationale": "The platform expansion makes a feasibility discussion relevant.",
+        },
+        "target_roles": [
+            {"ref": "r1", **ROLES[0].model_dump()},
+            {"ref": "r2", **ROLES[1].model_dump()},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_query_prompt_preserves_complete_target_role_values() -> None:
+    role = TargetRoleInput(
+        role="Operations " + "Specialist " * 35,
+        priority=1,
+        reason="Supports the proposed operational pilot. " * 20,
+    )
+    service, search, _, _ = engine()
+    context = _project_context(strategy_context([role.model_dump()]))
+    search.return_value = SearchResponse(results=[])
+
+    await service._discover(context)
+
+    prompt = json.loads(
+        service._query_generation.generate_structured.await_args.kwargs["user_prompt"]
+    )
+    assert prompt["target_roles"] == [
+        {"ref": "r1", "role": role.role, "priority": 1, "reason": role.reason}
+    ]
+
+
+@pytest.mark.parametrize(
+    "queries",
+    [
+        [planned_query(target_role_refs=["r3"])],
+        [planned_query(target_role_refs=["r1", "r1"])],
+        [planned_query(target_role_refs=[])],
+        [planned_query(priority=0)],
+        [planned_query(priority=True)],
+        [planned_query(priority="1")],
+        [planned_query(), planned_query("Acme engineering evaluators")],
+        [planned_query(), planned_query("  Ａｃｍｅ  TECHNICAL architecture team  ", 2)],
+        [planned_query(" ")],
+        [planned_query("x" * 501)],
+        [planned_query("Acme\x00 team")],
+        [planned_query(reason=" ")],
+        [planned_query(reason="x" * 241)],
+        [planned_query(str(i), i) for i in range(1, 7)],
+    ],
+    ids=[
+        "unknown-ref", "duplicate-ref", "no-refs", "zero-priority", "boolean-priority",
+        "string-priority", "duplicate-priority", "duplicate-query", "blank-query",
+        "long-query", "control-character", "blank-reason", "long-reason", "over-budget",
+    ],
+)
+@pytest.mark.asyncio
+async def test_invalid_query_plan_stops_before_any_search(
+    queries: list[dict[str, object]],
+) -> None:
+    service, search, fetch, extraction = engine()
+    generate = service._query_generation.generate_structured
+    generate.return_value = {"queries": queries}
+
+    with pytest.raises(EngagementValidationError, match="Invalid Contact Discovery query plan"):
+        await service._discover(CONTEXT)
+
+    generate.assert_awaited_once()
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
+    extraction.assert_not_awaited()
+
+
+@pytest.mark.parametrize("timeout", [False, True])
+@pytest.mark.asyncio
+async def test_query_generation_failure_propagates_before_search_and_persistence(
+    timeout: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock()
+    generate = service._query_generation.generate_structured
+    if timeout:
+        monkeypatch.setattr(module, "_QUERY_GENERATION_TIMEOUT_SECONDS", 0)
+        async def wait_for_provider(**kwargs: object) -> None:
+            await asyncio.sleep(0)
+
+        generate.side_effect = wait_for_provider
+    else:
+        generate.side_effect = LLMRateLimitError("Query provider unavailable")
+
+    with pytest.raises(TimeoutError if timeout else LLMRateLimitError):
+        await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    generate.assert_awaited_once()
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
+    extraction.assert_not_awaited()
+    service._persist.assert_not_awaited()
+
+
+@pytest.mark.parametrize("capture_io", [False, True])
+@pytest.mark.asyncio
+async def test_query_plan_diagnostics_respect_capture_setting(
+    capture_io: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    telemetry = MagicMock(capture_io=capture_io)
+    telemetry.context.side_effect = lambda **kwargs: nullcontext()
+    telemetry.span.side_effect = lambda *args, **kwargs: nullcontext()
+    monkeypatch.setattr(module, "get_observability", lambda: telemetry)
+    service, search, _, _ = engine()
+    service._query_generation.reasoning_effort = "low"
+    search.return_value = SearchResponse(results=[])
+    await service._discover(CONTEXT)
+
+    assert telemetry.context.call_args_list[0].kwargs == {
+        "prompt_name": "engagement_contact_query_generation",
+        "prompt_version": "v1",
+        "reasoning_effort": "low",
+    }
+    generation = telemetry.event.call_args_list[0]
+    assert generation.args == ("engagement_contact_query_generation_completed",)
+    assert generation.kwargs["validation_outcome"] == "valid"
+    assert generation.kwargs["max_queries"] == 5
+    assert generation.kwargs["generated_query_count"] == 1
+    assert "query_plan" not in generation.kwargs
+    assert telemetry.event.call_args == call(
+        "engagement_contact_queries_executed", query_execution_count=1
+    )
+    if capture_io:
+        assert json.loads(telemetry.span.call_args.kwargs["query_plan"]) == [planned_query()]
+    else:
+        telemetry.span.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_default_plan_runs_once_and_applies_search_page_and_contact_limits() -> None:
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock(return_value=[])
+    generate = service._query_generation.generate_structured
+    plan = [
+        planned_query(f"Acme architecture search {priority}", priority)
+        for priority in range(1, 6)
+    ]
+    generate.return_value = {"queries": list(reversed(plan))}
+    search.side_effect = [
+        SearchResponse(results=[
+            SearchResult(url=f"https://acme.example/{index}-{rank}", title="Profile")
+            for rank in range(1, 11)
+        ])
+        for index in range(1, 6)
+    ]
+    fetch.side_effect = lambda url: WebPage(
+        url=url, content=f"Person {url.rsplit('/', 1)[-1]} is CTO at Acme."
+    )
+
+    async def extract(*, user_prompt: str, **kwargs: object) -> dict[str, object]:
+        excerpt = json.loads(user_prompt)["public_page"]
+        name = excerpt.split(" is CTO at ", 1)[0]
+        return {"contacts": [{"full_name": name, "job_title": "CTO", "excerpt": excerpt}]}
+
+    extraction.side_effect = extract
+    strategy_id, run_id = uuid4(), uuid4()
+    await service.discover_contacts_for_strategy(strategy_id, run_id)
+
+    generate.assert_awaited_once()
+    assert search.await_args_list == [call(item["query"], limit=10) for item in plan]
+    assert fetch.await_args_list == [
+        call(f"https://acme.example/{index}-{rank}")
+        for rank in range(1, 5) for index in range(1, 6)
+    ]
+    assert extraction.await_count == 20
+    assert len(service._persist.await_args.args[2]) == 10
+
+
+@pytest.mark.asyncio
 async def test_ineligible_discovery_stops_before_any_external_provider_call() -> None:
     service, search, fetch, llm = engine()
     strategy_id, run_id = uuid4(), uuid4()
@@ -745,6 +982,7 @@ async def test_ineligible_discovery_stops_before_any_external_provider_call() ->
 
     with pytest.raises(ContactDiscoveryTargetRolesRequiredError):
         await service.discover_contacts_for_strategy(strategy_id, run_id)
+    service._query_generation.generate_structured.assert_not_awaited()
     search.assert_not_awaited()
     fetch.assert_not_awaited()
     llm.assert_not_awaited()
@@ -783,7 +1021,7 @@ async def test_search_and_extraction_are_bounded_and_require_body_evidence() -> 
 
     assert await service._discover(CONTEXT) == []
     search.assert_awaited_once_with(
-        '"Acme" "Chief Technology Officer" acme.example leadership', limit=2
+        "Acme technical architecture team", limit=2
     )
     fetch.assert_awaited_once_with(url)
     prompt = json.loads(llm.await_args.kwargs["user_prompt"])
@@ -831,7 +1069,7 @@ async def test_raw_rows_do_not_use_the_next_page_budget(first_page_grounded: boo
 
 
 @pytest.mark.asyncio
-async def test_tight_page_limit_rotates_across_role_queries() -> None:
+async def test_tight_page_limit_rotates_across_prioritized_queries() -> None:
     service, search, fetch, llm = engine(settings=Settings(
         contact_discovery_max_queries=2,
         contact_discovery_results_per_query=4,
@@ -840,6 +1078,12 @@ async def test_tight_page_limit_rotates_across_role_queries() -> None:
         contact_discovery_max_candidates=3,
     ))
     first, excess, second = [f"https://acme.example/{label}" for label in ("cto", "cto2", "vp")]
+    service._query_generation.generate_structured.return_value = {
+        "queries": [
+            planned_query("Acme engineering platform evaluator", 2, target_role_refs=["r2"]),
+            planned_query("Acme technical architecture team", 1),
+        ]
+    }
     search.side_effect = [
         SearchResponse(results=[SearchResult(url=url, title="Team") for url in (first, excess)]),
         SearchResponse(results=[SearchResult(url=url, title="Team") for url in (
@@ -850,8 +1094,8 @@ async def test_tight_page_limit_rotates_across_role_queries() -> None:
     llm.return_value = {"contacts": []}
     assert await service._discover(CONTEXT) == []
     assert [call.args[0] for call in search.await_args_list] == [
-        '"Acme" "Chief Technology Officer" acme.example leadership',
-        '"Acme" "VP of Engineering" acme.example leadership',
+        "Acme technical architecture team",
+        "Acme engineering platform evaluator",
     ]
     assert [call.kwargs["limit"] for call in search.await_args_list] == [3, 3]
     assert [call.args[0] for call in fetch.await_args_list] == [first, second]
@@ -899,8 +1143,14 @@ async def test_zero_results_and_source_access_errors_can_complete_without_contac
     None
 ):
     service, search, fetch, llm = engine()
-    assert await service._discover(_Context("Acme", None, [], {})) == []
+    service._query_generation.generate_structured.return_value = {"queries": []}
+    assert await service._discover(CONTEXT) == []
     search.assert_not_awaited()
+    fetch.assert_not_awaited()
+    llm.assert_not_awaited()
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
     search.return_value = SearchResponse(
         results=[
             SearchResult(url="https://directory.example/profile", title="Restricted"),

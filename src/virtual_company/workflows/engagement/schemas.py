@@ -7,6 +7,21 @@ from virtual_company.domain.engagement.dtos import TargetRoleInput
 MAX_CANDIDATES_PER_PAGE = 10
 
 
+class ContactSearchQuery(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    query: str = Field(min_length=1, max_length=500)
+    target_role_refs: list[str] = Field(min_length=1, strict=True)
+    priority: int = Field(gt=0, strict=True)
+    reason: str = Field(min_length=1, max_length=240)
+
+
+class ContactQueryPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    queries: list[ContactSearchQuery] = Field(strict=True)
+
+
 class ContactFinding(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

@@ -2370,9 +2370,22 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                     ]
                 }
 
+            async def generate_queries(**kwargs: object) -> dict[str, object]:
+                assert not session.in_transaction()
+                return {"queries": [{
+                    "query": "Original technology executive architecture",
+                    "target_role_refs": ["r1"],
+                    "priority": 1,
+                    "reason": "Looks for the technical evaluator for an integration.",
+                }]}
+
+            query_generation = SimpleNamespace(
+                generate_structured=AsyncMock(side_effect=generate_queries)
+            )
             extraction.generate_structured.side_effect = extract
             discovery = EngagementContactDiscoveryService(
-                session, search=search, fetch=fetch, extraction=extraction
+                session, search=search, fetch=fetch, extraction=extraction,
+                query_generation=query_generation,
             )
             with pytest.raises(EngagementConflictError, match="approved Strategy"):
                 await discovery.discover_contacts_for_strategy(
@@ -2383,6 +2396,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                     second_strategy_id, first
                 )
             search.search.assert_not_awaited()
+            query_generation.generate_structured.assert_not_awaited()
 
             (
                 first_contact,
@@ -2430,6 +2444,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 await discovery.discover_contacts_for_strategy(strategy_id, fourth)
                 == []
             )
+            assert query_generation.generate_structured.await_count == 4
 
         async with sessions() as observer:
             contacts = list(

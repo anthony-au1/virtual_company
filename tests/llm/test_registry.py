@@ -123,6 +123,45 @@ def test_exploration_source_ranking_has_independent_provider_and_model(
     assert registry.for_role(LLMRole.RESEARCH_SOURCE_RANKING).model == "gpt-6-luna"
 
 
+def test_contact_query_generation_has_independent_role_defaults_and_overrides() -> None:
+    role = LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION
+    settings = Settings(
+        openai_api_key=SecretStr("test-key"),
+        anthropic_api_key=SecretStr("test-key"),
+        llm_engagement_contact_discovery_provider="anthropic",
+        llm_extraction_provider="anthropic",
+        openai_reasoning_effort="high",
+    )
+    registry = LLMRegistry(settings)
+    default = registry.for_role(role)
+    assert isinstance(default, OpenAIProvider)
+    assert default.role == "engagement_contact_query_generation"
+    assert default.model == "gpt-6-luna"
+    assert default.reasoning_effort == "low"
+
+    settings.llm_provider = "anthropic"
+    settings.llm_contact_discovery_query_generation_provider = ""
+    inherited = registry.for_role(role)
+    assert isinstance(inherited, AnthropicProvider)
+    assert inherited.model == "claude-sonnet-5"
+
+    settings.llm_contact_discovery_query_generation_provider = "openai"
+    settings.openai_contact_discovery_query_generation_model = "custom-query-openai"
+    settings.openai_contact_discovery_query_generation_reasoning_effort = "medium"
+    openai = registry.for_role(role)
+    assert isinstance(openai, OpenAIProvider)
+    assert openai.model == "custom-query-openai"
+    assert openai.reasoning_effort == "medium"
+
+    settings.llm_provider = "openai"
+    settings.llm_contact_discovery_query_generation_provider = "anthropic"
+    settings.anthropic_contact_discovery_query_generation_model = "custom-query-anthropic"
+    anthropic = registry.for_role(role)
+    assert isinstance(anthropic, AnthropicProvider)
+    assert anthropic.model == "custom-query-anthropic"
+    assert registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY).model == "claude-sonnet-5"
+
+
 def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles() -> None:
     registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
 
