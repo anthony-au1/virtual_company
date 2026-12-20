@@ -15,6 +15,7 @@ from virtual_company.domain.engagement.contracts import (
 )
 
 DEFAULT_DATABASE_URL = "postgresql+asyncpg://virtual_company:virtual_company@localhost:5432/virtual_company"
+DEFAULT_EXPLORATION_SOURCE_LIMIT = 15
 OpenAIReasoningEffort = Literal[
     "none", "minimal", "low", "medium", "high", "xhigh", "max"
 ]
@@ -54,6 +55,7 @@ class Settings(BaseSettings):
     llm_extraction_provider: str | None = None
     llm_obligation_generation_provider: str | None = None
     llm_exploration_query_generation_provider: str | None = None
+    llm_exploration_source_ranking_provider: str | None = None
     llm_exploration_evidence_extraction_provider: str | None = None
     llm_exploration_fact_extraction_provider: str | None = None
     llm_exploration_hypothesis_generation_provider: str | None = None
@@ -75,6 +77,8 @@ class Settings(BaseSettings):
     openai_qualification_fact_extraction_model: str = "gpt-6.1-terra"
     openai_obligation_generation_model: str = "gpt-6.1-terra"
     openai_exploration_query_generation_model: str = "gpt-6.1-terra"
+    openai_exploration_source_ranking_model: str = "gpt-6-luna"
+    openai_exploration_source_ranking_reasoning_effort: OpenAIReasoningEffort = "low"
     openai_exploration_evidence_extraction_model: str = "gpt-6-luna"
     openai_exploration_fact_extraction_model: str = "gpt-6.1-terra"
     openai_exploration_hypothesis_generation_model: str = "gpt-6.1-terra"
@@ -86,6 +90,7 @@ class Settings(BaseSettings):
     anthropic_research_source_ranking_model: str = "claude-sonnet-5"
     anthropic_obligation_generation_model: str = "claude-sonnet-5"
     anthropic_exploration_query_generation_model: str = "claude-sonnet-5"
+    anthropic_exploration_source_ranking_model: str = "claude-sonnet-5"
     anthropic_exploration_evidence_extraction_model: str = "claude-sonnet-5"
     anthropic_exploration_fact_extraction_model: str = "claude-sonnet-5"
     anthropic_exploration_hypothesis_generation_model: str = "claude-sonnet-5"
@@ -116,6 +121,10 @@ class Settings(BaseSettings):
     evidence_extraction_concurrency: int = Field(default=3, ge=1, le=10)
     evidence_max_excerpt_chars: int = Field(default=1_000, ge=1, le=10_000)
     exploration_evidence_extraction_concurrency: int = Field(default=3, ge=1, le=10)
+    exploration_max_selected_sources_per_obligation: int = Field(
+        default=DEFAULT_EXPLORATION_SOURCE_LIMIT, ge=1
+    )
+    exploration_source_ranking_timeout_seconds: float = Field(default=60, gt=0, le=300)
     exploration_evidence_max_excerpt_chars: int = Field(default=1_000, ge=1, le=10_000)
     exploration_fact_extraction_concurrency: int = Field(default=3, ge=1, le=10)
     exploration_fact_extraction_timeout_seconds: float = Field(default=60, gt=0, le=300)
@@ -174,6 +183,13 @@ class Settings(BaseSettings):
             raise ValueError(  # noqa: TRY004 - Pydantic reports validator errors
                 "openai_max_retries must be an integer"
             )
+        return value
+
+    @field_validator("exploration_max_selected_sources_per_obligation", mode="before")
+    @classmethod
+    def reject_non_integer_exploration_source_limit(cls, value: object) -> object:
+        if isinstance(value, (bool, float)):
+            raise ValueError("Exploration source limit must be a positive integer")
         return value
 
     @field_validator(

@@ -12,6 +12,7 @@ class LLMRole(StrEnum):
     QUALIFICATION_FACT_EXTRACTION = "qualification_fact_extraction"
     OBLIGATION_GENERATION = "obligation_generation"
     EXPLORATION_QUERY_GENERATION = "exploration_query_generation"
+    EXPLORATION_SOURCE_RANKING = "exploration_source_ranking"
     EXPLORATION_EVIDENCE_EXTRACTION = "exploration_evidence_extraction"
     EXPLORATION_FACT_EXTRACTION = "exploration_fact_extraction"
     EXPLORATION_HYPOTHESIS_GENERATION = "exploration_hypothesis_generation"

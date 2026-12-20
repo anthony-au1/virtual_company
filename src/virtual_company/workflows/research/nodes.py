@@ -24,6 +24,7 @@ from virtual_company.domain.research.qualification import (
     ResearchCompanyQualificationStatus,
 )
 from virtual_company.llm.base import LLMProvider
+from virtual_company.llm.source_ranking import RankedCompanySources
 from virtual_company.observability import get_observability
 from virtual_company.repositories.dtos import ResearchEvidenceCreate
 from virtual_company.services import CampaignService, ResearchService
@@ -68,7 +69,6 @@ from virtual_company.workflows.research.models import (
     InvestigationStopReason,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
-    RankedCompanySources,
     ResearchCompany,
     ValidatedResearchEvidence,
 )

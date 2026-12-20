@@ -29,8 +29,15 @@ guarantee factual correctness.
   The Anthropic adapter uses provider default reasoning behavior. The ranking
   request records its model, effective reasoning setting and prompt version
   in existing LLM telemetry.
-- Exploration uses models for obligation generation, query generation, Evidence
-  extraction, Fact extraction, and Hypothesis generation. Graph routing,
+- Exploration uses models for obligation generation, query generation, source
+  ranking, Evidence extraction, Fact extraction, and Hypothesis generation.
+  The `exploration_source_ranking` role uses
+  `LLM_EXPLORATION_SOURCE_RANKING_PROVIDER` or inherits `LLM_PROVIDER`.
+  `OPENAI_EXPLORATION_SOURCE_RANKING_MODEL` defaults to `gpt-6-luna`,
+  `OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT` to `low`, and
+  `ANTHROPIC_EXPLORATION_SOURCE_RANKING_MODEL` to `claude-sonnet-5`.
+  `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS` defaults to 60. Ranking and
+  LLM usage logs carry company and obligation IDs. Graph routing,
   persistence, ownership validation, and lifecycle status are application
   logic.
 - Engagement Strategy generation uses the dedicated

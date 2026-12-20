@@ -98,6 +98,11 @@ class LLMRegistry:
                     self._settings.llm_obligation_generation_provider
                     or self._settings.llm_provider
             ).lower()
+        if role is LLMRole.EXPLORATION_SOURCE_RANKING:
+            return (
+                self._settings.llm_exploration_source_ranking_provider
+                or self._settings.llm_provider
+            ).lower()
         if role is LLMRole.EXPLORATION_EVIDENCE_EXTRACTION:
             return (
                     self._settings.llm_exploration_evidence_extraction_provider
@@ -134,6 +139,8 @@ class LLMRegistry:
             return self._settings.openai_qualification_fact_extraction_model
         if role is LLMRole.OBLIGATION_GENERATION:
             return self._settings.openai_obligation_generation_model
+        if role is LLMRole.EXPLORATION_SOURCE_RANKING:
+            return self._settings.openai_exploration_source_ranking_model
         if role is LLMRole.EXPLORATION_EVIDENCE_EXTRACTION:
             return self._settings.openai_exploration_evidence_extraction_model
         if role is LLMRole.EXPLORATION_FACT_EXTRACTION:
@@ -159,6 +166,8 @@ class LLMRegistry:
     def _openai_reasoning_effort_for_role(self, role: LLMRole) -> str | None:
         if role is LLMRole.RESEARCH_SOURCE_RANKING:
             return self._settings.openai_research_source_ranking_reasoning_effort
+        if role is LLMRole.EXPLORATION_SOURCE_RANKING:
+            return self._settings.openai_exploration_source_ranking_reasoning_effort
         if (
                 role is LLMRole.RESEARCH
                 and self._settings.openai_research_reasoning_effort is not None
@@ -173,6 +182,8 @@ class LLMRegistry:
             return self._settings.anthropic_obligation_generation_model
         if role is LLMRole.EXPLORATION_QUERY_GENERATION:
             return self._settings.anthropic_exploration_query_generation_model
+        if role is LLMRole.EXPLORATION_SOURCE_RANKING:
+            return self._settings.anthropic_exploration_source_ranking_model
         if role is LLMRole.EXPLORATION_EVIDENCE_EXTRACTION:
             return self._settings.anthropic_exploration_evidence_extraction_model
         if role is LLMRole.EXPLORATION_FACT_EXTRACTION:

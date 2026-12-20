@@ -30,6 +30,7 @@ from virtual_company.domain.research.qualification import (
     ResearchCompanyQualificationStatus,
 )
 from virtual_company.llm import InstrumentedLLMProvider
+from virtual_company.llm.source_ranking import RankedCompanySources
 from virtual_company.repositories.dtos import ResearchEvidenceCreate
 from virtual_company.services.research import ResearchService
 from virtual_company.tools.web_fetch import (
@@ -63,7 +64,6 @@ from virtual_company.workflows.research.models import (
     InvestigationStopReason,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
-    RankedCompanySources,
     ResearchCompany,
     ValidatedResearchEvidence,
 )

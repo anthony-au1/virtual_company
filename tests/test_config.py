@@ -288,6 +288,25 @@ def test_exploration_fact_extraction_limits_have_independent_defaults() -> None:
     assert settings.exploration_fact_extraction_max_chars_per_chunk == 30_000
 
 
+def test_exploration_source_ranking_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION", raising=False)
+    monkeypatch.delenv("EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS", raising=False)
+    defaults = Settings()
+    assert defaults.exploration_max_selected_sources_per_obligation == 15
+    assert defaults.exploration_source_ranking_timeout_seconds == 60
+    monkeypatch.setenv("EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION", "7")
+    monkeypatch.setenv("EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS", "12")
+    configured = Settings()
+    assert configured.exploration_max_selected_sources_per_obligation == 7
+    assert configured.exploration_source_ranking_timeout_seconds == 12
+
+
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "bad"])
+def test_invalid_exploration_source_limit(value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(exploration_max_selected_sources_per_obligation=value)
+
+
 def test_taskiq_settings_have_safe_defaults_and_environment_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

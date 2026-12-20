@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
 from uuid import uuid4
@@ -21,10 +22,10 @@ from virtual_company.services.exploration_evidence_extractor import (
 )
 from virtual_company.services.exploration_fetch import (
     ExplorationFetchBatchResult,
-    ExplorationFetchedPage,
     ExplorationFetchFailureCategory,
     ExplorationFetchOutcome,
     ExplorationFetchResult,
+    ExplorationFetchService,
 )
 from virtual_company.services.exploration_hypothesis_generator import (
     ExplorationHypothesisGenerationFailureCategory,
@@ -40,6 +41,7 @@ from virtual_company.services.exploration_search import (
     ExplorationSearchOutcome,
     ExplorationSearchResultItem,
 )
+from virtual_company.tools.web_fetch import WebFetchHttpError, WebPage
 from virtual_company.workflows.exploration import graph as graph_module
 from virtual_company.workflows.exploration.models import (
     ExplorationFactExtractionBatchResult,
@@ -430,50 +432,46 @@ async def test_final_status_tracks_processing_completeness_not_fetch_outcomes(
                         outcome=ExplorationSearchOutcome.SUCCEEDED,
                         results=[
                             ExplorationSearchResultItem(
-                                url=f"https://source-{len(evidence_ids)}.test/",
-                                title="Source title",
+                                url=f"https://source-{len(evidence_ids)}.test/{index}",
+                                title=f"Source {index}",
                                 snippet="safe snippet",
                             )
+                            for index in range(3)
                         ],
                     )
                 ],
             )
 
-    class FetchService:
-        async def fetch(self, search_batch):
+    class Ranker:
+        async def generate_structured(self, *, system_prompt, user_prompt, response_model):
             assert tracker.active == 0
-            results = []
-            for query_result in search_batch.query_results:
-                source = query_result.results[0]
-                results.append(
-                    ExplorationFetchResult(
-                        query=query_result.query,
-                        search_result=source,
-                        outcome=ExplorationFetchOutcome.SUCCEEDED,
-                        page=ExplorationFetchedPage(
-                            url=source.url,
-                            content="Company product details.",
-                        ),
-                    )
-                )
-                if page_fetch_failure:
-                    results.append(
-                        ExplorationFetchResult(
-                            query=query_result.query,
-                            search_result=source,
-                            outcome=ExplorationFetchOutcome.FAILED,
-                            failure_category=ExplorationFetchFailureCategory.HTTP_ERROR,
-                        )
-                    )
-            return ExplorationFetchBatchResult(
-                provider="test",
-                results=results,
+            payload = json.loads(user_prompt)
+            assert payload["business_context"] == "Assess strategic fit"
+            assert payload["company"]["name"] == companies[0].company.name
+            assert payload["obligation"] in {item.description for item in obligations}
+            assert payload["retrieval_target"] == 1
+            return response_model(
+                ranked_candidates=[
+                    {"candidate_id": ref, "reason": "Product details."}
+                    for ref in ("s2", "s3", "s1")
+                ],
             )
+
+    class FetchTool:
+        async def fetch(self, url):
+            assert tracker.active == 0
+            assert not url.endswith("/0")
+            if page_fetch_failure and url.endswith("/1"):
+                raise WebFetchHttpError(404)
+            return WebPage(url=url, content="Company product details.")
 
     class EvidenceExtractor:
         async def extract(self, company_context, obligation_context, fetched):
             assert tracker.active == 0
-            source = fetched.results[0]
+            admitted = [row for row in fetched.results if row.page is not None]
+            assert len(admitted) == 1
+            source = admitted[0]
+            assert source.page.url.endswith("/2" if page_fetch_failure else "/1")
             evidence_id = uuid4()
             evidence_ids.append(evidence_id)
             item = ExplorationEvidence(
@@ -619,7 +617,9 @@ async def test_final_status_tracks_processing_completeness_not_fetch_outcomes(
         tracker,
         QueryGenerator(),
         search_service=SearchService(),
-        fetch_service=FetchService(),
+        fetch_service=ExplorationFetchService(
+            FetchTool(), source_limit=1, ranking_provider=Ranker(), observability=observability
+        ),
         evidence_extractor=EvidenceExtractor(),
         fact_extractor=FactExtractor(),
         hypothesis_generator=HypothesisGenerator(),
@@ -700,7 +700,7 @@ async def test_all_page_fetches_failed_can_complete_with_no_findings(monkeypatch
             )
 
     class FetchService:
-        async def fetch(self, search_batch):
+        async def fetch(self, search_batch, *, ranking_context):
             query_result = search_batch.query_results[0]
             return ExplorationFetchBatchResult(
                 provider="test",

@@ -72,11 +72,12 @@ execution; TaskIQ lifecycle then owns queued/running execution. The graph in
    obligations, and execution ownership.
 2. `select_company` and `select_obligation` iterate selected companies and
    shared obligations.
-3. For a company-obligation pair, `generate_queries` may skip if it yields no
-   queries; otherwise `search` may skip when there are no successful results;
-   `fetch` may skip when no page is available; `extract_evidence` may skip when
-   there is no extracted Evidence. Successful results are persisted and the
-   graph advances to the next obligation.
+3. For a company-obligation pair, `generate_queries` supplies queries for
+   `search`. The fetch stage deduplicates the combined search results by
+   normalized URL and ranks candidates from search metadata when their count
+   exceeds the source limit. It fetches in that order up to the successful
+   source limit. The graph skips work when the preceding stage has no usable
+   results. It persists extracted Evidence, then advances to the next obligation.
 4. After obligations for a company, the graph loads Evidence, extracts Facts
    when possible, persists them, reloads company Facts, and generates/persists
    Hypotheses when appropriate.
@@ -93,6 +94,30 @@ by themselves force `PARTIAL` in `finalize_run`, so a completed run does **not**
 mean every external fetch succeeded, every obligation has Evidence, or claims
 were independently verified. Fatal execution errors result in failure through
 the adapter. See `ExplorationNodes.finalize_run` and adapter terminal handling.
+
+### Source selection and backfill
+
+`EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION` defaults to 15 and accepts
+positive integers. It caps the number of successfully fetched unique sources
+admitted to evidence extraction for each company and obligation. Search still
+uses up to five queries and the configured results per query. A cross-query
+duplicate keeps its original query/result associations and uses the first
+occurrence as the ranking candidate.
+
+Above the cap, one structured ranking call orders the entire candidate pool
+using the company, Business Context, obligation, and search metadata. The
+application validates the exact candidate permutation. When the call fails,
+times out or returns invalid output, the fetch stage uses the original
+deduplicated order. Ranking fallback is diagnostic and does not count as a
+processing failure.
+
+Fetch failures can consume backfill candidates in that same order. Each
+candidate is attempted at most once at this stage and the current search pool
+bounds total attempts. The fetch stage keeps its usual concurrency limit,
+with at most as many concurrent fetches as there are remaining successful
+source slots. An obligation can finish below the cap if the pool is exhausted.
+The existing source fetch and evidence extraction events continue to report
+fetch and processing failures.
 
 ## Evidence, Facts, Hypotheses, and traceability
 

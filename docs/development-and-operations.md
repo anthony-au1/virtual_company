@@ -44,6 +44,8 @@ constraints are defined in `config.py` and `.env.example`):
   `TAVILY_API_KEY`, `EXA_API_KEY`.
 - Models and call limits: `OPENAI_*_MODEL`, `ANTHROPIC_*_MODEL`, token/retry
   settings, `WEB_SEARCH_*`, `WEB_FETCH_*`, and Exploration extraction limits.
+  Set `EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION` to tune the successful
+  source target for each company and obligation. It defaults to 15.
 - Observability: `LOG_LEVEL`, `LOG_FORMAT`, `OTEL_ENABLED`, `OTEL_SERVICE_NAME`,
   and `LANGFUSE_*`.
 - Engagement: `ENGAGEMENT_MAX_STRATEGIES` accepts integers from 1 to 10 and

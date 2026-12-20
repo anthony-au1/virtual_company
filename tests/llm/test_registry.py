@@ -91,6 +91,38 @@ def test_research_source_ranking_supports_anthropic() -> None:
     )
 
 
+def test_exploration_source_ranking_has_independent_provider_and_model(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    role = LLMRole.EXPLORATION_SOURCE_RANKING
+    default = LLMRegistry(Settings(openai_api_key=SecretStr("test-key"))).for_role(role)
+    assert isinstance(default, OpenAIProvider)
+    assert default.model == "gpt-6-luna"
+    assert default.reasoning_effort == "low"
+
+    monkeypatch.setenv("OPENAI_EXPLORATION_SOURCE_RANKING_MODEL", "exploration-ranker")
+    monkeypatch.setenv("OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT", "high")
+    monkeypatch.setenv("ANTHROPIC_EXPLORATION_SOURCE_RANKING_MODEL", "anthropic-ranker")
+    settings = Settings(
+        llm_provider="anthropic",
+        llm_exploration_query_generation_provider="openai",
+        llm_research_source_ranking_provider="openai",
+        openai_api_key=SecretStr("test-key"),
+        anthropic_api_key=SecretStr("test-key"),
+    )
+    inherited = LLMRegistry(settings).for_role(role)
+    assert isinstance(inherited, AnthropicProvider)
+    assert inherited.model == "anthropic-ranker"
+    settings.llm_exploration_source_ranking_provider = "openai"
+    registry = LLMRegistry(settings)
+    configured = registry.for_role(role)
+    assert isinstance(configured, OpenAIProvider)
+    assert configured.model == "exploration-ranker"
+    assert configured.reasoning_effort == "high"
+    assert registry.for_role(LLMRole.EXPLORATION_QUERY_GENERATION).model == "gpt-6.1-terra"
+    assert registry.for_role(LLMRole.RESEARCH_SOURCE_RANKING).model == "gpt-6-luna"
+
+
 def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles() -> None:
     registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
 

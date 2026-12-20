@@ -161,23 +161,6 @@ class GeneratedCompanySearchQueries(BaseModel):
     queries: list[CompanySearchQuery] = Field(min_length=1, max_length=6)
 
 
-class RankedCompanySource(BaseModel):
-    """One model-ranked source and its concise diagnostic reason."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    candidate_id: NonEmptyString
-    reason: NonEmptyString
-
-
-class RankedCompanySources(BaseModel):
-    """An ordered permutation of supplied source identifiers with reasons."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    ranked_candidates: list[RankedCompanySource] = Field(min_length=1)
-
-
 class CompanyPageAttribution(BaseModel):
     """Structured decision that gates a fetched page before evidence extraction."""
 

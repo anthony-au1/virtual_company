@@ -68,6 +68,9 @@ from virtual_company.services.exploration_search import (
     ExplorationSearchOutcome,
     ExplorationSearchService,
 )
+from virtual_company.services.exploration_source_ranking import (
+    ExplorationSourceRankingContext,
+)
 from virtual_company.workflows.exploration.models import (
     ExplorationEvidenceCompanyContext,
     ExplorationEvidenceObligationContext,
@@ -317,7 +320,21 @@ class ExplorationNodes:
         return updates
 
     async def fetch(self, state: ExplorationWorkflowState) -> dict[str, object]:
-        result = await self._fetch_service.fetch(self._search_result(state))
+        company = self._company(state)
+        obligation = self._obligation(state)
+        with self._observability.context(
+            exploration_company_id=str(company.exploration_company_id),
+            company_id=str(company.research_company_id),
+            exploration_obligation_id=str(obligation.id),
+        ):
+            result = await self._fetch_service.fetch(
+                self._search_result(state),
+                ranking_context=ExplorationSourceRankingContext(
+                    company=self._query_company(company),
+                    business_context=state["business_context"],
+                    obligation=obligation.description,
+                ),
+            )
         updates: dict[str, object] = {"fetch_result": result}
         for item in result.results:
             if item.outcome is not ExplorationFetchOutcome.FAILED:
