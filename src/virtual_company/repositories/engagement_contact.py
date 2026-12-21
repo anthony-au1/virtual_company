@@ -219,6 +219,7 @@ class EngagementContactRepository:
             EngagementContact(
                 discovery_run_id=run_id,
                 full_name=item.full_name,
+                rank=item.rank,
                 job_title=item.job_title,
                 company_name=item.company_name,
                 email=item.email,
@@ -262,7 +263,11 @@ class EngagementContactRepository:
         statement = (
             select(EngagementContact)
             .where(EngagementContact.discovery_run_id == run_id)
-            .order_by(EngagementContact.created_at.asc(), EngagementContact.id.asc())
+            .order_by(
+                EngagementContact.rank.asc().nulls_last(),
+                EngagementContact.created_at.asc(),
+                EngagementContact.id.asc(),
+            )
         )
         return list(await self._session.scalars(statement))
 
@@ -277,7 +282,11 @@ class EngagementContactRepository:
                 EngagementContact.discovery_run_id == run_id,
                 EngagementContact.id.in_(contact_ids),
             )
-            .order_by(EngagementContact.id.asc())
+            .order_by(
+                EngagementContact.rank.asc().nulls_last(),
+                EngagementContact.created_at.asc(),
+                EngagementContact.id.asc(),
+            )
         )
         return list(await self._session.scalars(statement))
 

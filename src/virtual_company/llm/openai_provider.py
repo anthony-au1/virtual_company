@@ -8,13 +8,23 @@ from collections.abc import Mapping
 from typing import Any, cast
 
 import httpx
-from openai import AsyncOpenAI, AuthenticationError, RateLimitError
+from openai import (
+    APIError,
+    APIResponseValidationError,
+    APITimeoutError,
+    AsyncOpenAI,
+    AuthenticationError,
+    ContentFilterFinishReasonError,
+    LengthFinishReasonError,
+    RateLimitError,
+)
 from pydantic import SecretStr, ValidationError
 
 from virtual_company.config import get_settings
 from virtual_company.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
+    LLMError,
     LLMRateLimitError,
     LLMStructuredOutputError,
     T,
@@ -134,6 +144,14 @@ class OpenAIProvider:
             raise LLMAuthenticationError("OpenAI authentication failed") from error
         except RateLimitError as error:
             raise LLMRateLimitError("OpenAI rate limit exceeded") from error
+        except APITimeoutError as error:
+            raise TimeoutError("OpenAI request timed out") from error
+        except APIResponseValidationError as error:
+            raise LLMStructuredOutputError(
+                "OpenAI returned an invalid structured response"
+            ) from error
+        except APIError as error:
+            raise LLMError("OpenAI request failed") from error
         response_metadata = self._response_metadata(raw_response)
         try:
             # The SDK's raw response wrapper exposes a local synchronous parser;
@@ -148,6 +166,17 @@ class OpenAIProvider:
                 )
             except Exception:  # noqa: BLE001 - diagnostics must not mask parse errors
                 logger.warning("openai_structured_output_diagnostic_failed")
+            if isinstance(
+                error,
+                (
+                    ValidationError,
+                    ContentFilterFinishReasonError,
+                    LengthFinishReasonError,
+                ),
+            ):
+                raise LLMStructuredOutputError(
+                    "OpenAI returned an invalid structured response"
+                ) from error
             raise
         duration_ms = int((time.perf_counter() - started) * 1000)
         usage = getattr(response, "usage", None)

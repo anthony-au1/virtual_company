@@ -816,6 +816,7 @@ verification status.
 | Column                | PostgreSQL type | Nullable / default                             | Description                                    |
 |-----------------------|-----------------|------------------------------------------------|------------------------------------------------|
 | `id`                  | UUID            | NO; PK                                         | Contact identifier                             |
+| `rank`                | INTEGER         | YES                                            | One-based position within the discovery run    |
 | `discovery_run_id`    | UUID            | NO; FK → `engagement_contact_discovery_run.id` | Owning discovery run                           |
 | `full_name`           | VARCHAR(255)    | NO                                             | Person's name                                  |
 | `job_title`           | VARCHAR(255)    | YES                                            | Job title                                      |
@@ -848,9 +849,14 @@ value:
 ]
 ```
 
-Database relationship: one discovery run may have many contacts. No global
-contact registry or cross-run uniqueness constraint is approved; the same
-person may appear in different discovery runs. Indexes: primary-key index on (`id`) and
+Database relationship: one discovery run may have many contacts. Discovery
+assigns contiguous one-based ranks after final ordering and applying the
+configured contact limit. `(discovery_run_id, rank)` is unique when rank is
+non-null, and non-null ranks must be positive. Null remains available for
+contacts created through other paths. Contact reads order by rank ascending,
+then creation time and UUID, with null ranks last. No global contact registry
+or cross-run uniqueness constraint is approved; the same person may appear in
+different discovery runs. Indexes: primary-key index on (`id`) and
 `ix_engagement_contact_discovery_run_id` (`discovery_run_id`).
 
 ### `engagement_outreach_draft`

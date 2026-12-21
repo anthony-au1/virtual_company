@@ -166,6 +166,7 @@ export type ContactDiscoveryExecution = ContactDiscoveryRun & {
 export type EngagementContactSource = { url: string; description: string };
 export type EngagementContact = {
   id: string;
+  rank: number | null;
   discovery_run_id: string;
   full_name: string;
   job_title: string | null;

@@ -835,6 +835,7 @@ def upgrade() -> None:
         "engagement_contact",
         sa.Column("id", postgresql.UUID(as_uuid=True), nullable=False),
         sa.Column("discovery_run_id", postgresql.UUID(as_uuid=True), nullable=False),
+        sa.Column("rank", sa.Integer(), nullable=True),
         sa.Column("full_name", sa.String(255), nullable=False),
         sa.Column("job_title", sa.String(255)),
         sa.Column("company_name", sa.String(255)),
@@ -867,6 +868,13 @@ def upgrade() -> None:
             ondelete="RESTRICT",
         ),
         sa.PrimaryKeyConstraint("id", name="engagement_contact_pkey"),
+        sa.CheckConstraint(
+            "rank IS NULL OR rank > 0",
+            name="ck_engagement_contact_rank_positive",
+        ),
+        sa.UniqueConstraint(
+            "discovery_run_id", "rank", name="uq_engagement_contact_run_rank"
+        ),
     )
     op.create_index(
         "ix_engagement_contact_discovery_run_id",

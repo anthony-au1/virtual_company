@@ -1,9 +1,9 @@
-"""Ground Contact Discovery findings in fetched text and rank them."""
+"""Ground and deduplicate Contact Discovery findings."""
 
 import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Hashable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from unicodedata import normalize
 from urllib.parse import quote, unquote, unquote_plus, urlsplit
 
@@ -236,10 +236,15 @@ def _attributed_profile(
 
 
 @dataclass(frozen=True)
-class RankedContact:
+class GroundedContactCandidate:
     contact: ContactCreate
-    rank: tuple[int, bool, str, str, str]
+    fallback_sort_key: tuple[int, bool, str, str, str]
     source_key: tuple[str, str, str, str]
+    matched_target_role_ref: str | None
+
+    @property
+    def evidence_excerpt(self) -> str:
+        return self.source_key[3]
 
 
 def ground_contact(
@@ -252,7 +257,7 @@ def ground_contact(
     content: str,
     page_title: str | None = None,
     content_truncated: bool = False,
-) -> RankedContact | None:
+) -> GroundedContactCandidate | None:
     name, title, excerpt = map(
         compact, (finding.full_name, finding.job_title, finding.excerpt)
     )
@@ -295,9 +300,9 @@ def ground_contact(
         ],
         verification_status=VerificationStatus.PARTIALLY_VERIFIED,
     )
-    return RankedContact(
+    return GroundedContactCandidate(
         contact=contact,
-        rank=(
+        fallback_sort_key=(
             role.priority,
             not _matches_domain(urlsplit(source_url).hostname, domain),
             comparison_name.casefold(),
@@ -307,12 +312,12 @@ def ground_contact(
         source_key=(
             source_url, comparison_name.casefold(), comparison_title.casefold(), evidence.excerpt
         ),
+        matched_target_role_ref=finding.matched_target_role_ref,
     )
 
 
-def rank_and_deduplicate(
-    findings: list[RankedContact], limit: int
-) -> list[ContactCreate]:
+def deduplicate_contacts(findings: list[GroundedContactCandidate]) -> list[GroundedContactCandidate]:
+    """Retain the preferred observation and merged contact in fallback order."""
     groups = [_ContactGroup([finding]) for finding in findings]
     profile_names: defaultdict[str, set[str]] = defaultdict(set)
     for group in groups:
@@ -331,16 +336,14 @@ def rank_and_deduplicate(
         groups, lambda group: group.emails, disputed_emails=disputed_emails
     )
     groups.sort(key=lambda group: _finding_order(group.findings[0]))
-    return [
-        group.contact(disputed_profiles, disputed_emails) for group in groups[:limit]
-    ]
+    return [group.candidate(disputed_profiles, disputed_emails) for group in groups]
 
 
 def _finding_order(
-    finding: RankedContact,
+    finding: GroundedContactCandidate,
 ) -> tuple[tuple[int, bool, str, str, str], tuple[str, str, str, str], tuple[str, ...]]:
     return (
-        finding.rank,
+        finding.fallback_sort_key,
         finding.source_key,
         (
             finding.contact.full_name,
@@ -353,7 +356,7 @@ def _finding_order(
 
 @dataclass(frozen=True)
 class _ContactGroup:
-    findings: list[RankedContact]
+    findings: list[GroundedContactCandidate]
 
     @property
     def names(self) -> set[str]:
@@ -367,10 +370,11 @@ class _ContactGroup:
     def emails(self) -> set[str]:
         return {email for item in self.findings if (email := item.contact.email)}
 
-    def contact(
+    def candidate(
         self, disputed_profiles: set[str], disputed_emails: set[str]
-    ) -> ContactCreate:
-        preferred = self.findings[0].contact.model_copy(deep=True)
+    ) -> GroundedContactCandidate:
+        representative = self.findings[0]
+        preferred = representative.contact.model_copy(deep=True)
         sources: dict[str, ContactSourceInput] = {}
         for item in self.findings:
             for source in item.contact.source_urls:
@@ -383,7 +387,7 @@ class _ContactGroup:
             if len(emails) == 1 and emails.isdisjoint(disputed_emails)
             else None
         )
-        return preferred
+        return replace(representative, contact=preferred)
 
 
 def _merge_compatible(

@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     llm_exploration_hypothesis_generation_provider: str | None = None
     llm_engagement_strategy_generation_provider: str | None = None
     llm_contact_discovery_query_generation_provider: str | None = None
+    llm_contact_discovery_ranking_provider: str | None = None
     llm_engagement_contact_discovery_provider: str | None = None
     llm_engagement_outreach_generation_provider: str | None = None
     openai_api_key: SecretStr | None = None
@@ -89,6 +90,8 @@ class Settings(BaseSettings):
         "low"
     )
     openai_engagement_contact_discovery_model: str = "gpt-6-luna"
+    openai_contact_discovery_ranking_model: str = "gpt-6-luna"
+    openai_contact_discovery_ranking_reasoning_effort: OpenAIReasoningEffort = "low"
     openai_engagement_contact_discovery_reasoning_effort: OpenAIReasoningEffort = "medium"
     openai_engagement_outreach_generation_model: str = "gpt-6.1-terra"
     anthropic_api_key: SecretStr | None = None
@@ -102,6 +105,7 @@ class Settings(BaseSettings):
     anthropic_exploration_hypothesis_generation_model: str = "claude-sonnet-5"
     anthropic_engagement_strategy_generation_model: str = "claude-sonnet-5"
     anthropic_contact_discovery_query_generation_model: str = "claude-sonnet-5"
+    anthropic_contact_discovery_ranking_model: str = "claude-sonnet-5"
     anthropic_engagement_contact_discovery_model: str = "claude-sonnet-5"
     anthropic_engagement_outreach_generation_model: str = "claude-sonnet-5"
     web_search_provider: Literal["tavily", "exa"] = "tavily"

@@ -11,7 +11,7 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from virtual_company.db.models import Engagement, EngagementRun
+from virtual_company.db.models import Engagement, EngagementContact, EngagementRun
 from virtual_company.domain.engagement.dtos import (
     EngagementCreate,
     StrategyInput,
@@ -220,3 +220,24 @@ async def test_deletion_eligibility_queries_compile_exists_subqueries() -> None:
     assert "FROM engagement_contact_discovery_run" in discovery_query
     assert "JOIN engagement_strategy" in discovery_query
     assert "JOIN engagement_target" in discovery_query
+
+
+@pytest.mark.asyncio
+async def test_contact_reads_order_by_rank_with_stable_unranked_fallback() -> None:
+    session = MagicMock(spec=AsyncSession)
+    session.scalars = AsyncMock(return_value=[])
+    run_id = uuid4()
+
+    await EngagementContactRepository(session).list_contacts(run_id)
+
+    sql = str(session.scalars.await_args.args[0].compile(dialect=postgresql.dialect()))
+    assert "engagement_contact.rank ASC NULLS LAST" in sql
+    assert "engagement_contact.created_at ASC" in sql
+    assert "engagement_contact.id ASC" in sql
+    assert EngagementContact.__table__.c.rank.nullable is True
+
+
+def test_contact_rank_orm_constraints_match_initial_schema_contract() -> None:
+    constraints = {constraint.name: constraint for constraint in EngagementContact.__table__.constraints}
+    assert "ck_engagement_contact_rank_positive" in constraints
+    assert "uq_engagement_contact_run_rank" in constraints

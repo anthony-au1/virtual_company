@@ -7,12 +7,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
+from openai import APITimeoutError
 from pydantic import BaseModel, SecretStr
 from pydantic_core import ValidationError as CoreValidationError
 
 from virtual_company.config import Settings
 from virtual_company.llm import (
     LLMConfigurationError,
+    LLMError,
     LLMStructuredOutputError,
     OpenAIProvider,
 )
@@ -107,6 +109,42 @@ async def test_generate_structured_propagates_unexpected_sdk_errors() -> None:
     provider = OpenAIProvider(api_key="test-key", model="gpt-5.6-terra", client=client)
 
     with pytest.raises(RuntimeError, match="OpenAI unavailable"):
+        await provider.generate_structured(
+            system_prompt="System prompt",
+            user_prompt="User prompt",
+            response_model=CompanyName,
+        )
+
+
+@pytest.mark.asyncio
+async def test_generate_structured_translates_sdk_timeout_to_timeout_error() -> None:
+    client = client_with_response(CompanyName(name="Unused"))
+    client.responses.with_raw_response.parse.side_effect = APITimeoutError(
+        request=MagicMock()
+    )
+    provider = OpenAIProvider(api_key="test-key", model="gpt-5.6-terra", client=client)
+
+    with pytest.raises(TimeoutError, match="OpenAI request timed out"):
+        await provider.generate_structured(
+            system_prompt="System prompt",
+            user_prompt="User prompt",
+            response_model=CompanyName,
+        )
+
+
+@pytest.mark.asyncio
+async def test_generate_structured_translates_sdk_api_failure() -> None:
+    import httpx2
+    from openai import APIError
+
+    request = httpx2.Request("POST", "https://api.openai.com/v1/responses")
+    client = client_with_response(CompanyName(name="Unused"))
+    client.responses.with_raw_response.parse.side_effect = APIError(
+        "provider unavailable", request=request, body=None
+    )
+    provider = OpenAIProvider(api_key="test-key", model="gpt-5.6-terra", client=client)
+
+    with pytest.raises(LLMError, match="OpenAI request failed"):
         await provider.generate_structured(
             system_prompt="System prompt",
             user_prompt="User prompt",
@@ -403,14 +441,14 @@ async def test_structured_parse_failure_emits_sanitized_diagnostics(
         max_output_tokens=4096,
     )
 
-    with pytest.raises(CoreValidationError) as raised:
+    with pytest.raises(LLMStructuredOutputError) as raised:
         await provider.generate_structured(
             system_prompt="PRIVATE_PROMPT",
             user_prompt="PRIVATE_COMPANY_CONTENT",
             response_model=CompanyName,
         )
 
-    assert raised.value is error
+    assert raised.value.__cause__ is error
     client.responses.with_raw_response.parse.assert_awaited_once()
     raw_response.parse.assert_called_once_with()
     name, fields = telemetry.events[0]
@@ -458,12 +496,12 @@ async def test_parse_failure_diagnostics_tolerate_missing_sdk_metadata(
         api_key="test-key", model="gpt-6.1-terra", client=client, max_output_tokens=777
     )
 
-    with pytest.raises(CoreValidationError) as raised:
+    with pytest.raises(LLMStructuredOutputError) as raised:
         await provider.generate_structured(
             system_prompt="system", user_prompt="user", response_model=CompanyName
         )
 
-    assert raised.value is error
+    assert raised.value.__cause__ is error
     _, fields = telemetry.events[0]
     assert fields["configured_max_output_tokens"] == 777
     assert fields["http_status"] is None

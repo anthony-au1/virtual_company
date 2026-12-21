@@ -437,9 +437,7 @@ Saved Contacts are `PARTIALLY_VERIFIED` because the page supports the
 attribution. Employment and email deliverability have no separate verification
 step.
 
-Candidates rank by Strategy role priority and preference for the company
-domain. Incidental page and excerpt dates do not affect ranking. The engine
-combines compatible profile, source, and email
+The engine combines compatible profile, source, and email
 observations. It checks each set of linked observations for conflicting names
 and profiles before merging, and omits disputed contact details. A name
 alone never joins separate records. Source URLs retain the eligible fetched
@@ -447,9 +445,25 @@ locator after redirects. A separate source key ignores recognized tracking
 parameters and fragments while preserving paths, trailing slashes, and other
 query details. Source descriptions identify the employment claim
 without copying page excerpts into the database.
+
+If at least two eligible contacts remain after deduplication, one structured
+Contact Ranking operation orders the entire collection by commercial fit for
+the Strategy. The response must contain each supplied contact reference exactly
+once and give a concise reason for each position. On ranking failure, discovery
+uses the existing deterministic order by Target Role priority, first-party
+source preference, and stable tie breaks. Empty and single-contact collections
+skip ranking. The contact limit applies to the resulting order. Ranking
+reasons are available in opt-in diagnostics.
+
+After applying the configured contact limit, discovery assigns contiguous
+one-based ranks to the selected contacts and persists them with the batch. The
+API exposes each persisted rank. Contact reads order by rank ascending, then
+creation time and UUID, with unranked contacts last. Contact list retrieval is
+not paginated; the run list and outreach draft list retain their own existing
+pagination contracts.
 See [configuration](../development-and-operations.md#configuration-and-migrations) for limits.
 
-Query generation, search, fetching, and extraction run outside database
+Query generation, search, fetching, extraction, and ranking run outside database
 transactions. Validated results are written as one batch under a lock on the
 Discovery Run. Worker
 execution also locks the live shared execution UUID before the Discovery Run,

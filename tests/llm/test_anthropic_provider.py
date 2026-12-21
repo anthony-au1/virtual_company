@@ -6,11 +6,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from anthropic import APITimeoutError
 from pydantic import BaseModel, SecretStr
 
 from virtual_company.llm import (
     AnthropicProvider,
     LLMConfigurationError,
+    LLMError,
     LLMStructuredOutputError,
 )
 
@@ -90,6 +92,40 @@ async def test_generate_structured_propagates_unexpected_sdk_errors() -> None:
     )
 
     with pytest.raises(RuntimeError, match="Anthropic unavailable"):
+        await provider.generate_structured(
+            system_prompt="System prompt",
+            user_prompt="User prompt",
+            response_model=CompanyName,
+        )
+
+
+@pytest.mark.asyncio
+async def test_generate_structured_translates_sdk_timeout_to_timeout_error() -> None:
+    client = client_with_response(CompanyName(name="Unused"))
+    client.messages.parse.side_effect = APITimeoutError(request=object())
+    provider = AnthropicProvider(api_key="test-key", model="claude-sonnet-5", client=client)
+
+    with pytest.raises(TimeoutError, match="Anthropic request timed out"):
+        await provider.generate_structured(
+            system_prompt="System prompt",
+            user_prompt="User prompt",
+            response_model=CompanyName,
+        )
+
+
+@pytest.mark.asyncio
+async def test_generate_structured_translates_sdk_api_failure() -> None:
+    import httpx2
+    from anthropic import APIError
+
+    request = httpx2.Request("POST", "https://api.anthropic.com/v1/messages")
+    client = client_with_response(CompanyName(name="Unused"))
+    client.messages.parse.side_effect = APIError(
+        "provider unavailable", request=request, body=None
+    )
+    provider = AnthropicProvider(api_key="test-key", model="claude-sonnet-5", client=client)
+
+    with pytest.raises(LLMError, match="Anthropic request failed"):
         await provider.generate_structured(
             system_prompt="System prompt",
             user_prompt="User prompt",

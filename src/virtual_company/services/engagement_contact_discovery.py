@@ -42,13 +42,14 @@ from virtual_company.repositories.engagement_strategy import (
 )
 from virtual_company.repositories.workflow_execution import WorkflowExecutionRepository
 from virtual_company.services.engagement_contact_matching import (
-    RankedContact,
+    GroundedContactCandidate,
     compact,
+    deduplicate_contacts,
     ground_contact,
     public_source_url,
-    rank_and_deduplicate,
     source_url_key,
 )
+from virtual_company.services.engagement_contact_ranking import select_ranked_contacts
 from virtual_company.services.engagement_contact_roles import (
     require_usable_target_roles,
 )
@@ -96,22 +97,10 @@ _SOURCE_UNAVAILABLE = (
 class _Context:
     company_name: str
     domain: str | None
-    roles: list[TargetRoleInput]
+    roles_by_ref: dict[str, TargetRoleInput]
     prompt_context: dict[str, object]
     query_context: dict[str, object]
-
-
-def _target_roles_by_ref(
-    roles: list[TargetRoleInput],
-) -> dict[str, TargetRoleInput]:
-    return {f"r{index}": role for index, role in enumerate(roles, start=1)}
-
-
-def _target_role_context(roles: list[TargetRoleInput]) -> list[dict[str, object]]:
-    return [
-        {"ref": ref, **role.model_dump()}
-        for ref, role in _target_roles_by_ref(roles).items()
-    ]
+    ranking_context: dict[str, object]
 
 
 class EngagementContactDiscoveryService:
@@ -125,6 +114,7 @@ class EngagementContactDiscoveryService:
         fetch: WebFetchTool,
         extraction: LLMProvider,
         query_generation: LLMProvider,
+        ranking: LLMProvider,
         settings: Settings | None = None,
     ) -> None:
         self._session = session
@@ -134,6 +124,7 @@ class EngagementContactDiscoveryService:
         self._fetch = fetch
         self._extraction = extraction
         self._query_generation = query_generation
+        self._ranking = ranking
         self._settings = settings or get_settings()
 
     async def discover_contacts_for_strategy(
@@ -151,10 +142,17 @@ class EngagementContactDiscoveryService:
             observability.event("engagement_contact_discovery_started")
             try:
                 context = await self._load_context(strategy_id, discovery_run_id)
-                ranked = await self._discover(context)
-                batch = rank_and_deduplicate(
-                    ranked, self._settings.contact_discovery_max_contacts
+                eligible = deduplicate_contacts(await self._discover(context))
+                batch = await select_ranked_contacts(
+                    eligible,
+                    context.ranking_context,
+                    provider=self._ranking,
+                    max_contacts=self._settings.contact_discovery_max_contacts,
                 )
+                batch = [
+                    contact.model_copy(update={"rank": rank})
+                    for rank, contact in enumerate(batch, start=1)
+                ]
                 contacts = await self._persist(
                     strategy_id, discovery_run_id, batch, execution_id
                 )
@@ -227,11 +225,6 @@ class EngagementContactDiscoveryService:
 
     async def _generate_queries(self, context: _Context) -> list[ContactSearchQuery]:
         max_queries = self._settings.contact_discovery_max_queries
-        roles_by_ref = _target_roles_by_ref(context.roles)
-        prompt_context = {
-            **context.query_context,
-            "target_roles": _target_role_context(context.roles),
-        }
         observability = get_observability()
         metadata = {
             "provider": getattr(self._query_generation, "provider", None),
@@ -250,16 +243,20 @@ class EngagementContactDiscoveryService:
                     response = await self._query_generation.generate_structured(
                         system_prompt=contact_query_generation_system_prompt(),
                         user_prompt=contact_query_generation_user_prompt(
-                            prompt_context, max_queries=max_queries
+                            context.query_context, max_queries=max_queries
                         ),
                         response_model=ContactQueryPlan,
                     )
                 raw = (
-                    response.model_dump() if isinstance(response, BaseModel) else response
+                    response.model_dump()
+                    if isinstance(response, BaseModel)
+                    else response
                 )
                 plan = ContactQueryPlan.model_validate(raw)
                 query_count = len(plan.queries)
-                queries = _validate_query_plan(plan, set(roles_by_ref), max_queries)
+                queries = _validate_query_plan(
+                    plan, set(context.roles_by_ref), max_queries
+                )
             except (
                 ValidationError,
                 LLMStructuredOutputError,
@@ -357,14 +354,13 @@ class EngagementContactDiscoveryService:
                 break
         return list(sources.values())
 
-    async def _discover(self, context: _Context) -> list[RankedContact]:
-        accepted: list[RankedContact] = []
+    async def _discover(self, context: _Context) -> list[GroundedContactCandidate]:
+        accepted: list[GroundedContactCandidate] = []
         seen_urls: set[str] = set()
         row_limit = min(
             self._settings.contact_discovery_max_candidates, MAX_CANDIDATES_PER_PAGE
         )
         queries = await self._generate_queries(context)
-        roles_by_ref = _target_roles_by_ref(context.roles)
         for url in await self._search_sources(queries):
             try:
                 page = await self._fetch.fetch(url)
@@ -386,7 +382,7 @@ class EngagementContactDiscoveryService:
                 context, content, row_limit, source_url=final_url
             )
             for finding in findings.contacts:
-                role = roles_by_ref.get(finding.matched_target_role_ref or "")
+                role = context.roles_by_ref.get(finding.matched_target_role_ref or "")
                 if role is None:
                     get_observability().event(
                         "engagement_contact_candidate_rejected",
@@ -553,25 +549,35 @@ def _project_context(strategy: EngagementStrategy) -> _Context:
         "outreach_angle": strategy.outreach_angle[:1000],
         "commercial_rationale": (strategy.reasoning or "")[:1000] or None,
     }
+    roles_by_ref = {f"r{index}": role for index, role in enumerate(roles, start=1)}
+    target_roles = [
+        {"ref": ref, **role.model_dump()} for ref, role in roles_by_ref.items()
+    ]
+    query_context = {
+        "company": {**company_context, "employee_number": company.employee_number},
+        "strategy": strategy_context,
+        "target_roles": target_roles,
+    }
     return _Context(
         name,
         domain,
-        roles,
+        roles_by_ref,
         {
             "campaign": campaign.name,
             "company": company_context,
             "strategy": {
                 **strategy_context,
-                "target_roles": _target_role_context(roles),
+                "target_roles": target_roles,
                 "hypotheses": hypothesis_context,
             },
         },
+        query_context,
         {
-            "company": {
-                **company_context,
-                "employee_number": company.employee_number,
+            **query_context,
+            "strategy": {
+                **strategy_context,
+                "business_context": campaign.exploration.business_context,
             },
-            "strategy": strategy_context,
         },
     )
 
@@ -591,6 +597,10 @@ def create_configured_engagement_contact_discovery_service(
         ),
         query_generation=InstrumentedLLMProvider(
             registry.for_role(LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION),
+            capture_io=False,
+        ),
+        ranking=InstrumentedLLMProvider(
+            registry.for_role(LLMRole.ENGAGEMENT_CONTACT_RANKING),
             capture_io=False,
         ),
         settings=settings,

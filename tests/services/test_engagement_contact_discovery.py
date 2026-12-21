@@ -18,7 +18,7 @@ from virtual_company.domain.engagement.contracts import (
     EngagementValidationError,
 )
 from virtual_company.domain.engagement.dtos import TargetRoleInput
-from virtual_company.llm import LLMRateLimitError
+from virtual_company.llm import LLMConfigurationError, LLMRateLimitError
 from virtual_company.services.engagement_contact import (
     EngagementContactDiscoveryDispatchError,
     EngagementContactService,
@@ -29,10 +29,10 @@ from virtual_company.services.engagement_contact_discovery import (
     _project_context,
 )
 from virtual_company.services.engagement_contact_matching import (
-    RankedContact,
+    GroundedContactCandidate,
+    deduplicate_contacts,
     ground_contact,
     public_source_url,
-    rank_and_deduplicate,
     source_url_key,
 )
 from virtual_company.tools.web_fetch import WebFetchHttpError, WebPage
@@ -80,12 +80,44 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     assert resolved_roles == [
         LLMRole.ENGAGEMENT_CONTACT_DISCOVERY,
         LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION,
+        LLMRole.ENGAGEMENT_CONTACT_RANKING,
     ]
     assert isinstance(configured._extraction, InstrumentedLLMProvider)
     assert configured._extraction._provider is provider
     assert configured._extraction._capture_io_override is False
     assert isinstance(configured._query_generation, InstrumentedLLMProvider)
     assert configured._query_generation._capture_io_override is False
+    assert isinstance(configured._ranking, InstrumentedLLMProvider)
+    assert configured._ranking._capture_io_override is False
+
+
+def test_configured_contact_discovery_propagates_ranking_configuration_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.llm import LLMRole
+    from virtual_company.services import engagement_contact_discovery as module
+
+    class RegistryStub:
+        def __init__(self, settings: Settings) -> None:
+            pass
+
+        def for_role(self, role: LLMRole) -> object:
+            if role is LLMRole.ENGAGEMENT_CONTACT_RANKING:
+                raise LLMConfigurationError("ranking provider is misconfigured")
+            return MagicMock()
+
+    monkeypatch.setattr(module, "LLMRegistry", RegistryStub)
+    monkeypatch.setattr(
+        module, "create_web_search_tool", lambda settings, *, capture_results: object()
+    )
+    monkeypatch.setattr(
+        module, "create_web_fetch_tool", lambda settings, *, capture_urls: object()
+    )
+
+    with pytest.raises(LLMConfigurationError, match="ranking provider"):
+        module.create_configured_engagement_contact_discovery_service(
+            MagicMock(), Settings()
+        )
 
 
 @pytest.mark.parametrize(
@@ -174,7 +206,14 @@ ROLES = [
     TargetRoleInput(role="Chief Technology Officer", priority=1, reason="Architecture"),
     TargetRoleInput(role="VP of Engineering", priority=2, reason="Platform"),
 ]
-CONTEXT = _Context("Acme", "acme.example", ROLES, {"campaign": "Integration"}, {})
+CONTEXT = _Context(
+    "Acme",
+    "acme.example",
+    {"r1": ROLES[0], "r2": ROLES[1]},
+    {"campaign": "Integration"},
+    {"target_roles": [{"ref": "r1", **ROLES[0].model_dump()}]},
+    {},
+)
 PROFILE = "https://au.linkedin.com/in/alex-chen?utm_source=directory"
 
 
@@ -189,7 +228,7 @@ def grounded(
     content_truncated: bool = False,
     roles: list[TargetRoleInput] | None = None,
     **fields: str | None,
-) -> RankedContact | None:
+) -> GroundedContactCandidate | None:
     return ground_contact(
         ContactFinding(
             full_name=name,
@@ -307,7 +346,7 @@ def test_incidental_years_do_not_change_ranking() -> None:
     dated = grounded(
         "Alex Chen is CTO at Acme. Copyright 2026.", page_title="2025 leadership"
     )
-    assert current and dated and current.rank == dated.rank
+    assert current and dated and current.fallback_sort_key == dated.fallback_sort_key
 
 
 def test_grounded_alternative_title_uses_llm_selected_role_without_rewriting_title() -> None:
@@ -327,7 +366,7 @@ def test_grounded_alternative_title_uses_llm_selected_role_without_rewriting_tit
     assert finding.contact.discovery_reason == (
         "The documented service operations role aligns with the proposed workflow pilot."
     )
-    assert finding.rank[0] == 2
+    assert finding.fallback_sort_key[0] == 2
 
 
 @pytest.mark.asyncio
@@ -370,7 +409,7 @@ async def test_invalid_semantic_fields_do_not_drop_valid_page_contacts() -> None
     accepted = await service._discover(CONTEXT)
 
     extraction.assert_awaited_once()
-    assert [(item.contact.job_title, item.rank[0]) for item in accepted] == [
+    assert [(item.contact.job_title, item.fallback_sort_key[0]) for item in accepted] == [
         ("Head of Engineering", 2),
         ("CTO", 1),
     ]
@@ -548,7 +587,7 @@ def test_ranking_uses_role_priority_and_first_party_source_and_deduplicates_prof
         source="https://department.example/leadership",
     )
     assert official and secondary and namesake
-    ranked = rank_and_deduplicate([namesake, secondary, official], limit=2)
+    ranked = [item.contact for item in deduplicate_contacts([namesake, secondary, official])]
     assert [contact.job_title for contact in ranked] == ["CTO", "VP of Engineering"]
     assert ranked[0].linkedin_url == same_profile
     assert [source.url for source in ranked[0].source_urls] == [
@@ -560,7 +599,7 @@ def test_ranking_uses_role_priority_and_first_party_source_and_deduplicates_prof
 def identity_observation(
     path: str, *, name: str = "Alex Chen", profile: str | None = None,
     email: str | None = None,
-) -> RankedContact:
+) -> GroundedContactCandidate:
     excerpt = f"{name} is CTO at Acme."
     if profile:
         excerpt += f" {name}'s LinkedIn profile: {profile}."
@@ -583,7 +622,7 @@ def test_email_bridge_requires_compatible_profiles(conflicting: bool) -> None:
     b = identity_observation("b", profile=second_profile if conflicting else None, email=email)
     bridge = identity_observation("c", profile=first_profile, email=email)
     for observations in permutations((a, b, bridge)):
-        saved = rank_and_deduplicate(list(observations), limit=10)
+        saved = [item.contact for item in deduplicate_contacts(list(observations))]
         assert saved[0].linkedin_url == first_profile
         assert [source.url.rsplit("/", 1)[1] for source in saved[0].source_urls] == (
             ["a", "c"] if conflicting else ["a", "b", "c"]
@@ -607,7 +646,7 @@ def test_shared_identifier_does_not_combine_different_people(
 ) -> None:
     a = identity_observation("a", profile=profile, email=email)
     b = identity_observation("b", name="Morgan Lee", profile=profile, email=email)
-    saved = rank_and_deduplicate([b, a], limit=10)
+    saved = [item.contact for item in deduplicate_contacts([b, a])]
     assert [person.full_name for person in saved] == ["Alex Chen", "Morgan Lee"]
     assert all(person.email is None and person.linkedin_url is None for person in saved)
     assert [person.source_urls[0].url for person in saved] == [
@@ -618,7 +657,7 @@ def test_shared_identifier_does_not_combine_different_people(
 def test_same_profile_with_multiple_addresses_omits_the_unresolved_email() -> None:
     a = identity_observation("a", profile=PROFILE, email="alex@acme.example")
     b = identity_observation("b", profile=PROFILE, email="alex.chen@acme.example")
-    (saved,) = rank_and_deduplicate([b, a], limit=10)
+    (saved,) = [item.contact for item in deduplicate_contacts([b, a])]
     assert saved.email is None
     assert saved.linkedin_url == "https://www.linkedin.com/in/alex-chen"
     assert [source.url for source in saved.source_urls] == [
@@ -629,7 +668,7 @@ def test_same_profile_with_multiple_addresses_omits_the_unresolved_email() -> No
 def test_same_profile_accepts_case_variant_of_the_same_name() -> None:
     a = identity_observation("a", profile=PROFILE)
     b = identity_observation("b", name="ALEX CHEN", profile=PROFILE)
-    (saved,) = rank_and_deduplicate([b, a], limit=10)
+    (saved,) = [item.contact for item in deduplicate_contacts([b, a])]
     assert saved.full_name == "Alex Chen"
     assert saved.linkedin_url == "https://www.linkedin.com/in/alex-chen"
     assert [source.url for source in saved.source_urls] == [
@@ -642,8 +681,8 @@ def test_equal_rank_and_source_have_a_stable_representative() -> None:
     a = grounded(excerpt, linkedin_url=PROFILE)
     b = grounded(excerpt, name="ALEX CHEN", linkedin_url=PROFILE)
     assert a and b
-    forward = rank_and_deduplicate([a, b], limit=10)
-    backward = rank_and_deduplicate([b, a], limit=10)
+    forward = [item.contact for item in deduplicate_contacts([a, b])]
+    backward = [item.contact for item in deduplicate_contacts([b, a])]
     assert forward == backward
     assert forward[0].full_name == "ALEX CHEN"
 
@@ -661,7 +700,7 @@ def test_equal_evidence_conflicting_emails_are_omitted_in_every_order() -> None:
     assert a and b and no_email
     assert a.contact.email == first and b.contact.email == other
     for order in permutations((a, b, no_email)):
-        (saved,) = rank_and_deduplicate(list(order), limit=10)
+        (saved,) = [item.contact for item in deduplicate_contacts(list(order))]
         assert saved.email is None
         assert saved.linkedin_url == "https://www.linkedin.com/in/alex-chen"
         assert [source.url for source in saved.source_urls] == ["https://acme.example/team"]
@@ -678,7 +717,7 @@ def test_equally_attributed_profiles_in_one_excerpt_are_omitted() -> None:
     assert a and b
     assert a.contact.linkedin_url is b.contact.linkedin_url is None
     for order in permutations((a, b)):
-        (saved,) = rank_and_deduplicate(list(order), limit=10)
+        (saved,) = [item.contact for item in deduplicate_contacts(list(order))]
         assert saved.linkedin_url is None
         assert saved.full_name == "Alex Chen"
         assert [source.url for source in saved.source_urls] == ["https://acme.example/team"]
@@ -709,6 +748,7 @@ def engine(*, settings: Settings | None = None):
         search=search,
         fetch=fetch,
         extraction=extraction,
+        ranking=SimpleNamespace(generate_structured=AsyncMock(return_value={})),
         query_generation=SimpleNamespace(
             generate_structured=AsyncMock(
                 return_value={"queries": [planned_query()]}
@@ -733,7 +773,11 @@ def strategy_context(target_roles):
     target = SimpleNamespace(
         exploration_company=observation,
         engagement_run=SimpleNamespace(
-            engagement=SimpleNamespace(exploration_id=exploration_id, name="Campaign")
+            engagement=SimpleNamespace(
+                exploration_id=exploration_id,
+                name="Campaign",
+                exploration=SimpleNamespace(business_context="Investigate integration opportunities."),
+            )
         ),
         hypothesis_associations=[],
     )
@@ -765,7 +809,7 @@ def test_context_accepts_structurally_valid_role_vocabulary(role: str) -> None:
     context = _project_context(
         strategy_context([{"role": role, "priority": 1, "reason": "Valid reason"}])
     )
-    assert [item.role for item in context.roles] == [role]
+    assert [item.role for item in context.roles_by_ref.values()] == [role]
 
 
 @pytest.mark.parametrize(
@@ -785,7 +829,7 @@ def test_context_rejects_structurally_invalid_roles(roles) -> None:
 
 def test_roles_are_sorted_by_priority() -> None:
     context = _project_context(strategy_context([role.model_dump() for role in reversed(ROLES)]))
-    assert [role.priority for role in context.roles] == [1, 2]
+    assert [role.priority for role in context.roles_by_ref.values()] == [1, 2]
 
 
 def test_context_accepts_equivalent_company_domain_spelling() -> None:
@@ -1032,6 +1076,9 @@ async def test_default_plan_runs_once_and_applies_search_page_and_contact_limits
     ]
     assert extraction.await_count == 20
     assert len(service._persist.await_args.args[2]) == 10
+    ranking = service._ranking.generate_structured
+    ranking.assert_awaited_once()
+    assert len(json.loads(ranking.await_args.kwargs["user_prompt"])["candidates"]) == 20
 
 
 @pytest.mark.asyncio
@@ -1147,7 +1194,9 @@ async def test_raw_rows_do_not_use_the_next_page_budget(first_page_grounded: boo
     assert [item.contact.source_urls[0].url for item in accepted] == (
         [first, first, second] if first_page_grounded else [second]
     )
-    (saved,) = rank_and_deduplicate(accepted, limit=service._settings.contact_discovery_max_contacts)
+    eligible = deduplicate_contacts(accepted)
+    assert len(eligible) == (2 if first_page_grounded else 1)
+    saved = eligible[0].contact
     assert saved.full_name == "Alex Chen"
     assert [source.url for source in saved.source_urls] == [second]
     assert search.await_count == 1
@@ -1282,3 +1331,323 @@ async def test_search_timeout_and_invalid_extraction_fail_discovery() -> None:
     llm.side_effect = LLMRateLimitError("Extraction provider unavailable")
     with pytest.raises(LLMRateLimitError):
         await service._discover(CONTEXT)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 10])
+async def test_ranking_gets_complete_grounded_collection_before_limit(
+    limit: int,
+) -> None:
+    service, search, fetch, extraction = engine(
+        settings=Settings(contact_discovery_max_contacts=limit)
+    )
+    roles = [
+        {"role": "CTO", "priority": 1, "reason": "Architecture review"},
+        {
+            "role": "Integration engineer " * 40,
+            "priority": 3,
+            "reason": "Hands-on evaluation. " * 90,
+        },
+    ]
+    context = _project_context(strategy_context(roles))
+    service._load_context = AsyncMock(return_value=context)
+    service._persist = AsyncMock(return_value=[])
+    url = "https://acme.example/team"
+    search.return_value = SearchResponse(results=[SearchResult(url=url, title="Team")])
+    cto = "Alex Chen is CTO at Acme."
+    engineer = f"Jo Rivera is Platform Engineer at Acme. Jo Rivera's LinkedIn profile: {PROFILE}."
+    wrong_company = "Morgan Lee is CTO at Beta."
+    former = "Taylor Kim was formerly CTO at Acme."
+    fetch.return_value = WebPage(
+        url=url,
+        content=f"{cto}\n{engineer}\n{wrong_company}\n{former}\nUnrelated page copy.",
+    )
+
+    def row(name: str, title: str, excerpt: str, ref: str = "r1") -> dict[str, str]:
+        return {
+            "full_name": name,
+            "job_title": title,
+            "matched_target_role_ref": ref,
+            "reason": "Could evaluate integration feasibility.",
+            "excerpt": excerpt,
+        }
+
+    extraction.return_value = {
+        "contacts": [
+            row("Alex Chen", "CTO", cto),
+            row("Alex Chen", "CTO", cto),
+            {
+                **row("Jo Rivera", "Platform Engineer", engineer, "r2"),
+                "linkedin_url": PROFILE,
+            },
+            row("Morgan Lee", "CTO", wrong_company),
+            row("Taylor Kim", "CTO", former),
+            row("Taylor Kim", "CTO", "Taylor Kim is CTO at Acme."),
+            row("Alex Chen", "CTO", cto, "r9"),
+        ]
+    }
+    ranking = service._ranking.generate_structured
+    ranking.return_value = ranking_response("c2", "c1")
+    await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    ranking.assert_awaited_once()
+    payload = json.loads(ranking.await_args.kwargs["user_prompt"])
+    assert payload["company"] == {
+        "name": "Acme",
+        "domain": "acme.example",
+        "industry": "Software",
+        "country": "Australia",
+        "state": "Victoria",
+        "city": "Melbourne",
+        "employee_number": 120,
+    }
+    assert payload["strategy"] == {
+        "name": "Strategy",
+        "value_proposition": "A value proposition",
+        "outreach_angle": "An outreach angle",
+        "commercial_rationale": "The platform expansion makes a feasibility discussion relevant.",
+        "business_context": "Investigate integration opportunities.",
+    }
+    assert payload["target_roles"] == [
+        {"ref": "r1", **roles[0]},
+        {
+            "ref": "r2",
+            **roles[1],
+            "role": roles[1]["role"].strip(),
+            "reason": roles[1]["reason"].strip(),
+        },
+    ]
+    assert payload["candidates"] == [
+        {
+            "ref": "c1",
+            "job_title": "CTO",
+            "matched_target_role_ref": "r1",
+            "discovery_reason": "Could evaluate integration feasibility.",
+            "evidence_excerpt": cto,
+            "source_url": url,
+            "has_business_email": False,
+            "has_linkedin_profile": False,
+        },
+        {
+            "ref": "c2",
+            "job_title": "Platform Engineer",
+            "matched_target_role_ref": "r2",
+            "discovery_reason": "Could evaluate integration feasibility.",
+            "evidence_excerpt": engineer.replace(f"{PROFILE}.", "[contact detail]"),
+            "source_url": url,
+            "has_business_email": False,
+            "has_linkedin_profile": True,
+        },
+    ]
+    assert "Unrelated page copy." not in ranking.await_args.kwargs["user_prompt"]
+    batch = service._persist.await_args.args[2]
+    assert [(item.full_name, item.job_title) for item in batch] == [
+        ("Jo Rivera", "Platform Engineer"),
+        ("Alex Chen", "CTO"),
+    ][:limit]
+    assert [item.rank for item in batch] == list(range(1, len(batch) + 1))
+    assert batch[0].discovery_reason == "Could evaluate integration feasibility."
+    assert batch[0].linkedin_url == "https://www.linkedin.com/in/alex-chen"
+
+
+def ranking_response(*refs: str) -> dict[str, object]:
+    return {
+        "ranked_contacts": [
+            {"contact_ref": ref, "reason": "Could evaluate the proposed integration."}
+            for ref in refs
+        ]
+    }
+
+
+@pytest.fixture
+def ranking_candidates() -> list[GroundedContactCandidate]:
+    first = grounded(
+        "Alex Chen is CTO at Acme. Alex Chen's business email: alex@acme.example.",
+        email="alex@acme.example",
+    )
+    second = grounded("Jo Rivera is CTO at Acme.", name="Jo Rivera")
+    assert first and second
+    return deduplicate_contacts([second, first])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [0, 1])
+async def test_ranking_skips_zero_or_one(
+    count: int,
+    ranking_candidates: list[GroundedContactCandidate],
+) -> None:
+    from virtual_company.services.engagement_contact_ranking import (
+        select_ranked_contacts,
+    )
+
+    generate = AsyncMock()
+    selected = await select_ranked_contacts(
+        ranking_candidates[:count],
+        {},
+        provider=SimpleNamespace(generate_structured=generate),
+        max_contacts=1,
+    )
+    generate.assert_not_awaited()
+    assert selected == [item.contact for item in ranking_candidates[:count]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("response", "error", "category"),
+    [
+        (ranking_response("c2", "c3"), None, "invalid_permutation"),
+        (ranking_response("c2", "c2"), None, "invalid_permutation"),
+        (ranking_response("c2"), None, "invalid_permutation"),
+        (ranking_response(), None, "structured_output"),
+        (
+            {"ranked_contacts": [{"contact_ref": "c2", "reason": "  "}]},
+            None,
+            "structured_output",
+        ),
+        (
+            {"ranked_contacts": [{"contact_ref": "c2", "reason": 12}]},
+            None,
+            "structured_output",
+        ),
+        (
+            {
+                "ranked_contacts": [
+                    {"contact_ref": "c2", "reason": "embedded\x00control"}
+                ]
+            },
+            None,
+            "structured_output",
+        ),
+        ({"ranked_contacts": "invalid"}, None, "structured_output"),
+        (None, LLMRateLimitError("test"), "provider_failure"),
+        (None, TimeoutError(), "timeout"),
+    ],
+)
+async def test_invalid_rankings_use_complete_fallback_before_limit(
+    response: object,
+    error: Exception | None,
+    category: str,
+    ranking_candidates: list[GroundedContactCandidate],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_ranking as module
+
+    telemetry = MagicMock()
+    telemetry.context.return_value = nullcontext()
+    monkeypatch.setattr(module, "get_observability", lambda: telemetry)
+    generate = AsyncMock(return_value=response, side_effect=error)
+    selected = await module.select_ranked_contacts(
+        ranking_candidates,
+        {},
+        provider=SimpleNamespace(generate_structured=generate),
+        max_contacts=1,
+    )
+    generate.assert_awaited_once()
+    assert selected[0] is ranking_candidates[0].contact
+    assert len(selected) == 1
+    assert telemetry.event.call_args.kwargs["fallback_category"] == category
+    assert telemetry.event.call_args.kwargs["ordered_contact_refs"] == ["c1", "c2"]
+    telemetry.span.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_ranking_deadline_uses_fallback(
+    ranking_candidates: list[GroundedContactCandidate],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_ranking as module
+
+    async def stall(**kwargs: object) -> None:
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(module, "_RANKING_TIMEOUT_SECONDS", 0)
+    generate = AsyncMock(side_effect=stall)
+    selected = await module.select_ranked_contacts(
+        ranking_candidates,
+        {},
+        provider=SimpleNamespace(generate_structured=generate),
+        max_contacts=10,
+    )
+    assert all(
+        a is b.contact for a, b in zip(selected, ranking_candidates, strict=True)
+    )
+    generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_ranking_configuration_error_during_execution_propagates(
+    ranking_candidates: list[GroundedContactCandidate],
+) -> None:
+    from virtual_company.services.engagement_contact_ranking import (
+        select_ranked_contacts,
+    )
+
+    generate = AsyncMock(side_effect=LLMConfigurationError("invalid ranking config"))
+    with pytest.raises(LLMConfigurationError, match="invalid ranking config"):
+        await select_ranked_contacts(
+            ranking_candidates,
+            {},
+            provider=SimpleNamespace(generate_structured=generate),
+            max_contacts=10,
+        )
+    generate.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [asyncio.CancelledError, RuntimeError])
+async def test_ranking_unexpected_errors_and_cancellation_propagate(
+    error: type[BaseException],
+    ranking_candidates: list[GroundedContactCandidate],
+) -> None:
+    service, *_ = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._discover = AsyncMock(return_value=ranking_candidates)
+    service._persist = AsyncMock()
+    generate = service._ranking.generate_structured
+    generate.side_effect = error
+    with pytest.raises(error):
+        await service.discover_contacts_for_strategy(uuid4(), uuid4())
+    generate.assert_awaited_once()
+    service._persist.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("capture_io", [False, True])
+async def test_ranking_diagnostics_and_contact_detail_minimization(
+    capture_io: bool,
+    ranking_candidates: list[GroundedContactCandidate],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_ranking as module
+
+    telemetry = MagicMock(capture_io=capture_io)
+    telemetry.context.return_value = nullcontext()
+    telemetry.span.return_value = nullcontext()
+    monkeypatch.setattr(module, "get_observability", lambda: telemetry)
+    generate = AsyncMock(return_value=ranking_response("c2", "c1"))
+    selected = await module.select_ranked_contacts(
+        ranking_candidates,
+        {},
+        provider=SimpleNamespace(generate_structured=generate),
+        max_contacts=10,
+    )
+    assert selected[0] is ranking_candidates[1].contact
+    assert selected[1] is ranking_candidates[0].contact
+    payload = generate.await_args.kwargs["user_prompt"]
+    assert "alex@acme.example" not in payload
+    assert json.loads(payload)["candidates"][0]["has_business_email"] is True
+    assert (
+        telemetry.context.call_args.kwargs["prompt_name"]
+        == "engagement_contact_ranking"
+    )
+    assert telemetry.context.call_args.kwargs["prompt_version"] == "v1"
+    assert telemetry.event.call_args.kwargs["validation_outcome"] == "valid"
+    assert telemetry.event.call_args.kwargs["ordered_contact_refs"] == ["c2", "c1"]
+    assert "ranking_reasons" not in telemetry.event.call_args.kwargs
+    if capture_io:
+        assert list(json.loads(telemetry.span.call_args.kwargs["ranking_reasons"])) == [
+            "c2",
+            "c1",
+        ]
+    else:
+        telemetry.span.assert_not_called()

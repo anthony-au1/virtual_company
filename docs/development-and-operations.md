@@ -84,10 +84,16 @@ constraints are defined in `config.py` and `.env.example`):
   to the global total search cap. Each distinct eligible final source can
   trigger one extraction call, with at most the lower of the candidate limit
   and 10 rows requested per page. Rejected and duplicate rows do not use
-  another page's allowance. The contact limit applies after grounding and
-  deduplication. Each extraction receives at most 15,000 source characters.
+  another page's allowance. The contact limit applies after grounding,
+  deduplication, and Contact Ranking or deterministic fallback. Each extraction
+  receives at most 15,000 source characters.
   The engine uses a 30-second search timeout and a 60-second extraction
   timeout per call.
+- Contact Ranking uses `LLM_CONTACT_DISCOVERY_RANKING_PROVIDER` or inherits
+  `LLM_PROVIDER`. `OPENAI_CONTACT_DISCOVERY_RANKING_MODEL` defaults to
+  `gpt-6-luna`, `OPENAI_CONTACT_DISCOVERY_RANKING_REASONING_EFFORT` to `low`,
+  and `ANTHROPIC_CONTACT_DISCOVERY_RANKING_MODEL` to `claude-sonnet-5`.
+  The operation has a 60-second deadline that includes provider retries.
 - Outreach Generation uses the dedicated `ENGAGEMENT_OUTREACH_GENERATION` LLM
   role. Provider selection uses `LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER`
   and falls back to `LLM_PROVIDER`. OpenAI model selection uses

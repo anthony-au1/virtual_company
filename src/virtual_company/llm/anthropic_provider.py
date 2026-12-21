@@ -6,12 +6,20 @@ import logging
 import time
 from typing import cast
 
-from anthropic import AsyncAnthropic, AuthenticationError, RateLimitError
+from anthropic import (
+    APIError,
+    APIResponseValidationError,
+    APITimeoutError,
+    AsyncAnthropic,
+    AuthenticationError,
+    RateLimitError,
+)
 from pydantic import SecretStr
 
 from virtual_company.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
+    LLMError,
     LLMRateLimitError,
     LLMStructuredOutputError,
     T,
@@ -87,6 +95,14 @@ class AnthropicProvider:
             raise LLMAuthenticationError("Anthropic authentication failed") from error
         except RateLimitError as error:
             raise LLMRateLimitError("Anthropic rate limit exceeded") from error
+        except APITimeoutError as error:
+            raise TimeoutError("Anthropic request timed out") from error
+        except APIResponseValidationError as error:
+            raise LLMStructuredOutputError(
+                "Anthropic returned an invalid structured response"
+            ) from error
+        except APIError as error:
+            raise LLMError("Anthropic request failed") from error
         duration_ms = int((time.perf_counter() - started) * 1000)
         usage = getattr(response, "usage", None)
         stop_reason = getattr(response, "stop_reason", None)

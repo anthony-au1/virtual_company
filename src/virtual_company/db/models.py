@@ -1044,11 +1044,18 @@ class EngagementContact(Base):
     __tablename__ = "engagement_contact"
     __table_args__ = (
         Index("ix_engagement_contact_discovery_run_id", "discovery_run_id"),
+        CheckConstraint(
+            "rank IS NULL OR rank > 0", name="ck_engagement_contact_rank_positive"
+        ),
+        UniqueConstraint(
+            "discovery_run_id", "rank", name="uq_engagement_contact_run_rank"
+        ),
     )
 
     id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True), primary_key=True, default=uuid4
     )
+    rank: Mapped[int | None] = mapped_column(Integer)
     discovery_run_id: Mapped[UUID] = mapped_column(
         PostgreSQLUUID(as_uuid=True),
         ForeignKey(

@@ -319,6 +319,7 @@ def test_get_run_and_contacts_expose_only_persisted_public_fields():
     contact = SimpleNamespace(
         id=uuid4(),
         discovery_run_id=run.id,
+        rank=1,
         full_name="Alex Chen",
         job_title="CTO",
         company_name="Acme",
@@ -345,6 +346,7 @@ def test_get_run_and_contacts_expose_only_persisted_public_fields():
         {
             "id": str(contact.id),
             "discovery_run_id": str(run.id),
+            "rank": 1,
             "full_name": "Alex Chen",
             "job_title": "CTO",
             "company_name": "Acme",

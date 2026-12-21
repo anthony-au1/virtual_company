@@ -2392,9 +2392,23 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 generate_structured=AsyncMock(side_effect=generate_queries)
             )
             extraction.generate_structured.side_effect = extract
+
+            async def rank(*, user_prompt: str, **kwargs: object) -> dict[str, object]:
+                assert not session.in_transaction()
+                candidates = json.loads(user_prompt)["candidates"]
+                assert [item["source_url"] for item in candidates] == [fetched_url, other_url]
+                assert [item["has_business_email"] for item in candidates] == [True, False]
+                return {
+                    "ranked_contacts": [
+                        {"contact_ref": "c2", "reason": "Prioritize this introduction."},
+                        {"contact_ref": "c1", "reason": "Can also evaluate the integration."},
+                    ],
+                }
+
+            ranking = SimpleNamespace(generate_structured=AsyncMock(side_effect=rank))
             discovery = EngagementContactDiscoveryService(
                 session, search=search, fetch=fetch, extraction=extraction,
-                query_generation=query_generation,
+                query_generation=query_generation, ranking=ranking,
             )
             with pytest.raises(EngagementConflictError, match="approved Strategy"):
                 await discovery.discover_contacts_for_strategy(
@@ -2408,15 +2422,16 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             query_generation.generate_structured.assert_not_awaited()
 
             (
-                first_contact,
                 first_namesake,
+                first_contact,
             ) = await discovery.discover_contacts_for_strategy(strategy_id, first)
             (
-                second_contact,
                 second_namesake,
+                second_contact,
             ) = await discovery.discover_contacts_for_strategy(strategy_id, second)
             assert first_contact.id != second_contact.id
             assert first_namesake.id != second_namesake.id
+            first_ids = (first_namesake.id, first_contact.id)
             assert first_contact.email == second_contact.email == "jo@original.example"
             assert (
                 first_contact.source_urls
@@ -2436,7 +2451,9 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
             create_contacts = EngagementContactRepository.create_contacts
 
             async def fail_after_flush(repository, discovery_run_id, batch):
-                assert len(batch) == 2
+                assert [contact.linkedin_url for contact in batch] == [
+                    second_profile, first_profile
+                ]
                 await create_contacts(repository, discovery_run_id, batch)
                 raise RuntimeError("Injected contact write failure")
 
@@ -2448,14 +2465,22 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                     RuntimeError, match="Injected contact write failure"
                 ):
                     await discovery.discover_contacts_for_strategy(strategy_id, third)
+            with pytest.raises(ExecutionOwnershipLostError):
+                await discovery.discover_contacts_for_strategy(
+                    strategy_id, third, execution_id=uuid4()
+                )
             search.search.return_value = SearchResponse(results=[])
             assert (
                 await discovery.discover_contacts_for_strategy(strategy_id, fourth)
                 == []
             )
-            assert query_generation.generate_structured.await_count == 4
+            assert query_generation.generate_structured.await_count == 5
+            assert ranking.generate_structured.await_count == 4
 
         async with sessions() as observer:
+            readback = await EngagementContactRepository(observer).list_contacts(first)
+            assert readback[0].created_at == readback[1].created_at
+            assert [item.id for item in readback] == sorted(first_ids)
             contacts = list(
                 await observer.scalars(
                     select(EngagementContact).where(

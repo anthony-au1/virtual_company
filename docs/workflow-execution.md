@@ -124,9 +124,10 @@ Ambiguous publication remains queued for delivery or stale reconciliation.
 The adapter uses shared claim, heartbeat, and UUID-fenced terminal updates. Its
 LangGraph resolves the Strategy ID from the persisted Discovery Run and invokes
 the Phase 6A engine once. Graph state contains identifiers and a contact count.
-The engine performs providers outside transactions and writes the grounded
-batch atomically. Its final transaction locks the live execution UUID before
-the Discovery Run, so reconciliation cannot revoke ownership during commit.
+The engine performs provider calls, including Contact Ranking, outside
+transactions and writes the selected grounded batch atomically. Its final
+transaction locks the live execution UUID before the Discovery Run, so
+reconciliation cannot revoke ownership during commit.
 
 The existing repository has no automatic retry/attempt history. Duplicate
 delivery after claim is skipped, failures are terminal, and repeating

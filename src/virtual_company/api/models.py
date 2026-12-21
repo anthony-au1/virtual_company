@@ -350,6 +350,7 @@ class EngagementContactResponse(BaseModel):
 
     id: UUID
     discovery_run_id: UUID
+    rank: int | None
     full_name: str
     job_title: str | None
     company_name: str | None

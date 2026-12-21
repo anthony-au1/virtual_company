@@ -270,6 +270,7 @@ class ContactSourceInput(_EngagementInput):
 
 class ContactCreate(_EngagementInput):
     full_name: str = Field(max_length=255)
+    rank: int | None = None
     job_title: str | None = Field(default=None, max_length=255)
     company_name: str | None = Field(default=None, max_length=255)
     email: str | None = Field(default=None, max_length=320)

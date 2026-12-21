@@ -66,6 +66,16 @@ guarantee factual correctness.
   Target Role reference; application checks resolve it and continue verifying
   the actual title, employment excerpt, company attribution, and optional
   contact details deterministically.
+- The dedicated `engagement_contact_ranking` role takes the complete grounded,
+  deduplicated collection when at least two contacts qualify. It returns an
+  ordered permutation with a short business justification per reference.
+  The service validates the entire response and falls back to the established
+  deterministic ordering on provider failure, timeout, or invalid output.
+  Provider telemetry records prompt identity, effective settings and usage.
+  The ranking event adds counts, validation and fallback metadata, and ordered
+  local references. Validated ranking reasons are available in opt-in trace
+  metadata via `LANGFUSE_CAPTURE_IO`. Raw provider input and output capture is
+  disabled for this operation.
 
 The above is a high-level map; inspect each workflow graph and service before
 changing call counts or semantics.

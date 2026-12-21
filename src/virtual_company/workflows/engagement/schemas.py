@@ -41,6 +41,28 @@ class ContactFindings(BaseModel):
     contacts: list[ContactFinding] = Field(max_length=MAX_CANDIDATES_PER_PAGE)
 
 
+class RankedContactEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    contact_ref: str = Field(pattern=r"^c[1-9][0-9]*$")
+    reason: str = Field(min_length=1, max_length=240)
+
+    @field_validator("reason", mode="before")
+    @classmethod
+    def normalize_reason(cls, value: object) -> object:
+        if isinstance(value, str):
+            value = value.strip()
+            if not value.isprintable():
+                raise ValueError("ranking reason must contain printable text")
+        return value
+
+
+class ContactRanking(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    ranked_contacts: list[RankedContactEntry] = Field(min_length=1)
+
+
 class GeneratedEngagementStrategy(BaseModel):
     """One unpersisted Strategy returned by structured generation."""
 

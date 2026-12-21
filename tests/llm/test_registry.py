@@ -720,3 +720,122 @@ def test_selected_provider_requires_its_api_key() -> None:
 
     with pytest.raises(LLMConfigurationError, match="ANTHROPIC_API_KEY"):
         registry.for_role(LLMRole.RESEARCH)
+
+
+def test_contact_ranking_settings_are_independent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ranking_role = LLMRole.ENGAGEMENT_CONTACT_RANKING
+    keys = {"openai_api_key": SecretStr("test"), "anthropic_api_key": SecretStr("test")}
+    ranking = LLMRegistry(Settings(**keys)).for_role(ranking_role)
+    assert isinstance(ranking, OpenAIProvider)
+    assert (ranking.role, ranking.model, ranking.reasoning_effort) == (
+        "engagement_contact_ranking",
+        "gpt-6-luna",
+        "low",
+    )
+    inherited = LLMRegistry(Settings(llm_provider="anthropic", **keys)).for_role(
+        ranking_role
+    )
+    assert isinstance(inherited, AnthropicProvider)
+    assert inherited.model == "claude-sonnet-5"
+
+    monkeypatch.setenv("LLM_CONTACT_DISCOVERY_RANKING_PROVIDER", "openai")
+    monkeypatch.setenv("OPENAI_CONTACT_DISCOVERY_RANKING_MODEL", "ranking-openai")
+    monkeypatch.setenv("OPENAI_CONTACT_DISCOVERY_RANKING_REASONING_EFFORT", "high")
+    monkeypatch.setenv("ANTHROPIC_CONTACT_DISCOVERY_RANKING_MODEL", "ranking-anthropic")
+    registry = LLMRegistry(Settings(llm_provider="anthropic", **keys))
+    ranking = registry.for_role(ranking_role)
+    assert isinstance(ranking, OpenAIProvider)
+    assert (ranking.model, ranking.reasoning_effort) == ("ranking-openai", "high")
+    assert (
+        registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY).model
+        == "claude-sonnet-5"
+    )
+    assert (
+        registry.for_role(LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION).model
+        == "claude-sonnet-5"
+    )
+
+    monkeypatch.setenv("LLM_CONTACT_DISCOVERY_RANKING_PROVIDER", "anthropic")
+    registry = LLMRegistry(Settings(**keys))
+    ranking = registry.for_role(ranking_role)
+    assert isinstance(ranking, AnthropicProvider)
+    assert ranking.model == "ranking-anthropic"
+    assert registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY).model == "gpt-6-luna"
+
+
+@pytest.mark.parametrize("provider_name", ["openai", "anthropic"])
+@pytest.mark.asyncio
+async def test_contact_ranking_schema_through_provider_adapter(
+    provider_name: str,
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from anthropic import transform_schema
+    from openai.lib._pydantic import to_strict_json_schema
+
+    from virtual_company.llm import InstrumentedLLMProvider
+    from virtual_company.workflows.engagement.prompts import (
+        contact_ranking_system_prompt,
+    )
+    from virtual_company.workflows.engagement.schemas import ContactRanking
+
+    parsed = ContactRanking.model_validate(
+        {
+            "ranked_contacts": [
+                {"contact_ref": "c2", "reason": "Direct integration evaluation fit."},
+                {"contact_ref": "c1", "reason": "Could support implementation."},
+            ]
+        }
+    )
+    role = LLMRole.ENGAGEMENT_CONTACT_RANKING.value
+    client = MagicMock()
+    if provider_name == "openai":
+        raw_response = MagicMock()
+        raw_response.parse.return_value = SimpleNamespace(output_parsed=parsed)
+        parse = client.responses.with_raw_response.parse = AsyncMock(
+            return_value=raw_response
+        )
+        adapter = OpenAIProvider(
+            api_key="test",
+            model="gpt-6-luna",
+            role=role,
+            client=client,
+            reasoning_effort="low",
+        )
+        schema_parameter, schema_transform = "text_format", to_strict_json_schema
+    else:
+        parse = client.messages.parse = AsyncMock(
+            return_value=SimpleNamespace(parsed_output=parsed)
+        )
+        adapter = AnthropicProvider(
+            api_key="test",
+            model="claude-sonnet-5",
+            role=role,
+            client=client,
+        )
+        schema_parameter, schema_transform = "output_format", transform_schema
+
+    telemetry = MagicMock()
+    provider = InstrumentedLLMProvider(adapter, telemetry, capture_io=False)
+    result = await provider.generate_structured(
+        system_prompt=contact_ranking_system_prompt(),
+        user_prompt="{}",
+        response_model=ContactRanking,
+    )
+
+    assert result is parsed
+    parse.assert_awaited_once()
+    schema = schema_transform(parse.await_args.kwargs[schema_parameter])
+    assert schema["required"] == ["ranked_contacts"]
+    assert schema["additionalProperties"] is False
+    assert schema["$defs"]["RankedContactEntry"]["required"] == [
+        "contact_ref",
+        "reason",
+    ]
+    assert schema["$defs"]["RankedContactEntry"]["additionalProperties"] is False
+    assert telemetry.event.call_args.args == ("llm_request_completed",)
+    assert telemetry.event.call_args.kwargs["role"] == role
+    assert telemetry.event.call_args.kwargs["provider"] == provider_name

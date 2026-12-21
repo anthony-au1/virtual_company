@@ -19,4 +19,5 @@ class LLMRole(StrEnum):
     ENGAGEMENT_STRATEGY_GENERATION = "engagement_strategy_generation"
     ENGAGEMENT_CONTACT_QUERY_GENERATION = "engagement_contact_query_generation"
     ENGAGEMENT_CONTACT_DISCOVERY = "engagement_contact_discovery"
+    ENGAGEMENT_CONTACT_RANKING = "engagement_contact_ranking"
     ENGAGEMENT_OUTREACH_GENERATION = "engagement_outreach_generation"
