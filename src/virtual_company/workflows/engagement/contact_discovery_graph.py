@@ -1,6 +1,8 @@
 """Thin LangGraph orchestration for an existing Contact Discovery Run."""
 
+import asyncio
 from collections.abc import Callable
+from time import perf_counter
 from uuid import UUID
 
 from langgraph.graph import END, START, StateGraph
@@ -11,6 +13,7 @@ from virtual_company.domain.engagement.contracts import (
     EngagementNotFoundError,
     EngagementValidationError,
 )
+from virtual_company.observability import get_observability
 from virtual_company.repositories.engagement_contact import EngagementContactRepository
 from virtual_company.services.engagement_contact_discovery import (
     EngagementContactDiscoveryService,
@@ -47,23 +50,79 @@ class EngagementContactDiscoveryWorkflow:
     async def _resolve_discovery(
         self, state: EngagementContactDiscoveryState
     ) -> dict[str, UUID]:
+        started = perf_counter()
         async with self._sessions() as session:
-            run = await EngagementContactRepository(session).get_discovery_run(
-                state["discovery_run_id"]
-            )
-            if run is None:
-                raise EngagementNotFoundError("Contact Discovery Run not found")
-            if run.status != ContactDiscoveryRunStatus.RUNNING.value:
-                raise EngagementValidationError("Contact Discovery Run is not running")
-            return {"strategy_id": run.engagement_strategy_id}
+            try:
+                run = await EngagementContactRepository(session).get_discovery_run(
+                    state["discovery_run_id"]
+                )
+                if run is None:
+                    raise EngagementNotFoundError("Contact Discovery Run not found")
+                if run.status != ContactDiscoveryRunStatus.RUNNING.value:
+                    raise EngagementValidationError(
+                        "Contact Discovery Run is not running"
+                    )
+                return {"strategy_id": run.engagement_strategy_id}
+            except BaseException as error:
+                get_observability().event(
+                    "engagement_contact_discovery_summary",
+                    engagement_contact_discovery_run_id=str(state["discovery_run_id"]),
+                    workflow_execution_id=str(state["execution_id"]),
+                    terminal_outcome=(
+                        "cancelled"
+                        if isinstance(error, asyncio.CancelledError)
+                        else "failed"
+                    ),
+                    failure_stage="resolve_discovery",
+                    error_category=type(error).__name__,
+                    total_duration_ms=int((perf_counter() - started) * 1000),
+                    stage_outcomes={
+                        "context": "not_reached",
+                        "query_generation": "not_reached",
+                        "source_discovery": "not_reached",
+                        "fetching": "not_reached",
+                        "extraction": "not_reached",
+                        "grounding": "not_reached",
+                        "deduplication": "not_reached",
+                        "ranking": "not_reached",
+                        "persistence": "not_reached",
+                    },
+                )
+                raise
 
     async def _discover_contacts(
         self, state: EngagementContactDiscoveryState
     ) -> dict[str, int]:
         async with self._sessions() as session:
-            contacts = await self._create_discovery(
-                session
-            ).discover_contacts_for_strategy(
+            initialization_started = perf_counter()
+            try:
+                discovery = self._create_discovery(session)
+            except Exception as error:
+                get_observability().event(
+                    "engagement_contact_discovery_summary",
+                    engagement_strategy_id=str(state["strategy_id"]),
+                    engagement_contact_discovery_run_id=str(state["discovery_run_id"]),
+                    workflow_execution_id=str(state["execution_id"]),
+                    terminal_outcome="failed",
+                    failure_stage="provider_initialization",
+                    error_category=type(error).__name__,
+                    total_duration_ms=int(
+                        (perf_counter() - initialization_started) * 1000
+                    ),
+                    stage_outcomes={
+                        "context": "not_reached",
+                        "query_generation": "not_reached",
+                        "source_discovery": "not_reached",
+                        "fetching": "not_reached",
+                        "extraction": "not_reached",
+                        "grounding": "not_reached",
+                        "deduplication": "not_reached",
+                        "ranking": "not_reached",
+                        "persistence": "not_reached",
+                    },
+                )
+                raise
+            contacts = await discovery.discover_contacts_for_strategy(
                 state["strategy_id"],
                 state["discovery_run_id"],
                 execution_id=state["execution_id"],

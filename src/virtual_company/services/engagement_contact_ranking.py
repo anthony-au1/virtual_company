@@ -3,6 +3,8 @@
 import asyncio
 import json
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 from time import perf_counter
 
 from pydantic import BaseModel, ValidationError
@@ -35,6 +37,20 @@ _CONTACT_DETAILS = re.compile(
 )
 
 
+@dataclass(frozen=True)
+class ContactRankingSummary:
+    eligible_candidate_count: int
+    executed: bool
+    provider: str | None
+    model: str | None
+    skip_reason: str | None
+    validation_outcome: str
+    fallback_used: bool
+    fallback_category: str | None
+    selected_contact_count: int
+    duration_ms: int
+
+
 def _candidate_context(
     ref: str, candidate: GroundedContactCandidate
 ) -> dict[str, object]:
@@ -61,6 +77,7 @@ async def select_ranked_contacts(
     *,
     provider: LLMProvider,
     max_contacts: int,
+    summary_callback: Callable[[ContactRankingSummary], None] | None = None,
 ) -> list[ContactCreate]:
     """Apply a complete model ordering or retain the incoming fallback order."""
     started = perf_counter()
@@ -136,19 +153,35 @@ async def select_ranked_contacts(
                     validation_outcome = "invalid"
 
         selected = [candidates[ref].contact for ref in refs[:max_contacts]]
-        observability.event(
-            "engagement_contact_ranking_completed",
-            operation_name=CONTACT_RANKING_PROMPT.name,
+        summary = ContactRankingSummary(
             eligible_candidate_count=len(candidates),
-            ranking_executed=executed,
+            executed=executed,
+            provider=metadata["provider"],
+            model=metadata["model"],
             skip_reason=skip_reason,
             validation_outcome=validation_outcome,
             fallback_used=fallback_category is not None,
             fallback_category=fallback_category,
             selected_contact_count=len(selected),
-            ordered_contact_refs=refs,
             duration_ms=int((perf_counter() - started) * 1000),
         )
+        observability.event(
+            "engagement_contact_ranking_completed",
+            operation_name=CONTACT_RANKING_PROMPT.name,
+            provider=summary.provider,
+            model=summary.model,
+            eligible_candidate_count=summary.eligible_candidate_count,
+            ranking_executed=summary.executed,
+            skip_reason=summary.skip_reason,
+            validation_outcome=summary.validation_outcome,
+            fallback_used=summary.fallback_used,
+            fallback_category=summary.fallback_category,
+            selected_contact_count=summary.selected_contact_count,
+            ordered_contact_refs=refs,
+            duration_ms=summary.duration_ms,
+        )
+        if summary_callback is not None:
+            summary_callback(summary)
         if ranked and observability.capture_io:
             reasons = {entry.contact_ref: entry.reason for entry in ranked}
             # Reasons are opt-in diagnostic text. Strip echoed identity and channel details.

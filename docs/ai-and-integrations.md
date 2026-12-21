@@ -76,6 +76,11 @@ guarantee factual correctness.
   local references. Validated ranking reasons are available in opt-in trace
   metadata via `LANGFUSE_CAPTURE_IO`. Raw provider input and output capture is
   disabled for this operation.
+  Contact Discovery also emits a terminal aggregate summary correlated by
+  Strategy, Discovery Run, and Workflow Execution IDs. It summarizes
+  query/source/fetch/extraction/grounding/deduplication/ranking and committed
+  persistence outcomes; LLM and web wrappers continue to report provider-level
+  timing and available usage separately.
 
 The above is a high-level map; inspect each workflow graph and service before
 changing call counts or semantics.

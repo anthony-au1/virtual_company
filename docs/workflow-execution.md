@@ -128,6 +128,10 @@ The engine performs provider calls, including Contact Ranking, outside
 transactions and writes the selected grounded batch atomically. Its final
 transaction locks the live execution UUID before the Discovery Run, so
 reconciliation cannot revoke ownership during commit.
+Each Contact Discovery attempt emits a correlated terminal funnel summary with
+execution-local query, source, fetch, extraction, grounding, deduplication,
+ranking, and committed-persistence counts. Provider-level LLM and web
+instrumentation remains the source for request timing and usage details.
 
 The existing repository has no automatic retry/attempt history. Duplicate
 delivery after claim is skipped, failures are terminal, and repeating

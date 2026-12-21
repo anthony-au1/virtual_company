@@ -41,6 +41,9 @@ from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
 from virtual_company.repositories.workflow_execution import WorkflowExecutionRepository
+from virtual_company.services.engagement_contact_discovery_stats import (
+    ContactDiscoveryStats,
+)
 from virtual_company.services.engagement_contact_matching import (
     GroundedContactCandidate,
     compact,
@@ -135,37 +138,130 @@ class EngagementContactDiscoveryService:
         execution_id: UUID | None = None,
     ) -> list[EngagementContact]:
         observability = get_observability()
+        stats = ContactDiscoveryStats(
+            configured_max_query_count=self._settings.contact_discovery_max_queries,
+            effective_results_per_query=min(
+                self._settings.contact_discovery_results_per_query,
+                self._settings.web_search_max_results,
+            ),
+            effective_candidates_per_page=min(
+                self._settings.contact_discovery_max_candidates,
+                MAX_CANDIDATES_PER_PAGE,
+            ),
+            effective_max_contact_count=self._settings.contact_discovery_max_contacts,
+            configured_source_limit=self._settings.contact_discovery_max_candidates,
+            effective_source_limit=min(
+                self._settings.contact_discovery_max_candidates,
+                self._settings.web_search_max_total_results,
+            ),
+        )
+        started = perf_counter()
+        outcome = "failed"
+        error_category: str | None = None
         with observability.context(
             engagement_strategy_id=str(strategy_id),
             engagement_contact_discovery_run_id=str(discovery_run_id),
+            workflow_execution_id=str(execution_id) if execution_id else None,
         ):
             observability.event("engagement_contact_discovery_started")
             try:
+                stats.start("context")
                 context = await self._load_context(strategy_id, discovery_run_id)
-                eligible = deduplicate_contacts(await self._discover(context))
-                batch = await select_ranked_contacts(
-                    eligible,
-                    context.ranking_context,
-                    provider=self._ranking,
-                    max_contacts=self._settings.contact_discovery_max_contacts,
-                )
+                stats.target_role_count = len(context.roles_by_ref)
+                stats.complete("context")
+                grounded = await self._discover(context, stats)
+                stats.start("deduplication")
+                dedup_started = perf_counter()
+                try:
+                    eligible = deduplicate_contacts(grounded)
+                finally:
+                    stats.deduplication_duration_ms = int(
+                        (perf_counter() - dedup_started) * 1000
+                    )
+                stats.deduplicated_candidate_count = len(eligible)
+                stats.duplicate_candidates_removed = len(grounded) - len(eligible)
+                stats.complete("deduplication")
+                stats.start("ranking")
+                ranking_started = perf_counter()
+                try:
+                    batch = await select_ranked_contacts(
+                        eligible,
+                        context.ranking_context,
+                        provider=self._ranking,
+                        max_contacts=self._settings.contact_discovery_max_contacts,
+                        summary_callback=stats.record_ranking,
+                    )
+                finally:
+                    stats.ranking_duration_ms = int(
+                        (perf_counter() - ranking_started) * 1000
+                    )
+                stats.complete("ranking")
                 batch = [
                     contact.model_copy(update={"rank": rank})
                     for rank, contact in enumerate(batch, start=1)
                 ]
-                contacts = await self._persist(
-                    strategy_id, discovery_run_id, batch, execution_id
-                )
+                stats.start("persistence")
+                stats.persistence_selected_count = len(batch)
+                persist_started = perf_counter()
+                try:
+                    contacts = await self._persist(
+                        strategy_id, discovery_run_id, batch, execution_id
+                    )
+                finally:
+                    stats.persistence_duration_ms = int(
+                        (perf_counter() - persist_started) * 1000
+                    )
+                stats.persisted_contact_count = len(contacts)
+                stats.persistence_outcome = "committed"
+                stats.complete("persistence")
             except Exception as error:
+                error_category = type(error).__name__
+                if stats.stage == "ranking":
+                    stats.record_ranking_failure(
+                        executed=len(eligible) > 1,
+                        provider=str(getattr(self._ranking, "provider", "unknown")),
+                        model=str(getattr(self._ranking, "model", "unknown")),
+                    )
+                stats.failure_stage = stats.stage
+                stats.stage_outcomes[stats.stage] = "failed"
+                if stats.stage == "persistence":
+                    stats.persistence_outcome = "failed"
                 observability.event(
                     "engagement_contact_discovery_failed",
                     error_type=type(error).__name__,
                 )
                 raise
-            observability.event(
-                "engagement_contact_discovery_finished", contact_count=len(contacts)
-            )
-            return contacts
+            except asyncio.CancelledError as error:
+                outcome = "cancelled"
+                error_category = type(error).__name__
+                if stats.stage == "ranking":
+                    stats.record_ranking_failure(
+                        executed=len(eligible) > 1,
+                        provider=str(getattr(self._ranking, "provider", "unknown")),
+                        model=str(getattr(self._ranking, "model", "unknown")),
+                    )
+                stats.failure_stage = stats.stage
+                stats.stage_outcomes[stats.stage] = "cancelled"
+                if stats.stage == "persistence":
+                    stats.persistence_outcome = "cancelled"
+                raise
+            else:
+                outcome = "completed"
+                observability.event(
+                    "engagement_contact_discovery_finished",
+                    contact_count=len(contacts),
+                )
+                return contacts
+            finally:
+                observability.event(
+                    "engagement_contact_discovery_summary",
+                    engagement_strategy_id=str(strategy_id),
+                    engagement_contact_discovery_run_id=str(discovery_run_id),
+                    workflow_execution_id=str(execution_id) if execution_id else None,
+                    terminal_outcome=outcome,
+                    error_category=error_category,
+                    **stats.payload(int((perf_counter() - started) * 1000)),
+                )
 
     async def _load_context(self, strategy_id: UUID, run_id: UUID) -> _Context:
         async with self._session.begin():
@@ -223,8 +319,12 @@ class EngagementContactDiscoveryService:
             )
             return await self._contacts.create_contacts(run_id, batch) if batch else []
 
-    async def _generate_queries(self, context: _Context) -> list[ContactSearchQuery]:
+    async def _generate_queries(
+        self, context: _Context, stats: ContactDiscoveryStats
+    ) -> list[ContactSearchQuery]:
         max_queries = self._settings.contact_discovery_max_queries
+        stats.start("query_generation")
+        stats.configured_max_query_count = max_queries
         observability = get_observability()
         metadata = {
             "provider": getattr(self._query_generation, "provider", None),
@@ -233,73 +333,90 @@ class EngagementContactDiscoveryService:
         }
         started = perf_counter()
         query_count = None
-        with observability.context(
-            prompt_name=CONTACT_QUERY_GENERATION_PROMPT.name,
-            prompt_version=CONTACT_QUERY_GENERATION_PROMPT.version,
-            reasoning_effort=getattr(self._query_generation, "reasoning_effort", None),
-        ):
-            try:
-                async with asyncio.timeout(_QUERY_GENERATION_TIMEOUT_SECONDS):
-                    response = await self._query_generation.generate_structured(
-                        system_prompt=contact_query_generation_system_prompt(),
-                        user_prompt=contact_query_generation_user_prompt(
-                            context.query_context, max_queries=max_queries
-                        ),
-                        response_model=ContactQueryPlan,
+        try:
+            with observability.context(
+                prompt_name=CONTACT_QUERY_GENERATION_PROMPT.name,
+                prompt_version=CONTACT_QUERY_GENERATION_PROMPT.version,
+                reasoning_effort=getattr(
+                    self._query_generation, "reasoning_effort", None
+                ),
+            ):
+                try:
+                    async with asyncio.timeout(_QUERY_GENERATION_TIMEOUT_SECONDS):
+                        response = await self._query_generation.generate_structured(
+                            system_prompt=contact_query_generation_system_prompt(),
+                            user_prompt=contact_query_generation_user_prompt(
+                                context.query_context, max_queries=max_queries
+                            ),
+                            response_model=ContactQueryPlan,
+                        )
+                    raw = (
+                        response.model_dump()
+                        if isinstance(response, BaseModel)
+                        else response
                     )
-                raw = (
-                    response.model_dump()
-                    if isinstance(response, BaseModel)
-                    else response
-                )
-                plan = ContactQueryPlan.model_validate(raw)
-                query_count = len(plan.queries)
-                queries = _validate_query_plan(
-                    plan, set(context.roles_by_ref), max_queries
-                )
-            except (
-                ValidationError,
-                LLMStructuredOutputError,
-                EngagementValidationError,
-            ) as error:
+                    plan = ContactQueryPlan.model_validate(raw)
+                    query_count = len(plan.queries)
+                    queries = _validate_query_plan(
+                        plan, set(context.roles_by_ref), max_queries
+                    )
+                except (
+                    ValidationError,
+                    LLMStructuredOutputError,
+                    EngagementValidationError,
+                ) as error:
+                    stats.generated_query_count = query_count
+                    stats.query_validation_outcome = "invalid"
+                    observability.event(
+                        "engagement_contact_query_generation_failed",
+                        validation_outcome="invalid",
+                        generated_query_count=query_count,
+                        error_type=type(error).__name__,
+                        duration_ms=int((perf_counter() - started) * 1000),
+                        **metadata,
+                    )
+                    raise EngagementValidationError(
+                        "Invalid Contact Discovery query plan"
+                    ) from None
+                except Exception as error:
+                    stats.query_validation_outcome = "not_validated"
+                    observability.event(
+                        "engagement_contact_query_generation_failed",
+                        validation_outcome="not_validated",
+                        error_type=type(error).__name__,
+                        duration_ms=int((perf_counter() - started) * 1000),
+                        **metadata,
+                    )
+                    raise
+                stats.generated_query_count = query_count
+                stats.validated_query_count = len(queries)
+                stats.query_validation_outcome = "valid"
                 observability.event(
-                    "engagement_contact_query_generation_failed",
-                    validation_outcome="invalid",
+                    "engagement_contact_query_generation_completed",
+                    validation_outcome="valid",
                     generated_query_count=query_count,
-                    error_type=type(error).__name__,
                     duration_ms=int((perf_counter() - started) * 1000),
                     **metadata,
                 )
-                raise EngagementValidationError(
-                    "Invalid Contact Discovery query plan"
-                ) from None
-            except Exception as error:
-                observability.event(
-                    "engagement_contact_query_generation_failed",
-                    validation_outcome="not_validated",
-                    error_type=type(error).__name__,
-                    duration_ms=int((perf_counter() - started) * 1000),
-                    **metadata,
-                )
-                raise
-            observability.event(
-                "engagement_contact_query_generation_completed",
-                validation_outcome="valid",
-                generated_query_count=query_count,
-                duration_ms=int((perf_counter() - started) * 1000),
-                **metadata,
-            )
-            if observability.capture_io:
-                with observability.span(
-                    "engagement.contact_query_plan",
-                    query_plan=json.dumps(
-                        [item.model_dump() for item in queries], ensure_ascii=False
-                    ),
-                ):
-                    pass
-        return queries
+                if observability.capture_io:
+                    with observability.span(
+                        "engagement.contact_query_plan",
+                        query_plan=json.dumps(
+                            [item.model_dump() for item in queries],
+                            ensure_ascii=False,
+                        ),
+                    ):
+                        pass
+                stats.complete("query_generation")
+                return queries
+        finally:
+            stats.query_generation_duration_ms = int((perf_counter() - started) * 1000)
 
-    async def _search_sources(self, queries: list[ContactSearchQuery]) -> list[str]:
+    async def _search_sources(
+        self,
+        queries: list[ContactSearchQuery],
+        stats: ContactDiscoveryStats,
+    ) -> list[str]:
         settings = self._settings
         limit = min(
             settings.contact_discovery_results_per_query,
@@ -312,78 +429,138 @@ class EngagementContactDiscoveryService:
         observability = get_observability()
         results_by_query: list[Iterator[str]] = []
         executed = 0
-        try:
-            for item in queries:
-                with observability.context(contact_query_priority=str(item.priority)):
-                    try:
-                        async with asyncio.timeout(_SEARCH_TIMEOUT_SECONDS):
-                            executed += 1
-                            response = await self._search.search(item.query, limit=limit)
-                    except TimeoutError as error:
-                        raise WebSearchTimeoutError(
-                            "Contact Discovery search timed out"
-                        ) from error
-                results_by_query.append(
-                    iter(
-                        [
-                            url
-                            for result in response.results[:limit]
-                            if (url := public_source_url(result.url)) is not None
-                        ]
-                    )
-                )
-        finally:
-            observability.event(
-                "engagement_contact_queries_executed", query_execution_count=executed
-            )
-
-        # Give each prioritized query its next distinct source before taking
-        # another source from an earlier query.
+        started = perf_counter()
+        accepted_urls: set[str] = set()
         sources: dict[str, str] = {}
-        while len(sources) < page_limit:
-            before = len(sources)
-            for results in results_by_query:
-                for url in results:
-                    key = source_url_key(url)
-                    if key not in sources:
-                        sources[key] = url
-                        break
-                if len(sources) == page_limit:
-                    return list(sources.values())
-            if len(sources) == before:
-                break
-        return list(sources.values())
+        completed = False
+        try:
+            try:
+                for item in queries:
+                    with observability.context(
+                        contact_query_priority=str(item.priority)
+                    ):
+                        try:
+                            async with asyncio.timeout(_SEARCH_TIMEOUT_SECONDS):
+                                executed += 1
+                                response = await self._search.search(
+                                    item.query, limit=limit
+                                )
+                        except TimeoutError as error:
+                            raise WebSearchTimeoutError(
+                                "Contact Discovery search timed out"
+                            ) from error
+                    urls: list[str] = []
+                    stats.search_result_count += len(response.results)
+                    considered = response.results[:limit]
+                    stats.considered_search_result_count += len(considered)
+                    for result in considered:
+                        url = public_source_url(result.url)
+                        if url is None:
+                            stats.invalid_search_url_count += 1
+                            continue
+                        urls.append(url)
+                        accepted_urls.add(source_url_key(url))
+                    results_by_query.append(iter(urls))
+            finally:
+                stats.executed_query_count += executed
+                stats.unique_eligible_source_count = len(accepted_urls)
+                stats.duplicate_search_url_count = (
+                    stats.considered_search_result_count
+                    - stats.invalid_search_url_count
+                    - len(accepted_urls)
+                )
+                observability.event(
+                    "engagement_contact_queries_executed",
+                    query_execution_count=executed,
+                )
 
-    async def _discover(self, context: _Context) -> list[GroundedContactCandidate]:
+            # Give each prioritized query its next distinct source before taking
+            # another source from an earlier query.
+            while len(sources) < page_limit:
+                before = len(sources)
+                for results in results_by_query:
+                    for url in results:
+                        key = source_url_key(url)
+                        if key not in sources:
+                            sources[key] = url
+                            break
+                    if len(sources) == page_limit:
+                        completed = True
+                        return list(sources.values())
+                if len(sources) == before:
+                    break
+            completed = True
+            return list(sources.values())
+        finally:
+            stats.selected_source_count = len(sources)
+            if completed:
+                stats.complete("source_discovery")
+            stats.source_discovery_duration_ms = int((perf_counter() - started) * 1000)
+
+    async def _discover(
+        self, context: _Context, stats: ContactDiscoveryStats
+    ) -> list[GroundedContactCandidate]:
         accepted: list[GroundedContactCandidate] = []
         seen_urls: set[str] = set()
         row_limit = min(
             self._settings.contact_discovery_max_candidates, MAX_CANDIDATES_PER_PAGE
         )
-        queries = await self._generate_queries(context)
-        for url in await self._search_sources(queries):
+        queries = await self._generate_queries(context, stats)
+        stats.start("source_discovery")
+        sources = await self._search_sources(queries, stats)
+        for url in sources:
+            stats.start("fetching")
+            stats.fetch_attempt_count += 1
+            fetch_started = perf_counter()
             try:
                 page = await self._fetch.fetch(url)
-            except _SOURCE_UNAVAILABLE:
+            except _SOURCE_UNAVAILABLE as error:
+                stats.failed_fetch_count += 1
+                stats.unavailable_source_count += 1
+                if isinstance(
+                    error,
+                    (WebFetchUnsupportedContentError, WebFetchEmptyContentError),
+                ):
+                    stats.unsupported_or_empty_count += 1
                 continue
             except WebFetchHttpError as error:
+                stats.failed_fetch_count += 1
                 if error.status_code in {401, 403, 404, 410, 451}:
+                    stats.unavailable_source_count += 1
                     continue
                 raise
+            except Exception:
+                stats.failed_fetch_count += 1
+                raise
+            finally:
+                stats.fetch_duration_ms += int((perf_counter() - fetch_started) * 1000)
+            stats.fetched_page_count += 1
+            content_truncated = page.truncated or len(page.content) > _MAX_PAGE_CHARS
+            stats.truncated_page_count += int(content_truncated)
             final_url = public_source_url(page.final_url or page.url)
             content = page.content[:_MAX_PAGE_CHARS]
-            if not final_url or not content.strip():
+            if not final_url:
+                stats.invalid_final_url_count += 1
+                continue
+            if not content.strip():
+                stats.unsupported_or_empty_count += 1
                 continue
             key = source_url_key(final_url)
             if key in seen_urls:
+                stats.duplicate_final_url_count += 1
                 continue
             seen_urls.add(key)
+            stats.extraction_eligible_page_count += 1
+            stats.start("extraction")
             findings = await self._extract(
-                context, content, row_limit, source_url=final_url
+                context, content, row_limit, source_url=final_url, stats=stats
             )
+            stats.start("grounding")
             for finding in findings.contacts:
+                stats.evaluated_candidate_count += 1
                 role = context.roles_by_ref.get(finding.matched_target_role_ref or "")
                 if role is None:
+                    stats.invalid_role_reference_count += 1
                     get_observability().event(
                         "engagement_contact_candidate_rejected",
                         rejection_stage="target_role_reference",
@@ -391,65 +568,98 @@ class EngagementContactDiscoveryService:
                     continue
                 reason = finding.reason or ""
                 if not reason.strip() or "\x00" in reason:
+                    stats.invalid_discovery_reason_count += 1
                     get_observability().event(
                         "engagement_contact_candidate_rejected",
                         rejection_stage="discovery_reason",
                     )
                     continue
-                candidate = ground_contact(
-                    finding,
-                    company_name=context.company_name,
-                    domain=context.domain,
-                    role=role,
-                    source_url=final_url,
-                    content=content,
-                    page_title=page.title,
-                    content_truncated=page.truncated
-                    or len(page.content) > _MAX_PAGE_CHARS,
-                )
+                grounding_started = perf_counter()
+                try:
+                    candidate = ground_contact(
+                        finding,
+                        company_name=context.company_name,
+                        domain=context.domain,
+                        role=role,
+                        source_url=final_url,
+                        content=content,
+                        page_title=page.title,
+                        content_truncated=content_truncated,
+                    )
+                finally:
+                    stats.grounding_duration_ms += int(
+                        (perf_counter() - grounding_started) * 1000
+                    )
                 if candidate:
                     accepted.append(candidate)
+                    stats.grounded_candidate_count += 1
                 else:
+                    stats.factual_grounding_rejection_count += 1
                     get_observability().event(
                         "engagement_contact_candidate_rejected",
                         rejection_stage="factual_grounding",
                     )
+        stats.complete("fetching")
+        stats.complete("extraction")
+        stats.complete("grounding")
         return accepted
 
     async def _extract(
-        self, context: _Context, content: str, limit: int, *, source_url: str
+        self,
+        context: _Context,
+        content: str,
+        limit: int,
+        *,
+        source_url: str,
+        stats: ContactDiscoveryStats,
     ) -> ContactFindings:
-        with get_observability().context(
-            prompt_name=CONTACT_EXTRACTION_PROMPT.name,
-            prompt_version=CONTACT_EXTRACTION_PROMPT.version,
-            provider=getattr(self._extraction, "provider", None),
-            model=getattr(self._extraction, "model", None),
-            reasoning_effort=getattr(self._extraction, "reasoning_effort", None),
-        ):
-            async with asyncio.timeout(_EXTRACTION_TIMEOUT_SECONDS):
-                response = await self._extraction.generate_structured(
-                    system_prompt=contact_extraction_system_prompt(),
-                    user_prompt=contact_extraction_user_prompt(
-                        context.prompt_context,
-                        source_url=source_url,
-                        content=content,
-                        limit=limit,
-                    ),
-                    response_model=ContactFindings,
-                )
+        started = perf_counter()
+        stats.extraction_operation_count += 1
         try:
-            findings = ContactFindings.model_validate(
-                response.model_dump() if isinstance(response, BaseModel) else response
-            )
-        except ValidationError:
-            raise EngagementValidationError(
-                "Invalid Contact Discovery extraction output"
-            ) from None
-        if len(findings.contacts) > limit:
-            raise EngagementValidationError(
-                "Contact Discovery extraction exceeded the candidate limit"
-            )
-        return findings
+            with get_observability().context(
+                prompt_name=CONTACT_EXTRACTION_PROMPT.name,
+                prompt_version=CONTACT_EXTRACTION_PROMPT.version,
+                provider=getattr(self._extraction, "provider", None),
+                model=getattr(self._extraction, "model", None),
+                reasoning_effort=getattr(self._extraction, "reasoning_effort", None),
+            ):
+                try:
+                    async with asyncio.timeout(_EXTRACTION_TIMEOUT_SECONDS):
+                        response = await self._extraction.generate_structured(
+                            system_prompt=contact_extraction_system_prompt(),
+                            user_prompt=contact_extraction_user_prompt(
+                                context.prompt_context,
+                                source_url=source_url,
+                                content=content,
+                                limit=limit,
+                            ),
+                            response_model=ContactFindings,
+                        )
+                except Exception:
+                    stats.failed_extraction_count += 1
+                    raise
+                try:
+                    findings = ContactFindings.model_validate(
+                        response.model_dump()
+                        if isinstance(response, BaseModel)
+                        else response
+                    )
+                except ValidationError:
+                    stats.failed_extraction_count += 1
+                    raise EngagementValidationError(
+                        "Invalid Contact Discovery extraction output"
+                    ) from None
+                if len(findings.contacts) > limit:
+                    stats.failed_extraction_count += 1
+                    raise EngagementValidationError(
+                        "Contact Discovery extraction exceeded the candidate limit"
+                    )
+                stats.successful_extraction_count += 1
+                stats.extracted_candidate_count += len(findings.contacts)
+                stats.zero_candidate_page_count += int(not findings.contacts)
+                return findings
+        finally:
+            stats.extraction_duration_ms += int((perf_counter() - started) * 1000)
 
 
 def _validate_query_plan(
@@ -466,7 +676,9 @@ def _validate_query_plan(
                 "Invalid Contact Discovery query role references"
             )
         if item.priority in priorities:
-            raise EngagementValidationError("Duplicate Contact Discovery query priority")
+            raise EngagementValidationError(
+                "Duplicate Contact Discovery query priority"
+            )
         key = compact(normalize("NFKC", item.query)).casefold()
         if key in query_keys or not item.query.isprintable():
             raise EngagementValidationError(

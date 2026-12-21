@@ -28,6 +28,9 @@ from virtual_company.services.engagement_contact_discovery import (
     _Context,
     _project_context,
 )
+from virtual_company.services.engagement_contact_discovery_stats import (
+    ContactDiscoveryStats,
+)
 from virtual_company.services.engagement_contact_matching import (
     GroundedContactCandidate,
     deduplicate_contacts,
@@ -406,7 +409,7 @@ async def test_invalid_semantic_fields_do_not_drop_valid_page_contacts() -> None
         ]
     }
 
-    accepted = await service._discover(CONTEXT)
+    accepted = await service._discover(CONTEXT, ContactDiscoveryStats())
 
     extraction.assert_awaited_once()
     assert [(item.contact.job_title, item.fallback_sort_key[0]) for item in accepted] == [
@@ -847,7 +850,7 @@ async def test_query_prompt_has_compact_persisted_context_and_configured_budget(
     generate.return_value = ContactQueryPlan.model_validate({"queries": [query]})
     search.return_value = SearchResponse(results=[])
 
-    assert await service._discover(context) == []
+    assert await service._discover(context, ContactDiscoveryStats()) == []
 
     generate.assert_awaited_once()
     search.assert_awaited_once_with(query["query"], limit=10)
@@ -884,7 +887,7 @@ async def test_query_prompt_preserves_complete_target_role_values() -> None:
     context = _project_context(strategy_context([role.model_dump()]))
     search.return_value = SearchResponse(results=[])
 
-    await service._discover(context)
+    await service._discover(context, ContactDiscoveryStats())
 
     prompt = json.loads(
         service._query_generation.generate_structured.await_args.kwargs["user_prompt"]
@@ -911,7 +914,7 @@ async def test_extraction_prompt_preserves_roles_and_request_local_references() 
     fetch.return_value = WebPage(url=url, content=page)
     extraction.return_value = {"contacts": []}
 
-    assert await service._discover(context) == []
+    assert await service._discover(context, ContactDiscoveryStats()) == []
 
     payload = json.loads(extraction.await_args.kwargs["user_prompt"])
     query = json.loads(
@@ -963,7 +966,7 @@ async def test_invalid_query_plan_stops_before_any_search(
     generate.return_value = {"queries": queries}
 
     with pytest.raises(EngagementValidationError, match="Invalid Contact Discovery query plan"):
-        await service._discover(CONTEXT)
+        await service._discover(CONTEXT, ContactDiscoveryStats())
 
     generate.assert_awaited_once()
     search.assert_not_awaited()
@@ -1015,7 +1018,7 @@ async def test_query_plan_diagnostics_respect_capture_setting(
     service, search, _, _ = engine()
     service._query_generation.reasoning_effort = "low"
     search.return_value = SearchResponse(results=[])
-    await service._discover(CONTEXT)
+    await service._discover(CONTEXT, ContactDiscoveryStats())
 
     assert telemetry.context.call_args_list[0].kwargs == {
         "prompt_name": "engagement_contact_query_generation",
@@ -1154,7 +1157,7 @@ async def test_search_and_extraction_are_bounded_and_require_body_evidence() -> 
         ]
     }
 
-    assert await service._discover(CONTEXT) == []
+    assert await service._discover(CONTEXT, ContactDiscoveryStats()) == []
     search.assert_awaited_once_with(
         "Acme technical architecture team", limit=2
     )
@@ -1190,7 +1193,7 @@ async def test_raw_rows_do_not_use_the_next_page_budget(first_page_grounded: boo
     row = {"full_name": "Alex Chen", "job_title": "CTO", "matched_target_role_ref": "r1", "reason": "Relevant to integration planning.", "excerpt": excerpt}
     llm.side_effect = [{"contacts": [row, row]}, {"contacts": [row]}]
 
-    accepted = await service._discover(CONTEXT)
+    accepted = await service._discover(CONTEXT, ContactDiscoveryStats())
     assert [item.contact.source_urls[0].url for item in accepted] == (
         [first, first, second] if first_page_grounded else [second]
     )
@@ -1230,7 +1233,7 @@ async def test_tight_page_limit_rotates_across_prioritized_queries() -> None:
     ]
     fetch.side_effect = [WebPage(url=url, content="Team") for url in (first, second)]
     llm.return_value = {"contacts": []}
-    assert await service._discover(CONTEXT) == []
+    assert await service._discover(CONTEXT, ContactDiscoveryStats()) == []
     assert [call.args[0] for call in search.await_args_list] == [
         "Acme technical architecture team",
         "Acme engineering platform evaluator",
@@ -1269,7 +1272,7 @@ async def test_final_source_provenance_is_separate_from_its_deduplication_key() 
         {"full_name": "Alex Chen", "job_title": "CTO", "matched_target_role_ref": "r1", "reason": "Relevant to integration planning.", "excerpt": excerpt},
     ]}
 
-    accepted = await service._discover(CONTEXT)
+    accepted = await service._discover(CONTEXT, ContactDiscoveryStats())
     assert [item.contact.source_urls[0].url for item in accepted] == expected
     assert [call.args[0] for call in fetch.await_args_list] == requested
     assert search.await_count == 1
@@ -1282,7 +1285,7 @@ async def test_zero_results_and_source_access_errors_can_complete_without_contac
 ):
     service, search, fetch, llm = engine()
     service._query_generation.generate_structured.return_value = {"queries": []}
-    assert await service._discover(CONTEXT) == []
+    assert await service._discover(CONTEXT, ContactDiscoveryStats()) == []
     search.assert_not_awaited()
     fetch.assert_not_awaited()
     llm.assert_not_awaited()
@@ -1300,7 +1303,7 @@ async def test_zero_results_and_source_access_errors_can_complete_without_contac
         ]
     )
     fetch.side_effect = WebFetchHttpError(403)
-    assert await service._discover(CONTEXT) == []
+    assert await service._discover(CONTEXT, ContactDiscoveryStats()) == []
     fetch.assert_awaited_once_with("https://directory.example/profile")
     llm.assert_not_awaited()
 
@@ -1310,7 +1313,7 @@ async def test_search_timeout_and_invalid_extraction_fail_discovery() -> None:
     service, search, fetch, llm = engine()
     search.side_effect = TimeoutError
     with pytest.raises(WebSearchTimeoutError):
-        await service._discover(CONTEXT)
+        await service._discover(CONTEXT, ContactDiscoveryStats())
     fetch.assert_not_awaited()
 
     search.side_effect = None
@@ -1320,17 +1323,17 @@ async def test_search_timeout_and_invalid_extraction_fail_discovery() -> None:
     )
     fetch.side_effect = WebFetchHttpError(503)
     with pytest.raises(WebFetchHttpError):
-        await service._discover(CONTEXT)
+        await service._discover(CONTEXT, ContactDiscoveryStats())
     fetch.side_effect = None
     fetch.return_value = WebPage(url=url, content="Alex Chen is CTO at Acme.")
     llm.return_value = {"contacts": [{"full_name": "Alex Chen"}]}
     with pytest.raises(
         EngagementValidationError, match="Invalid Contact Discovery extraction"
     ):
-        await service._discover(CONTEXT)
+        await service._discover(CONTEXT, ContactDiscoveryStats())
     llm.side_effect = LLMRateLimitError("Extraction provider unavailable")
     with pytest.raises(LLMRateLimitError):
-        await service._discover(CONTEXT)
+        await service._discover(CONTEXT, ContactDiscoveryStats())
 
 
 @pytest.mark.asyncio
@@ -1531,22 +1534,29 @@ async def test_invalid_rankings_use_complete_fallback_before_limit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from virtual_company.services import engagement_contact_ranking as module
+    from virtual_company.services.engagement_contact_ranking import (
+        ContactRankingSummary,
+    )
 
     telemetry = MagicMock()
     telemetry.context.return_value = nullcontext()
     monkeypatch.setattr(module, "get_observability", lambda: telemetry)
     generate = AsyncMock(return_value=response, side_effect=error)
+    summaries: list[ContactRankingSummary] = []
     selected = await module.select_ranked_contacts(
         ranking_candidates,
         {},
         provider=SimpleNamespace(generate_structured=generate),
         max_contacts=1,
+        summary_callback=summaries.append,
     )
     generate.assert_awaited_once()
     assert selected[0] is ranking_candidates[0].contact
     assert len(selected) == 1
     assert telemetry.event.call_args.kwargs["fallback_category"] == category
     assert telemetry.event.call_args.kwargs["ordered_contact_refs"] == ["c1", "c2"]
+    assert summaries[0].fallback_used is True
+    assert summaries[0].fallback_category == category
     telemetry.span.assert_not_called()
 
 
@@ -1651,3 +1661,402 @@ async def test_ranking_diagnostics_and_contact_detail_minimization(
         ]
     else:
         telemetry.span.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_discovery_summary_covers_zero_query_success_and_correlation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    class Telemetry:
+        capture_io = False
+
+        def __init__(self) -> None:
+            self.events: list[tuple[str, dict[str, object]]] = []
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            self.events.append((name, fields))
+
+    telemetry = Telemetry()
+    monkeypatch.setattr(module, "get_observability", lambda: telemetry)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {"queries": []}
+    service._persist = AsyncMock(return_value=[])
+
+    await service.discover_contacts_for_strategy(
+        uuid4(), uuid4(), execution_id=uuid4()
+    )
+
+    summary = next(
+        fields for name, fields in telemetry.events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["terminal_outcome"] == "completed"
+    assert summary["generated_query_count"] == 0
+    assert summary["executed_query_count"] == 0
+    assert summary["search_result_count"] == 0
+    assert summary["selected_source_count"] == 0
+    assert summary["grounded_candidate_count"] == 0
+    assert summary["deduplicated_candidate_count"] == 0
+    assert summary["ranking_skip_reason"] == "no_eligible_contacts"
+    assert summary["persisted_contact_count"] == 0
+    assert summary["persistence_outcome"] == "committed"
+    assert summary["stage_outcomes"]["persistence"] == "completed"
+    search.assert_not_awaited()
+    fetch.assert_not_awaited()
+    extraction.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_discovery_summary_does_not_count_failed_persistence_as_committed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = False
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    service, *_ = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {"queries": []}
+    service._persist = AsyncMock(side_effect=RuntimeError("commit failed"))
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    summary = next(
+        fields for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["terminal_outcome"] == "failed"
+    assert summary["failure_stage"] == "persistence"
+    assert summary["persisted_contact_count"] is None
+    assert summary["persistence_outcome"] == "failed"
+
+
+@pytest.mark.asyncio
+async def test_discovery_summary_counts_fetch_and_zero_candidate_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = False
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock(return_value=[])
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(
+        results=[
+            SearchResult(url="https://acme.example/team", title="Team"),
+            SearchResult(url="https://acme.example/team?utm_source=copy", title="Team"),
+        ]
+    )
+    fetch.return_value = WebPage(
+        url="https://acme.example/team",
+        final_url="https://acme.example/team",
+        content="No eligible contact appears on this page.",
+        truncated=True,
+    )
+    extraction.return_value = {"contacts": []}
+
+    await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    summary = next(
+        fields for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["executed_query_count"] == 1
+    assert summary["search_result_count"] == 2
+    assert summary["duplicate_search_url_count"] == 1
+    assert summary["unique_eligible_source_count"] == 1
+    assert summary["selected_source_count"] == 1
+    assert summary["fetch_attempt_count"] == 1
+    assert summary["fetched_page_count"] == 1
+    assert summary["truncated_page_count"] == 1
+    assert summary["extraction_eligible_page_count"] == 1
+    assert summary["extraction_operation_count"] == 1
+    assert summary["successful_extraction_count"] == 1
+    assert summary["zero_candidate_page_count"] == 1
+    assert summary["extracted_candidate_count"] == 0
+    assert summary["grounded_candidate_count"] == 0
+    assert summary["deduplicated_candidate_count"] == 0
+    assert search.await_count == fetch.await_count == extraction.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_extraction_summary_preserves_partial_fetch_statistics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = False
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(
+        results=[SearchResult(url="https://acme.example/team", title="Team")]
+    )
+    fetch.return_value = WebPage(
+        url="https://acme.example/team", content="Current team page."
+    )
+    extraction.side_effect = LLMRateLimitError("provider unavailable")
+
+    with pytest.raises(LLMRateLimitError):
+        await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    summary = next(
+        fields for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["terminal_outcome"] == "failed"
+    assert summary["failure_stage"] == "extraction"
+    assert summary["fetch_attempt_count"] == 1
+    assert summary["fetched_page_count"] == 1
+    assert summary["extraction_operation_count"] == 1
+    assert summary["failed_extraction_count"] == 1
+    assert summary["persistence_outcome"] == "not_reached"
+
+
+@pytest.mark.asyncio
+async def test_later_source_fetch_failure_keeps_fetching_as_failure_stage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = False
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(
+        results=[
+            SearchResult(url="https://acme.example/team-a", title="Team A"),
+            SearchResult(url="https://acme.example/team-b", title="Team B"),
+        ]
+    )
+    fetch.side_effect = [
+        WebPage(url="https://acme.example/team-a", content="Team A page."),
+        WebFetchHttpError(500),
+    ]
+    extraction.return_value = {"contacts": []}
+
+    with pytest.raises(WebFetchHttpError):
+        await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    summary = next(
+        fields for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["failure_stage"] == "fetching"
+    assert summary["fetch_attempt_count"] == 2
+    assert summary["fetched_page_count"] == 1
+    assert summary["failed_fetch_count"] == 1
+    assert summary["successful_extraction_count"] == 1
+    assert summary["stage_outcomes"]["extraction"] == "in_progress"
+    assert summary["stage_outcomes"]["grounding"] == "in_progress"
+    assert extraction.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fetch_truncated", [False, True])
+async def test_truncation_summary_counts_fetch_and_application_truncation_once(
+    monkeypatch: pytest.MonkeyPatch,
+    fetch_truncated: bool,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = False
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    observed_truncation: list[bool] = []
+    candidate = grounded("Alex Chen is CTO at Acme.")
+    assert candidate is not None
+
+    def fake_ground_contact(
+        _finding: object, **kwargs: object
+    ) -> GroundedContactCandidate:
+        observed_truncation.append(bool(kwargs["content_truncated"]))
+        return candidate
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    monkeypatch.setattr(module, "ground_contact", fake_ground_contact)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock(return_value=[SimpleNamespace(id=uuid4())])
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(
+        results=[SearchResult(url="https://acme.example/team", title="Team")]
+    )
+    page_text = "Alex Chen is CTO at Acme." + (" x" * 7_600)
+    fetch.return_value = WebPage(
+        url="https://acme.example/team", content=page_text, truncated=fetch_truncated
+    )
+    extraction.return_value = {
+        "contacts": [
+            {
+                "full_name": "Alex Chen",
+                "job_title": "CTO",
+                "matched_target_role_ref": "r1",
+                "reason": "Relevant to the strategy.",
+                "excerpt": "Alex Chen is CTO at Acme.",
+            }
+        ]
+    }
+
+    await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    summary = next(
+        fields for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["truncated_page_count"] == 1
+    assert observed_truncation == [True]
+
+
+@pytest.mark.asyncio
+async def test_summary_candidate_rejection_and_dedup_counts_reconcile(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = False
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock(return_value=[SimpleNamespace(id=uuid4())])
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(
+        results=[SearchResult(url="https://acme.example/team", title="Team")]
+    )
+    excerpt = "Alex Chen is CTO at Acme."
+    fetch.return_value = WebPage(url="https://acme.example/team", content=excerpt)
+
+    def finding(name: str, ref: str = "r1", reason: str = "Relevant") -> dict[str, str]:
+        return {
+            "full_name": name,
+            "job_title": "CTO",
+            "matched_target_role_ref": ref,
+            "reason": reason,
+            "excerpt": excerpt if name == "Alex Chen" else "Morgan Lee is CTO at Acme.",
+        }
+
+    extraction.return_value = {
+        "contacts": [
+            finding("Alex Chen", ref="missing-role"),
+            finding("Alex Chen", reason="  "),
+            finding("Morgan Lee"),
+            finding("Alex Chen"),
+            finding("Alex Chen"),
+        ]
+    }
+
+    await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    summary = next(
+        fields for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["evaluated_candidate_count"] == 5
+    assert summary["invalid_role_reference_count"] == 1
+    assert summary["invalid_discovery_reason_count"] == 1
+    assert summary["factual_grounding_rejection_count"] == 1
+    assert summary["grounded_candidate_count"] == 2
+    assert summary["deduplicated_candidate_count"] == 1
+    assert summary["duplicate_candidates_removed"] == 1
+    assert summary["selected_contact_count"] == summary["persisted_contact_count"] == 1
+
+
+def test_statistics_payload_uses_compatible_fields_and_excludes_active_stage() -> None:
+    payload = ContactDiscoveryStats().payload(25)
+    assert payload["total_duration_ms"] == 25
+    assert payload["failure_stage"] is None
+    assert payload["stage_outcomes"]["context"] == "not_reached"
+    assert "stage" not in payload
+
+
+def test_discovery_statistics_are_execution_local_and_aggregate_only() -> None:
+    first = ContactDiscoveryStats()
+    second = ContactDiscoveryStats()
+    first.evaluated_candidate_count = 3
+    first.invalid_role_reference_count = 1
+
+    assert second.evaluated_candidate_count == 0
+    assert second.invalid_role_reference_count == 0
+    assert first.payload(12)["evaluated_candidate_count"] == 3
+    assert "email" not in first.payload(12)
+    assert "linkedin_url" not in first.payload(12)
+    assert "stage" not in first.payload(12)
