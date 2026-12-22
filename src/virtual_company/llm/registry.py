@@ -17,6 +17,7 @@ def create_llm_provider(
         role: LLMRole,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        settings: Settings | None = None,
 ) -> LLMProvider:
     """Construct one provider without exposing provider selection to workflows."""
     normalized_provider = provider.lower()
@@ -27,6 +28,7 @@ def create_llm_provider(
             role=role.value,
             max_output_tokens=max_output_tokens,
             reasoning_effort=reasoning_effort,
+            settings=settings,
         )
     if normalized_provider == "anthropic":
         return AnthropicProvider(api_key=api_key, model=model, role=role.value)
@@ -52,6 +54,7 @@ class LLMRegistry:
                 role=role,
                 max_output_tokens=self._openai_max_output_tokens_for_role(role),
                 reasoning_effort=self._openai_reasoning_effort_for_role(role),
+                settings=self._settings,
             )
         if provider == "anthropic":
             return create_llm_provider(

@@ -106,9 +106,11 @@ class AnthropicProvider:
         duration_ms = int((time.perf_counter() - started) * 1000)
         usage = getattr(response, "usage", None)
         stop_reason = getattr(response, "stop_reason", None)
+        incomplete_reasons = {"max_tokens", "model_context_window_exceeded"}
+        successful_reasons = {"end_turn", "stop_sequence"}
         outcome = (
             "incomplete"
-            if stop_reason in {"max_tokens", "model_context_window_exceeded"}
+            if stop_reason in incomplete_reasons
             else "completed"
             if stop_reason in {"end_turn", "stop_sequence"}
             else "unknown"
@@ -133,6 +135,14 @@ class AnthropicProvider:
             duration_ms=duration_ms,
             request_outcome=outcome,
         )
+        if stop_reason in incomplete_reasons:
+            raise LLMStructuredOutputError(
+                f"Anthropic response was incomplete (stop_reason={stop_reason})"
+            )
+        if stop_reason not in successful_reasons:
+            raise LLMStructuredOutputError(
+                f"Anthropic response was not completed (stop_reason={stop_reason or 'unknown'})"
+            )
         if response.parsed_output is None:
             raise LLMStructuredOutputError("Anthropic returned no structured output")
         return cast(T, response.parsed_output)

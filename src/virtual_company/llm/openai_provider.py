@@ -20,7 +20,7 @@ from openai import (
 )
 from pydantic import SecretStr, ValidationError
 
-from virtual_company.config import get_settings
+from virtual_company.config import Settings, get_settings
 from virtual_company.llm.base import (
     LLMAuthenticationError,
     LLMConfigurationError,
@@ -46,6 +46,7 @@ class OpenAIProvider:
         client: AsyncOpenAI | None = None,
         max_output_tokens: int | None = None,
         reasoning_effort: str | None = None,
+        settings: Settings | None = None,
     ) -> None:
         resolved_api_key = (
             api_key.get_secret_value() if isinstance(api_key, SecretStr) else api_key
@@ -57,7 +58,7 @@ class OpenAIProvider:
 
         self._model = model
         self._role = role
-        settings = get_settings()
+        settings = settings or get_settings()
         self._configured_max_retries = settings.openai_max_retries
         if max_output_tokens is None:
             max_output_tokens = (

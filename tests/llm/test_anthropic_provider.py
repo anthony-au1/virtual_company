@@ -27,7 +27,7 @@ def client_with_response(parsed: CompanyName | None) -> MagicMock:
     """Build a mock Anthropic client with a structured response."""
     client = MagicMock()
     client.messages.parse = AsyncMock(
-        return_value=SimpleNamespace(parsed_output=parsed)
+        return_value=SimpleNamespace(parsed_output=parsed, stop_reason="end_turn")
     )
     return client
 
@@ -80,6 +80,22 @@ async def test_generate_structured_raises_when_response_is_not_parsed() -> None:
             system_prompt="System prompt",
             user_prompt="User prompt",
             response_model=CompanyName,
+        )
+
+
+@pytest.mark.parametrize(
+    "stop_reason",
+    ["max_tokens", "model_context_window_exceeded", "tool_use", None, "unknown"],
+)
+@pytest.mark.asyncio
+async def test_generate_structured_rejects_non_successful_stop_reason(stop_reason) -> None:
+    client = client_with_response(CompanyName(name="Parseable"))
+    client.messages.parse.return_value.stop_reason = stop_reason
+    provider = AnthropicProvider(api_key="test-key", model="claude-sonnet-5", client=client)
+
+    with pytest.raises(LLMStructuredOutputError, match="not completed|incomplete"):
+        await provider.generate_structured(
+            system_prompt="System", user_prompt="User", response_model=CompanyName
         )
 
 

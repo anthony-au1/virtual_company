@@ -45,6 +45,30 @@ def test_default_roles_resolve_to_openai_terra_and_luna() -> None:
     assert extraction._model == "gpt-6-luna"
 
 
+def test_registry_applies_resolved_transport_settings_to_openai(monkeypatch) -> None:
+    captured: dict[str, object] = {}
+
+    def create_client(**kwargs):
+        captured.update(kwargs)
+        return object()
+
+    monkeypatch.setattr("virtual_company.llm.openai_provider.AsyncOpenAI", create_client)
+    settings = Settings(
+        openai_api_key=SecretStr("test-key"),
+        openai_connect_timeout_seconds=3.5,
+        openai_read_timeout_seconds=41,
+        openai_max_retries=0,
+    )
+
+    provider = LLMRegistry(settings).for_role(LLMRole.RESEARCH)
+
+    assert isinstance(provider, OpenAIProvider)
+    timeout = captured["timeout"]
+    assert timeout.connect == 3.5
+    assert timeout.read == timeout.write == timeout.pool == 41
+    assert captured["max_retries"] == 0
+
+
 def test_research_source_ranking_settings_are_independent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -808,7 +832,7 @@ async def test_contact_ranking_schema_through_provider_adapter(
         schema_parameter, schema_transform = "text_format", to_strict_json_schema
     else:
         parse = client.messages.parse = AsyncMock(
-            return_value=SimpleNamespace(parsed_output=parsed)
+                return_value=SimpleNamespace(parsed_output=parsed, stop_reason="end_turn")
         )
         adapter = AnthropicProvider(
             api_key="test",
