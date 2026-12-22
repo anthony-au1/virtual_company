@@ -252,31 +252,25 @@ def grounded(
 
 
 @pytest.mark.parametrize(
-    ("excerpt", "title"),
+    ("excerpt", "title", "content"),
     [
-        ("Morgan Lee is CTO at Acme.", "CTO"),
-        ("Alex Chen is CTO at another company.", "CTO"),
-        ("Alex Chen was formerly CTO at Acme.", "CTO"),
-        ("Alex Chen, former CTO at Acme.", "former CTO"),
-        ("Alex Chen is no longer CTO at Acme.", "no longer CTO"),
-        ("Alex Chen is the former CTO at Acme.", "the former CTO"),
-        ("Alex Chen is a former CTO at Acme.", "a former CTO"),
-        ("In 2008 Alex Chen was CTO at Acme.", "CTO"),
-        ("Alex Chen is CFO at Acme. Morgan Lee is CTO at Acme.", "CTO"),
-        ("Alex Chen is CTO at Beta. Morgan Lee is CTO at Acme.", "CTO"),
-        ("Alex Chen is CFO at Acme. Morgan Lee is CTO at Beta.", "CTO"),
-        ("Alex Chen and Morgan Lee hold CTO and CFO roles at Acme.", "CTO"),
-        ("Alex Chen is not CTO at Acme.", "CTO"),
-        ("Alex Chen is not CTO at Acme. Alex Chen, CTO, Acme.", "CTO"),
-        ("Alex Chen is CTO at Acme Labs.", "CTO"),
-        ("Alex Chen is CTO at Acme Holdings, parent company of Acme.", "CTO"),
-        ("Alex Chen is CTO at ACMECo on acme.example.", "CTO"),
+        ("Alex Chen: CTO at Acme", "CTO", "Alex Chen is CTO at Acme."),
+        ("Morgan Lee is CTO at Acme.", "CTO", None),
+        ("Alex Chen is CTO at Acme.", "Chief Technology Officer", None),
+        ("Alex Chen started CTOSphere.", "CTO", None),
+        ("Alex Chen is CFO at Acme. Morgan Lee is CTO at Acme.", "CTO", None),
+        ("Alex Chen CFO Morgan Lee CTO", "CTO", "Alex Chen\nCFO\nMorgan Lee\nCTO"),
+        ("Alex Chen — CFO Morgan Lee — CTO", "CTO", "Alex Chen — CFO\nMorgan Lee — CTO"),
+        ("Alex Chen CTO", "CTO", "Alex Chen\n\nCTO"),
+        ("Alex Chen CTO", "CTO", "Alex Chen\nMorgan Lee\nCTO"),
+        ("Alex Chen CTO", "CTO", "Alex\n\nChen CTO"),
+        ("Alex Chen is CTO\x00 at Acme.", "CTO\x00", None),
     ],
 )
-def test_unsupported_or_irrelevant_contact_is_rejected(
-    excerpt: str, title: str
+def test_grounding_rejects_unsupported_or_separated_anchors(
+    excerpt: str, title: str, content: str | None
 ) -> None:
-    assert grounded(excerpt, title=title) is None
+    assert grounded(excerpt, title=title, content=content) is None
 
 
 def test_grounded_fields_only_allow_explicit_business_emails_and_profiles() -> None:
@@ -296,52 +290,133 @@ def test_grounded_fields_only_allow_explicit_business_emails_and_profiles() -> N
 
 
 @pytest.mark.parametrize(
-    "excerpt",
+    ("content", "excerpt", "title"),
     [
-        "Alex Chen is CTO at Acme.",
-        "Alex Chen, CTO, Acme.",
-        "Acme appointed Alex Chen as CTO. Alex Chen now serves as CTO at Acme.",
-        "Morgan Lee is CFO at Acme. Alex Chen is the CTO of Acme.",
+        (
+            "Acme Leadership\n\nAlex Chen\nChief Technology Officer",
+            "Alex Chen\nChief Technology Officer",
+            "Chief Technology Officer",
+        ),
+        (
+            "Our Team\n\nChief Technology\nOfficer\nAlex Chen\nEngineering",
+            "Chief Technology Officer\nAlex Chen",
+            "Chief Technology Officer",
+        ),
     ],
 )
-def test_employment_requires_a_positive_local_claim(excerpt: str) -> None:
-    finding = grounded(excerpt)
+def test_first_party_cards_ground_name_and_title_without_a_local_company_name(
+    content: str, excerpt: str, title: str
+) -> None:
+    finding = grounded(excerpt, content=content, title=title)
     assert finding is not None
-    assert (finding.contact.full_name, finding.contact.job_title) == ("Alex Chen", "CTO")
+    assert (finding.contact.full_name, finding.contact.job_title) == ("Alex Chen", title)
     assert finding.contact.company_name == "Acme"
-    assert finding.contact.source_urls[0].description == "Page lists Alex Chen as CTO at Acme."
-
-
-def test_excerpt_cannot_clip_the_employer_or_negation() -> None:
-    assert grounded("Alex Chen is CTO at Acme", content="Alex Chen is CTO at Acme Labs.") is None
-    assert grounded("Alex Chen is CTO at Acme", content_truncated=True) is None
-    assert grounded(
-        "Alex Chen, CTO, Acme",
-        content="Alex Chen is not CTO at Acme. Alex Chen, CTO, Acme.",
-    ) is None
+    assert finding.contact.source_urls[0].description == f"Page lists Alex Chen as {title} at Acme."
+    assert grounded(excerpt, title=title, content=content, source="https://directory.example") is None
 
 
 @pytest.mark.parametrize(
-    ("excerpt", "accepted"),
+    "excerpt",
     [
-        ("Alex Chen joined Acme in 2019 and currently serves as CTO.", True),
-        ("Alex Chen was appointed CTO at Acme in 2022 and still serves as CTO.", True),
-        ("Alex Chen has served as CTO at Acme since 2022.", True),
-        ("Alex Chen is CTO at Acme since 2022.", True),
-        ("Alex Chen, CTO at Acme, previously led Engineering.", True),
-        ("Alex Chen was previously CFO at Acme. Alex Chen is CTO at Acme.", True),
-        ("Alex Chen is CTO at Acme.", True),
-        ("Alex Chen, former CTO until 2024 at Acme.", False),
-        ("Acme appointed Alex Chen as CTO.", False),
-        ("Acme appointed Alex Chen as CTO in 2022.", False),
-        ("Alex Chen was CTO at Acme in 2018. Copyright 2026.", False),
-        ("Alex Chen was CTO at Acme. Copyright 2026.", False),
-        ("Alex Chen is CTO at Acme. Alex Chen is no longer CTO at Acme.", False),
+        "Alex Chen leads engineering at Acme as CTO.",
+        "Alex Chen is CTO at Acme.",
+        "Leading Acme's engineering team as CTO is Alex Chen.",
+        "Alex Chen\nCTO\nAcme",
     ],
 )
-def test_freshness_uses_the_current_employment_claim(excerpt: str, accepted: bool) -> None:
-    finding = grounded(excerpt, page_title="Acme leadership since 1999")
-    assert (finding is not None) is accepted
+def test_third_party_attribution_accepts_different_layouts_and_word_orders(excerpt: str) -> None:
+    content = excerpt.replace("Alex Chen", "Alex\t Chen").replace("at Acme", "at\nAcme")
+    finding = grounded(excerpt, content=content, source="https://directory.example/people")
+    assert finding is not None
+    assert finding.contact.job_title == "CTO"
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "Alex Chen is CTO at Beta.",
+        "Alex Chen is CTO at Beta. Morgan Lee is CFO at Acme.",
+        "Alex Chen is CTO at AcmeCo.",
+    ],
+)
+def test_third_party_company_anchor_must_be_local_to_name_and_title(excerpt: str) -> None:
+    assert grounded(excerpt, source="https://acme.example.directory.example/team") is None
+
+
+def test_grounding_cannot_use_a_word_prefix_or_the_cut_end_of_a_page() -> None:
+    excerpt = "Alex Chen is CTO at Acme"
+    assert grounded(excerpt, content=f"{excerpt}Co.") is None
+    assert grounded(excerpt, content_truncated=True) is None
+    assert grounded(excerpt, content=f"{excerpt}.\nPage continues", content_truncated=True)
+
+
+@pytest.mark.parametrize(
+    ("body", "selected_excerpt"),
+    [
+        pytest.param("Alex Chen was formerly CTO at Acme.", None, id="former"),
+        pytest.param(
+            "Alex Chen is CTO at Acme. Alex Chen subsequently left Acme and joined Beta.",
+            None,
+            id="later-departure",
+        ),
+        pytest.param(
+            "Alex Chen is CTO at Acme. A separate undated profile lists Alex Chen as former CTO.",
+            None,
+            id="unresolved-conflict",
+        ),
+        pytest.param(
+            "Alex Chen is CTO at Acme. Before joining Acme, Alex Chen was CTO at Beta.",
+            "Alex Chen is CTO at Acme.",
+            id="current-with-unrelated-historical-role",
+        ),
+        pytest.param(
+            "Alex Chen was appointed CTO at Acme in 2019.",
+            None,
+            id="ambiguous-current-status",
+        ),
+        pytest.param(
+            "Acme Conference\nExternal speakers\nAlex Chen\nCTO, Beta",
+            None,
+            id="first-party-site-with-an-external-speaker",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_discovery_respects_mocked_employment_interpretation(
+    body: str, selected_excerpt: str | None
+) -> None:
+    service, search, fetch, extraction = engine()
+    url = "https://acme.example/news"
+    search.return_value = SearchResponse(results=[SearchResult(url=url, title="Search title")])
+    fetch.return_value = WebPage(url=url, title="Fetched page title", content=body)
+    extraction.return_value = {
+        "contacts": [
+            {
+                "full_name": "Alex Chen",
+                "job_title": "CTO",
+                "matched_target_role_ref": "r1",
+                "reason": "Could evaluate the integration.",
+                "excerpt": selected_excerpt,
+            }
+        ] if selected_excerpt else []
+    }
+
+    stats = ContactDiscoveryStats()
+    candidates = await service._discover(CONTEXT, stats)
+
+    extraction.assert_awaited_once()
+    request = json.loads(extraction.await_args.kwargs["user_prompt"])
+    assert request["public_page"] == body
+    assert request["page_title"] == "Fetched page title"
+    assert len(candidates) == stats.grounded_candidate_count == int(bool(selected_excerpt))
+    assert stats.extraction_operation_count == 1
+    assert stats.factual_grounding_rejection_count == 0
+
+
+def test_grounded_anchors_do_not_resolve_employment_chronology() -> None:
+    excerpt = "Alex Chen is CTO at Acme."
+    body = f"{excerpt} Alex Chen subsequently left Acme and joined Beta."
+    assert grounded(excerpt, content=body, source="https://directory.example/people")
 
 
 def test_incidental_years_do_not_change_ranking() -> None:
@@ -440,6 +515,14 @@ def test_grounding_uses_canonical_unicode_and_preserves_readable_values() -> Non
         email="jose@acme.example",
     )
     assert wrong_local_part is not None and wrong_local_part.contact.email is None
+
+
+def test_grounding_preserves_documented_unicode_formatting_in_names() -> None:
+    name = "علی اکبر حسینی‌نیا"
+    title = "مدیر فناوری"
+    finding = grounded(f"{name}\n{title}", name=name, title=title)
+    assert finding is not None
+    assert finding.contact.full_name == name
 
 
 @pytest.mark.parametrize(
@@ -1167,6 +1250,7 @@ async def test_search_and_extraction_are_bounded_and_require_body_evidence() -> 
     assert prompt == {
         "target": {"campaign": "Integration"},
         "source_url": url,
+        "page_title": None,
         "public_page": page_text,
         "max_contacts": 1,
     }
@@ -1357,13 +1441,15 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
     service._persist = AsyncMock(return_value=[])
     url = "https://acme.example/team"
     search.return_value = SearchResponse(results=[SearchResult(url=url, title="Team")])
-    cto = "Alex Chen is CTO at Acme."
-    engineer = f"Jo Rivera is Platform Engineer at Acme. Jo Rivera's LinkedIn profile: {PROFILE}."
-    wrong_company = "Morgan Lee is CTO at Beta."
-    former = "Taylor Kim was formerly CTO at Acme."
+    cto = "Alex Chen CTO"
+    engineer = (
+        "Jo Rivera leads the platform team at Acme as Platform Engineer. "
+        f"Jo Rivera's LinkedIn profile: {PROFILE}."
+    )
+    mixed_people = "Morgan Lee is CFO at Acme. Taylor Kim is CTO at Acme."
     fetch.return_value = WebPage(
         url=url,
-        content=f"{cto}\n{engineer}\n{wrong_company}\n{former}\nUnrelated page copy.",
+        content=f"Acme Leadership\nAlex Chen\nCTO\n\n{engineer}\n{mixed_people}\nUnrelated page copy.",
     )
 
     def row(name: str, title: str, excerpt: str, ref: str = "r1") -> dict[str, str]:
@@ -1383,9 +1469,8 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
                 **row("Jo Rivera", "Platform Engineer", engineer, "r2"),
                 "linkedin_url": PROFILE,
             },
-            row("Morgan Lee", "CTO", wrong_company),
-            row("Taylor Kim", "CTO", former),
-            row("Taylor Kim", "CTO", "Taylor Kim is CTO at Acme."),
+            row("Morgan Lee", "CTO", mixed_people),
+            row("Taylor Kim", "CTO", "Taylor Kim leads Acme's technology as CTO."),
             row("Alex Chen", "CTO", cto, "r9"),
         ]
     }
@@ -1393,6 +1478,7 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
     ranking.return_value = ranking_response("c2", "c1")
     await service.discover_contacts_for_strategy(uuid4(), uuid4())
 
+    extraction.assert_awaited_once()
     ranking.assert_awaited_once()
     payload = json.loads(ranking.await_args.kwargs["user_prompt"])
     assert payload["company"] == {

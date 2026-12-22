@@ -16,7 +16,6 @@ from virtual_company.domain.engagement.dtos import (
 from virtual_company.utils.url_normalization import is_tracking_query_parameter
 from virtual_company.workflows.engagement.schemas import ContactFinding
 
-_TENURE_YEAR = r"(?:19|20)\d{2}"
 _LINKEDIN_PROFILE = re.compile(r"/in/([a-z0-9][a-z0-9%-]*)/?", re.IGNORECASE)
 _EMAIL = re.compile(r"[a-z0-9_+%-]+(?:\.[a-z0-9_+%-]+)*@([a-z0-9.-]+)", re.IGNORECASE)
 _RESTRICTED_ACCESS_PATHS = {
@@ -26,10 +25,7 @@ _RESTRICTED_ACCESS_PATHS = {
 _PRIVATE_QUERY_KEYS = {"token", "access_token", "auth", "signature", "x-amz-signature"}
 _RECORD_START = r"(?:^|(?<=[.!?] )|(?<=\n))"
 _RECORD_END = r"(?=$|\n|[.!?](?:\s|$))"
-_NONCURRENT_TITLE = re.compile(
-    r"^(?:the |an? )?(?:(?:former|formerly|previously|retired|not|never|no longer)\s|ex-)",
-    re.IGNORECASE,
-)
+_SENTENCE_BREAK = re.compile(r"[.!?。！？]\s")
 
 
 def compact(value: str) -> str:
@@ -115,14 +111,11 @@ class _Evidence:
     truncated: bool
 
     def records(self, pattern: str) -> Iterable[re.Match[str]]:
-        # A cut in the input window is not evidence of a completed company name.
+        # A cut in the input window may leave an incomplete channel value.
         end = r"(?=\n|[.!?]\s)" if self.truncated else _RECORD_END
         return re.finditer(
             rf"{_RECORD_START}(?:{pattern}){end}", self.text, re.IGNORECASE
         )
-
-    def supports(self, pattern: str) -> bool:
-        return any(claim[0] in self.excerpt for claim in self.records(pattern))
 
     def detail_records(self, label: str) -> Iterable[re.Match[str]]:
         return self.records(
@@ -147,38 +140,38 @@ def _owns_detail(
     return found
 
 
-def _supports_employment(
-    evidence: _Evidence, name: str, title: str, company_name: str
-) -> bool:
-    # A qualifier embedded in the extracted title cannot establish current work.
-    if _NONCURRENT_TITLE.match(title):
-        return False
-    person, job, company = map(re.escape, (name, title, company_name))
-    affiliation = rf"(?:at|of|for) {company}"
-    role_at_company = rf"(?:the )?{job} {affiliation}"
-    negated = (
-        rf"{person} (?:(?:is|was) (?:not|never|no longer|formerly|previously)"
-        rf"|isn['’]t|wasn['’]t) (?:currently )?{role_at_company}"
-        rf"|{person}, former {job}(?: until {_TENURE_YEAR})? {affiliation}"
-    )
-    if any(evidence.records(negated)):
-        return False
-    present = r"(?:is(?: currently| now)?|(?:currently |now )?serves as)"
-    prior_responsibility = (
-        r"(?:, (?:previously|formerly) (?:led|headed|worked in)"
-        r"(?: (?!and\b|but\b|not\b|no\b|until\b)[\w&/-]+)+)?"
-    )
-    current_claims = (
-        rf"{person} {present} {role_at_company}(?: since {_TENURE_YEAR})?",
-        rf"{person} has (?:served as|been) {role_at_company} since {_TENURE_YEAR}",
-        rf"{person} joined {company} in {_TENURE_YEAR} and {present} (?:the )?{job}",
-        (
-            rf"{person} was appointed (?:as )?{role_at_company} in {_TENURE_YEAR}"
-            rf" and (?:currently |still |now )?serves as (?:the )?{job}"
-        ),
-        rf"{person}, (?:{role_at_company}|{job}, {company})",
-    )
-    return evidence.supports(rf"(?:{'|'.join(current_claims)}){prior_responsibility}")
+def _literal_text(value: str, *, separator: str) -> str:
+    words = separator.join(map(re.escape, value.split()))
+    return rf"(?<!\w){words}(?!\w)"
+
+
+def _has_grounded_anchors(evidence: _Evidence, anchors: tuple[str, ...]) -> bool:
+    # Source lines are already compacted. A field can wrap, but cannot skip a line.
+    fields = [_literal_text(value, separator=r"[ \n]") for value in anchors]
+    pattern = re.compile("|".join(f"({field})" for field in fields), re.IGNORECASE)
+    excerpt = _literal_text(evidence.excerpt, separator=r"\s+")
+    for occurrence in re.finditer(excerpt, evidence.text):
+        if evidence.truncated and occurrence.end() == len(evidence.text):
+            continue
+        # Use the fetched layout even when the model flattens line breaks.
+        passage = occurrence[0]
+        seen: set[int | None] = set()
+        end = 0
+        for match in pattern.finditer(passage):
+            gap = passage[end:match.start()]
+            before_break, _, after_break = gap.partition("\n")
+            # Do not link across sentences, skipped lines, or populated lines on both sides.
+            if (
+                _SENTENCE_BREAK.search(gap)
+                or "\n" in after_break
+                or (before_break.strip() and after_break.strip())
+            ):
+                seen.clear()
+            seen.add(match.lastindex)
+            if len(seen) == len(anchors):
+                return True
+            end = match.end()
+    return False
 
 
 def _attributed_email(
@@ -267,13 +260,15 @@ def ground_contact(
         content_truncated,
     )
     comparison_name, comparison_title, comparison_company = (
-        normalize("NFC", value) for value in (name, title, company_name)
+        normalize("NFC", compact(value)) for value in (name, title, company_name)
     )
-    if (
-        not all((name, title, company_name, excerpt))
-        or evidence.excerpt not in compact(evidence.text)
-        or not _supports_employment(evidence, comparison_name, comparison_title, comparison_company)
-    ):
+    first_party = _matches_domain(urlsplit(source_url).hostname, domain)
+    anchors = (comparison_name, comparison_title)
+    if not first_party:
+        anchors += (comparison_company,)
+    if not all(value and "\x00" not in value for value in (*anchors, excerpt, comparison_company)):
+        return None
+    if not _has_grounded_anchors(evidence, anchors):
         return None
     contact = ContactCreate(
         full_name=name,
@@ -304,7 +299,7 @@ def ground_contact(
         contact=contact,
         fallback_sort_key=(
             role.priority,
-            not _matches_domain(urlsplit(source_url).hostname, domain),
+            not first_party,
             comparison_name.casefold(),
             comparison_title.casefold(),
             source_url,

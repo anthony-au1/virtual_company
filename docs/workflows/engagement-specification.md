@@ -423,19 +423,27 @@ between the documented title and Target Role is not required. The application
 resolves the reference and uses the supplied role priority. The model can
 infer typical responsibilities from a documented title when the fit is clear
 and must qualify that inference in the discovery reason. A missing or invalid
-role reference or unusable reason rejects the individual finding. A contact is
-accepted only when its excerpt contains a complete, positive current
-employment claim tying the person and actual title to the exact Target company.
-A dated appointment or a past-tense claim alone is insufficient. A joining
-date or prior tenure does not outweigh an explicit current claim. A model
-selected role does not replace factual title verification. An optional
-business email on the company domain and an optional LinkedIn URL require
+role reference or unusable reason rejects the individual finding. Extraction
+interprets the complete supplied page text and fetched title for current
+employment at the exact Target company. It considers former roles, later
+departures, conflicting claims, and whether the page presents a person as staff
+or as a third party. Unresolved current employment should yield no finding.
+The application checks that the excerpt is verbatim after whitespace and
+Unicode normalization and contains local anchors for the documented name
+and title. It uses the fetched text's layout to prevent joining anchors from
+separate records. For third-party sources it also requires the Target company
+name in that local evidence. On the Target company's domain, the model can
+use the page heading and surrounding staff context when a card omits the
+company name. Domain provenance establishes the source's company context.
+The model still interprets whether the person works there.
+An optional business email on the company domain and an optional LinkedIn URL require
 person-specific evidence. The fetched LinkedIn profile's own title can
 identify its owner when the title and URL agree with the claimed profile.
 Ambiguous optional details are omitted independently of the employment claim.
-Saved Contacts are `PARTIALLY_VERIFIED` because the page supports the
-attribution. Employment and email deliverability have no separate verification
-step.
+Saved Contacts are `PARTIALLY_VERIFIED` because the application checks the
+source anchors and provenance. Employment attribution and freshness depend on
+the supplied evidence and the model's interpretation. Employment and email
+deliverability have no separate verification step.
 
 The engine combines compatible profile, source, and email
 observations. It checks each set of linked observations for conflicting names

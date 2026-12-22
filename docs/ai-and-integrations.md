@@ -62,10 +62,13 @@ guarantee factual correctness.
   dedicated model settings default to OpenAI `gpt-6-luna` or Anthropic
   `claude-sonnet-5`, depending on the resolved provider. OpenAI Contact
   Extraction reasoning effort is independently configurable and defaults to
-  `medium`. The same extraction response identifies a supplied request-local
-  Target Role reference; application checks resolve it and continue verifying
-  the actual title, employment excerpt, company attribution, and optional
-  contact details deterministically.
+  `medium`. The extraction operation interprets appointment, departure, and
+  conflicting employment statements using the supplied page text, fetched title,
+  and source URL. Its response includes a request-local Target Role reference.
+  Application checks resolve that reference, validate the excerpt against the
+  supplied page text, check local name and title anchors and the company anchor
+  for third-party sources, and validate optional contact details. Current
+  employment and the relationship between those anchors remain model judgments.
 - The dedicated `engagement_contact_ranking` role takes the complete grounded,
   deduplicated collection when at least two contacts qualify. It returns an
   ordered permutation with a short business justification per reference.

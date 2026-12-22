@@ -553,7 +553,12 @@ class EngagementContactDiscoveryService:
             stats.extraction_eligible_page_count += 1
             stats.start("extraction")
             findings = await self._extract(
-                context, content, row_limit, source_url=final_url, stats=stats
+                context,
+                content,
+                row_limit,
+                source_url=final_url,
+                page_title=page.title,
+                stats=stats,
             )
             stats.start("grounding")
             for finding in findings.contacts:
@@ -611,6 +616,7 @@ class EngagementContactDiscoveryService:
         limit: int,
         *,
         source_url: str,
+        page_title: str | None,
         stats: ContactDiscoveryStats,
     ) -> ContactFindings:
         started = perf_counter()
@@ -630,6 +636,7 @@ class EngagementContactDiscoveryService:
                             user_prompt=contact_extraction_user_prompt(
                                 context.prompt_context,
                                 source_url=source_url,
+                                page_title=page_title,
                                 content=content,
                                 limit=limit,
                             ),
