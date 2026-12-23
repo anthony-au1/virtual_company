@@ -73,6 +73,9 @@ class Settings(BaseSettings):
     openai_reasoning_effort: OpenAIReasoningEffort | None = None
     openai_research_reasoning_effort: OpenAIReasoningEffort | None = None
     openai_research_source_ranking_reasoning_effort: OpenAIReasoningEffort = "low"
+    openai_engagement_strategy_generation_reasoning_effort: OpenAIReasoningEffort = (
+        "medium"
+    )
     openai_research_model: str = "gpt-6.1-terra"
     openai_research_source_ranking_model: str = "gpt-6-luna"
     openai_extraction_model: str = "gpt-6-luna"

@@ -55,8 +55,10 @@ constraints are defined in `config.py` and `.env.example`):
   defaults to 5. It supplies omitted counts on new Runs. PostgreSQL uses a
   fixed fallback of 5. Strategy generation uses the dedicated
   `LLM_ENGAGEMENT_STRATEGY_GENERATION_PROVIDER`,
-  `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL`, and
-  `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` settings; provider selection
+  `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL` (default `gpt-6.1-terra`),
+  and `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT` (default
+  `medium` for OpenAI), plus
+  `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL`; provider selection
   falls back to `LLM_PROVIDER`.
 - Contact Discovery reuses `WEB_SEARCH_PROVIDER` (Exa or Tavily) and existing
   fetch settings. The `engagement_contact_query_generation` role uses

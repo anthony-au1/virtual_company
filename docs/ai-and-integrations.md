@@ -45,7 +45,10 @@ guarantee factual correctness.
   abstraction. It receives persisted Campaign/Exploration context, the selected
   company profile, and the Target's selected Hypotheses with linked Facts and
   Evidence; the Facts and Evidence support those Hypotheses and are not
-  independent Strategy sources. Its service validates output shape and
+  independent Strategy sources. OpenAI uses the dedicated
+  `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT` setting, defaulting
+  to `medium`; Anthropic requests do not receive this OpenAI-specific setting.
+  Its service validates output shape and
   Hypothesis references before delegating transactional persistence. It does
   not search the web or start a background workflow; see the [Engagement
   specification](workflows/engagement-specification.md).

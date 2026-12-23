@@ -181,6 +181,8 @@ class LLMRegistry:
         return self._settings.openai_max_output_tokens
 
     def _openai_reasoning_effort_for_role(self, role: LLMRole) -> str | None:
+        if role is LLMRole.ENGAGEMENT_STRATEGY_GENERATION:
+            return self._settings.openai_engagement_strategy_generation_reasoning_effort
         if role is LLMRole.ENGAGEMENT_CONTACT_DISCOVERY:
             return self._settings.openai_engagement_contact_discovery_reasoning_effort
         if role is LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION:

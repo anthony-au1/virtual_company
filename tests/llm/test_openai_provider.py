@@ -285,7 +285,7 @@ async def test_openai_maps_output_limit_reasoning_and_provider_usage(
         role="research",
         client=client,
         max_output_tokens=512,
-        reasoning_effort="low",
+        reasoning_effort="medium",
     )
 
     result = await provider.generate_structured(
@@ -298,7 +298,7 @@ async def test_openai_maps_output_limit_reasoning_and_provider_usage(
         == 512
     )
     assert client.responses.with_raw_response.parse.await_args.kwargs["reasoning"] == {
-        "effort": "low"
+        "effort": "medium"
     }
     name, fields = telemetry.events[0]
     assert name == "llm_usage_reported"

@@ -159,6 +159,20 @@ def test_engagement_contact_discovery_settings_have_dedicated_defaults_and_overr
     )
 
 
+def test_engagement_strategy_generation_reasoning_effort_defaults_and_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv(
+        "OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT", raising=False
+    )
+    assert Settings().openai_engagement_strategy_generation_reasoning_effort == "medium"
+
+    monkeypatch.setenv(
+        "OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT", "high"
+    )
+    assert Settings().openai_engagement_strategy_generation_reasoning_effort == "high"
+
+
 def test_contact_discovery_query_and_budget_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     variables = {
         "LLM_CONTACT_DISCOVERY_QUERY_GENERATION_PROVIDER": "anthropic",

@@ -81,6 +81,20 @@ def test_strategy_prompt_identity_and_system_contract_are_preserved() -> None:
         assert phrase in system_prompt
 
 
+def test_strategy_prompt_requires_credible_value_for_both_parties() -> None:
+    system_prompt = generate_engagement_strategies_system_prompt().casefold()
+    for phrase in (
+        "keep internal research questions separate from external engagement opportunities",
+        "both organisations have a credible reason to take part",
+        "exploratory conversations can qualify without confirmed need, interest",
+        "without access to confidential information or misrepresenting identity or intent",
+        "in value_proposition, explain what each organisation could gain",
+        "in outreach_angle, describe a specific, proportionate first step",
+        "without drafting the message",
+    ):
+        assert phrase in system_prompt
+
+
 def test_strategy_prompt_guides_role_selection_for_initial_outreach() -> None:
     system_prompt = generate_engagement_strategies_system_prompt().casefold()
     for phrase in (

@@ -212,7 +212,7 @@ def test_outreach_generation_uses_global_reasoning_effort() -> None:
     assert outreach.role == "engagement_outreach_generation"
     assert outreach.model == "gpt-6.1-terra"
     assert outreach._reasoning_effort is None
-    assert strategy._reasoning_effort is None
+    assert strategy._reasoning_effort == "medium"
 
     configured = LLMRegistry(
         Settings(
@@ -224,9 +224,9 @@ def test_outreach_generation_uses_global_reasoning_effort() -> None:
     assert configured.for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)._reasoning_effort == (
         "low"
     )
-    assert configured.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)._reasoning_effort == (
-        "low"
-    )
+    assert configured.for_role(
+        LLMRole.ENGAGEMENT_STRATEGY_GENERATION
+    )._reasoning_effort == "medium"
     assert configured.for_role(LLMRole.RESEARCH)._reasoning_effort == "high"
 
 
@@ -578,12 +578,21 @@ def test_exploration_hypothesis_generation_has_independent_defaults_and_override
 
 
 def test_engagement_strategy_generation_has_independent_provider_and_model():
-    default = LLMRegistry(Settings(openai_api_key=SecretStr("openai-key"))).for_role(
-        LLMRole.ENGAGEMENT_STRATEGY_GENERATION
+    default_registry = LLMRegistry(
+        Settings(
+            openai_api_key=SecretStr("openai-key"),
+            openai_reasoning_effort="high",
+        )
     )
+    default = default_registry.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
     assert isinstance(default, OpenAIProvider)
     assert default._model == "gpt-6.1-terra"
     assert default.role == "engagement_strategy_generation"
+    assert default._reasoning_effort == "medium"
+    assert (
+        default_registry.for_role(LLMRole.ENGAGEMENT_OUTREACH_GENERATION)._reasoning_effort
+        == "high"
+    )
 
     overridden = LLMRegistry(
         Settings(
@@ -591,6 +600,7 @@ def test_engagement_strategy_generation_has_independent_provider_and_model():
             anthropic_api_key=SecretStr("anthropic-key"),
             llm_engagement_strategy_generation_provider="anthropic",
             anthropic_engagement_strategy_generation_model="custom-engagement-model",
+            openai_engagement_strategy_generation_reasoning_effort="medium",
         )
     ).for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
     assert isinstance(overridden, AnthropicProvider)
