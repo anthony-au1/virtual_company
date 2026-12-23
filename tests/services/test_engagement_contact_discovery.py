@@ -1421,6 +1421,33 @@ async def test_search_timeout_and_invalid_extraction_fail_discovery() -> None:
 
 
 @pytest.mark.asyncio
+async def test_rate_limited_source_is_skipped_and_prior_grounded_candidate_is_kept() -> None:
+    service, search, fetch, extraction = engine()
+    first = "https://acme.example/team"
+    rate_limited = "https://acme.example/leadership"
+    search.return_value = SearchResponse(results=[
+        SearchResult(url=first, title="Engineering Team"),
+        SearchResult(url=rate_limited, title="Leadership"),
+    ])
+    excerpt = "Alex Chen is CTO at Acme."
+    fetch.side_effect = [WebPage(url=first, content=excerpt), WebFetchHttpError(429)]
+    extraction.return_value = {"contacts": [{
+        "full_name": "Alex Chen",
+        "job_title": "CTO",
+        "matched_target_role_ref": "r1",
+        "reason": "Relevant to integration planning.",
+        "excerpt": excerpt,
+    }]}
+
+    accepted = await service._discover(CONTEXT, ContactDiscoveryStats())
+
+    assert len(accepted) == 1
+    assert accepted[0].contact.full_name == "Alex Chen"
+    assert [call.args[0] for call in fetch.await_args_list] == [first, rate_limited]
+    assert extraction.await_count == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("limit", [1, 10])
 async def test_ranking_gets_complete_grounded_collection_before_limit(
     limit: int,

@@ -525,7 +525,7 @@ class EngagementContactDiscoveryService:
                 continue
             except WebFetchHttpError as error:
                 stats.failed_fetch_count += 1
-                if error.status_code in {401, 403, 404, 410, 451}:
+                if error.status_code in {401, 403, 404, 410, 429, 451}:
                     stats.unavailable_source_count += 1
                     continue
                 raise
