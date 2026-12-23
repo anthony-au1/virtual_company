@@ -19,7 +19,10 @@ import type {
   ExplorationRunSummary,
 } from "@/features/exploration/api/explorations";
 import { ApiError } from "@/lib/api/client";
-import { explorationsQueryKey } from "@/features/exploration/query-keys";
+import {
+  explorationRunsQueryKey,
+  explorationsQueryKey,
+} from "@/features/exploration/query-keys";
 
 const { mockPush } = vi.hoisted(() => ({ mockPush: vi.fn() }));
 
@@ -96,8 +99,9 @@ function explorationPage(items: Exploration[]): ExplorationPage {
 
 function runPage(
   items: ExplorationRunSummary[],
+  total = items.length,
 ): ExplorationPage<ExplorationRunSummary> {
-  return { items, total: items.length, limit: 50, offset: 0 };
+  return { items, total, limit: 50, offset: 0 };
 }
 
 beforeEach(() => {
@@ -634,12 +638,69 @@ describe("ExplorationDetailsPage", () => {
     ).toBeInTheDocument();
     expect(screen.getByText("2 selected companies")).toBeInTheDocument();
     expect(screen.getByText("RUNNING")).toBeInTheDocument();
+    expect(screen.getByText("Run 1")).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "Edit Exploration" }),
     ).toBeDisabled();
     expect(
       screen.getByRole("link", { name: "New Exploration Run" }),
     ).toBeInTheDocument();
+  });
+
+  it("numbers the full chronological history while displaying newest first", async () => {
+    const run = (id: string, date: string): ExplorationRunSummary => ({
+      id,
+      exploration_id: "exploration-1",
+      research_run_id: `research-${id}`,
+      status: "COMPLETED",
+      created_at: date,
+      started_at: date,
+      completed_at: date,
+      campaign_name: id,
+      selected_company_count: 1,
+    });
+    mockGet.mockResolvedValue(exploration());
+    mockObligations.mockResolvedValue([]);
+    mockRuns.mockResolvedValue(
+      runPage(
+        [
+          run("run-3", "2026-10-12T00:00:00Z"),
+          run("run-2", "2026-10-11T00:00:00Z"),
+        ],
+        3,
+      ),
+    );
+
+    const { client } = renderWithQuery(
+      <ExplorationDetailsPage explorationId="exploration-1" />,
+    );
+
+    const newest = await screen.findByRole("link", {
+      name: "View Results for Run 3 from run-3",
+    });
+    const earlier = screen.getByRole("link", {
+      name: "View Results for Run 2 from run-2",
+    });
+    expect(newest).toHaveAttribute("href", "/explorations/exploration-1/runs/run-3");
+    expect(earlier).toHaveAttribute("href", "/explorations/exploration-1/runs/run-2");
+
+    client.setQueryData(
+      explorationRunsQueryKey("exploration-1", 0),
+      runPage(
+        [
+          run("run-4", "2026-10-13T00:00:00Z"),
+          run("run-3", "2026-10-12T00:00:00Z"),
+          run("run-2", "2026-10-11T00:00:00Z"),
+        ],
+        4,
+      ),
+    );
+
+    expect(
+      await screen.findByRole("link", { name: "View Results for Run 4 from run-4" }),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View Results for Run 3 from run-3" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View Results for Run 2 from run-2" })).toBeInTheDocument();
   });
 
   it("provides one full-row View Results link for every Run status", async () => {
@@ -656,24 +717,28 @@ describe("ExplorationDetailsPage", () => {
     mockObligations.mockResolvedValue([]);
     mockRuns.mockResolvedValue(
       runPage(
-        statuses.map((status, index) => ({
-          id: `exploration-run-${index + 1}`,
-          exploration_id: "exploration-1",
-          research_run_id: `research-run-${index + 1}`,
-          status,
-          created_at: `2026-10-10T09:00:0${index}Z`,
-          started_at: `2026-10-10T10:0${index}:00Z`,
-          completed_at: status === "COMPLETED" ? "2026-10-10T10:10:00Z" : null,
-          campaign_name: `Research campaign ${index + 1}`,
-          selected_company_count: index + 1,
-        })),
+        statuses.toReversed().map((status, index) => {
+          const runNumber = statuses.length - index;
+          return {
+            id: `exploration-run-${runNumber}`,
+            exploration_id: "exploration-1",
+            research_run_id: `research-run-${runNumber}`,
+            status,
+            created_at: `2026-10-10T09:00:0${runNumber}Z`,
+            started_at: `2026-10-10T10:0${runNumber}:00Z`,
+            completed_at:
+              status === "COMPLETED" ? "2026-10-10T10:10:00Z" : null,
+            campaign_name: `Research campaign ${runNumber}`,
+            selected_company_count: runNumber,
+          };
+        }),
       ),
     );
 
     renderWithQuery(<ExplorationDetailsPage explorationId="exploration-1" />);
 
-    for (const [index, status] of statuses.entries()) {
-      const runNumber = index + 1;
+    for (const [index, status] of statuses.toReversed().entries()) {
+      const runNumber = statuses.length - index;
       const link = await screen.findByRole("link", {
         name: `View Results for Run ${runNumber} from Research campaign ${runNumber}`,
       });

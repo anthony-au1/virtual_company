@@ -346,6 +346,7 @@ def test_taskiq_settings_have_safe_defaults_and_environment_overrides(
     monkeypatch.delenv("TASKIQ_REDIS_URL", raising=False)
     monkeypatch.delenv("TASKIQ_IDLE_TIMEOUT_MS", raising=False)
     monkeypatch.delenv("TASKIQ_WORKER_CONCURRENCY", raising=False)
+    monkeypatch.delenv("TASKIQ_RUNNING_STALE_AFTER_SECONDS", raising=False)
 
     defaults = Settings()
     assert defaults.taskiq_redis_url == "redis://localhost:6379/0"
@@ -356,7 +357,7 @@ def test_taskiq_settings_have_safe_defaults_and_environment_overrides(
     assert defaults.taskiq_worker_concurrency == 1
     assert defaults.taskiq_worker_shutdown_grace_seconds == 3600
     assert defaults.taskiq_heartbeat_interval_seconds == 30
-    assert defaults.taskiq_running_stale_after_seconds == 3600
+    assert defaults.taskiq_running_stale_after_seconds == 300
     assert defaults.taskiq_queued_stale_after_seconds == 86400
     assert defaults.taskiq_reconciliation_interval_seconds == 30
     assert defaults.taskiq_reconciliation_enabled is True
@@ -364,10 +365,12 @@ def test_taskiq_settings_have_safe_defaults_and_environment_overrides(
     monkeypatch.setenv("TASKIQ_REDIS_URL", "redis://example:6379/2")
     monkeypatch.setenv("TASKIQ_IDLE_TIMEOUT_MS", "120000")
     monkeypatch.setenv("TASKIQ_WORKER_CONCURRENCY", "3")
+    monkeypatch.setenv("TASKIQ_RUNNING_STALE_AFTER_SECONDS", "480")
     configured = Settings()
     assert configured.taskiq_redis_url == "redis://example:6379/2"
     assert configured.taskiq_idle_timeout_ms == 120_000
     assert configured.taskiq_worker_concurrency == 3
+    assert configured.taskiq_running_stale_after_seconds == 480
 
 
 @pytest.mark.parametrize(

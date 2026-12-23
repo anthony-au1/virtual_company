@@ -2480,7 +2480,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
         async with sessions() as observer:
             readback = await EngagementContactRepository(observer).list_contacts(first)
             assert readback[0].created_at == readback[1].created_at
-            assert [item.id for item in readback] == sorted(first_ids)
+            assert [item.id for item in readback] == list(first_ids)
             contacts = list(
                 await observer.scalars(
                     select(EngagementContact).where(

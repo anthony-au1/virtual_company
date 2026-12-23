@@ -39,6 +39,9 @@ constraints are defined in `config.py` and `.env.example`):
   `TASKIQ_CONSUMER_GROUP`, `TASKIQ_WORKER_CONCURRENCY`,
   `TASKIQ_HEARTBEAT_INTERVAL_SECONDS`, `TASKIQ_RUNNING_STALE_AFTER_SECONDS`,
   `TASKIQ_QUEUED_STALE_AFTER_SECONDS`, `TASKIQ_RECONCILIATION_ENABLED`.
+  The default heartbeat and reconciliation intervals are 30 seconds; the
+  default running stale threshold is 300 seconds. Environment overrides remain
+  supported.
 - Provider selection and credentials: `LLM_PROVIDER`, role-specific
   `LLM_*_PROVIDER`, `OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, `WEB_SEARCH_PROVIDER`,
   `TAVILY_API_KEY`, `EXA_API_KEY`.

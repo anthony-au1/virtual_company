@@ -183,46 +183,49 @@ export function ExplorationDetailsPage({
           </p>
         ) : (
           <ul className="mt-4 space-y-2">
-            {runsQuery.data.items.map((run, index) => (
-              <li className="rounded-md" key={run.id}>
-                <Link
-                  aria-label={`View Results for Run ${runOffset + index + 1} from ${run.campaign_name}`}
-                  className="bg-muted/40 hover:bg-muted/70 focus-visible:ring-ring flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-3 transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
-                  href={`/explorations/${explorationId}/runs/${run.id}`}
-                >
-                  <span className="min-w-0">
-                    <span className="block font-medium">
-                      Run {runOffset + index + 1}
+            {runsQuery.data.items.map((run, index) => {
+              const runNumber = runsQuery.data.total - runOffset - index;
+              return (
+                <li className="rounded-md" key={run.id}>
+                  <Link
+                    aria-label={`View Results for Run ${runNumber} from ${run.campaign_name}`}
+                    className="bg-muted/40 hover:bg-muted/70 focus-visible:ring-ring flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-md px-3 py-3 transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:outline-none"
+                    href={`/explorations/${explorationId}/runs/${run.id}`}
+                  >
+                    <span className="min-w-0">
+                      <span className="block font-medium">
+                        Run {runNumber}
+                      </span>
+                      <span className="text-primary mt-1 inline-flex items-center gap-1 text-xs font-medium hover:underline">
+                        View Results
+                        <ArrowRight aria-hidden="true" className="size-3" />
+                      </span>
+                      <span className="text-muted-foreground mt-1 block text-sm">
+                        Research Run from {run.campaign_name}
+                      </span>
+                      <span className="text-muted-foreground mt-1 block font-mono text-xs">
+                        Research Run {run.research_run_id}
+                      </span>
                     </span>
-                    <span className="text-primary mt-1 inline-flex items-center gap-1 text-xs font-medium hover:underline">
-                      View Results
-                      <ArrowRight aria-hidden="true" className="size-3" />
+                    <span className="flex flex-wrap items-center gap-3">
+                      <Badge variant="secondary">{run.status}</Badge>
+                      <span className="text-muted-foreground text-sm">
+                        {run.selected_company_count} selected{" "}
+                        {run.selected_company_count === 1
+                          ? "company"
+                          : "companies"}
+                      </span>
+                      <span className="text-muted-foreground text-xs">
+                        {run.status === "READY" || run.status === "QUEUED"
+                          ? "Created"
+                          : "Started"}{" "}
+                        {formatDate(run.started_at)}
+                      </span>
                     </span>
-                    <span className="text-muted-foreground mt-1 block text-sm">
-                      Research Run from {run.campaign_name}
-                    </span>
-                    <span className="text-muted-foreground mt-1 block font-mono text-xs">
-                      Research Run {run.research_run_id}
-                    </span>
-                  </span>
-                  <span className="flex flex-wrap items-center gap-3">
-                    <Badge variant="secondary">{run.status}</Badge>
-                    <span className="text-muted-foreground text-sm">
-                      {run.selected_company_count} selected{" "}
-                      {run.selected_company_count === 1
-                        ? "company"
-                        : "companies"}
-                    </span>
-                    <span className="text-muted-foreground text-xs">
-                      {run.status === "READY" || run.status === "QUEUED"
-                        ? "Created"
-                        : "Started"}{" "}
-                      {formatDate(run.started_at)}
-                    </span>
-                  </span>
-                </Link>
-              </li>
-            ))}
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         )}
         {!runsQuery.isPending &&

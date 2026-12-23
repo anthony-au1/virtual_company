@@ -118,9 +118,12 @@ def generate_exploration_queries_user_prompt(
 
 def rank_exploration_sources_system_prompt() -> str:
     return (
-        "Rank the supplied sources for retrieval for one company and one Exploration "
-        "obligation. Judge likely relevance to the obligation and Business Context, "
-        "company attribution, source credibility, and the likelihood of specific useful "
+        "Rank the supplied sources for retrieval. The selected `company` is the research "
+        "subject. The `obligation` defines what to investigate, and `business_context` "
+        "explains its commercial purpose without changing the subject. Sources about "
+        "other organisations can rank highly when they substantively cover the selected "
+        "company or directly inform the obligation as applied to it. Consider likely "
+        "company attribution, source credibility, and the prospect of specific useful "
         "evidence. Prioritize complementary evidence and a useful mix of source types "
         "within the retrieval target. Avoid redundant sources when useful alternatives "
         "exist. Prefer primary sources when they suit the question and credible independent "
