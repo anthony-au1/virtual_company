@@ -19,6 +19,7 @@ from virtual_company.domain.engagement.contracts import (
 )
 from virtual_company.domain.engagement.dtos import TargetRoleInput
 from virtual_company.llm import LLMConfigurationError, LLMRateLimitError
+from virtual_company.observability import Observability
 from virtual_company.services.engagement_contact import (
     EngagementContactDiscoveryDispatchError,
     EngagementContactService,
@@ -1118,7 +1119,11 @@ async def test_query_plan_diagnostics_respect_capture_setting(
         "engagement_contact_queries_executed", query_execution_count=1
     )
     if capture_io:
-        assert json.loads(telemetry.span.call_args.kwargs["query_plan"]) == [planned_query()]
+        plan, executed = telemetry.span.call_args_list
+        assert json.loads(plan.kwargs["query_plan"]) == [planned_query()]
+        assert executed.args == ("engagement.contact_search_query",)
+        assert executed.kwargs["query"] == planned_query()["query"]
+        assert json.loads(executed.kwargs["results_json"]) == []
     else:
         telemetry.span.assert_not_called()
 
@@ -2173,3 +2178,182 @@ def test_discovery_statistics_are_execution_local_and_aggregate_only() -> None:
     assert "email" not in first.payload(12)
     assert "linkedin_url" not in first.payload(12)
     assert "stage" not in first.payload(12)
+
+
+@pytest.fixture
+def discovery_traces(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, object]]]:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    telemetry = Observability()
+    monkeypatch.setattr(telemetry, "_capture_io", True)
+    traces: dict[str, list[dict[str, object]]] = {}
+
+    def span(name: str, **fields: object):
+        traces.setdefault(name, []).append({**telemetry.current_context, **fields})
+        return nullcontext()
+
+    monkeypatch.setattr(telemetry, "span", span)
+    monkeypatch.setattr(module, "get_observability", lambda: telemetry)
+    return traces
+
+
+@pytest.mark.asyncio
+async def test_discovery_diagnostics_capture_redacted_queries_and_source_outcomes(
+    discovery_traces: dict[str, list[dict[str, object]]],
+) -> None:
+    service, search, fetch, extraction = engine(settings=Settings(
+        contact_discovery_results_per_query=5, web_search_max_total_results=2,
+    ))
+    address = "private@example.test"
+    profile = "https://www.linkedin.com/in/private-profile"
+    query = f"Acme architecture team {address} {profile}"
+    first, second = "https://acme.example/team?id=hidden-id#hidden-fragment", profile
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query("Acme technical evaluator", 2), planned_query(
+            query, reason="Check token=hidden-token", priority=1,
+        )]
+    }
+    search.side_effect = [
+        SearchResponse(results=[
+            SearchResult(
+                url=first, title=f"Technical team {address} " + "T" * 200,
+                snippet=f"Architecture group {profile} +61 412 345 678 "
+                "acme.example/about?key=hidden-query " + "S" * 500,
+            ),
+            SearchResult(url="https://acme.example/other", title="Other"),
+            SearchResult(url="https://acme.example/other#fragment", title="Repeated other"),
+            SearchResult(url="https://user:hidden-password@acme.example/team", title="Private"),
+            SearchResult(
+                url="mailto:private%40example.test", title="Mail private%40example.test",
+            ),
+            SearchResult(url="https://acme.example/more", title="More"),
+            *[SearchResult(
+                url="https://acme.example/forward/https%3A%2F%2Flinkedin.com%2Fin%2Fprivate-profile",
+                title="Excess",
+            ) for _ in range(20)],
+        ]),
+        SearchResponse(results=[SearchResult(url=first, title="Duplicate"),
+                                SearchResult(url=second, title="LinkedIn")]),
+    ]
+    content = (
+        f"Alex Chen is CTO at Acme. Alex Chen's email: alex@acme.example. "
+        f"Alex Chen's LinkedIn profile: {PROFILE}"
+    )
+    fetch.side_effect = [
+        WebPage(url=first, final_url="https://acme.example/team-final?ref=hidden-ref", content=content),
+        WebFetchHttpError(429),
+    ]
+    finding = {
+        "full_name": "Alex Chen", "job_title": "CTO", "matched_target_role_ref": "r1",
+        "reason": "Owns technical evaluation", "excerpt": content,
+    }
+    extraction.return_value = {"contacts": [
+        {**finding, "email": "alex@acme.example", "linkedin_url": PROFILE},
+        {**finding, "email": address, "linkedin_url": profile},
+        finding,
+        {**finding, "matched_target_role_ref": "unknown", "email": address, "linkedin_url": profile},
+    ]}
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock(return_value=[])
+    strategy_id, run_id, execution_id = uuid4(), uuid4(), uuid4()
+
+    await service.discover_contacts_for_strategy(strategy_id, run_id, execution_id=execution_id)
+
+    assert [entry.args[0] for entry in search.await_args_list] == [query, "Acme technical evaluator"]
+    assert [entry.args[0] for entry in fetch.await_args_list] == [first, second]
+    extraction.assert_awaited_once()
+    assert [contact.email for contact in service._persist.await_args.args[2]] == ["alex@acme.example"]
+    searches = discovery_traces["engagement.contact_search_query"]
+    rows = json.loads(searches[0]["results_json"])
+    assert searches[0]["query"].startswith("Acme architecture team")
+    assert searches[0]["returned_count"] == 26
+    assert searches[0]["omitted_result_count"] == 14
+    assert [row["disposition"] for row in rows[:6]] == [
+        "selected", "source_limit", "duplicate", "invalid_url", "invalid_url", "query_result_limit",
+    ]
+    assert rows[0]["url"] == "https://acme.example/team"
+    assert rows[0]["title"].startswith("Technical team") and len(rows[0]["title"]) == 160
+    assert rows[0]["snippet"].startswith("Architecture group") and len(rows[0]["snippet"]) == 320
+    duplicate, linked_in = json.loads(searches[1]["results_json"])
+    assert duplicate["disposition"] == "duplicate"
+    assert duplicate["source_index"] == rows[0]["source_index"] == 1
+    assert linked_in["disposition"] == "selected"
+    assert linked_in["source_index"] == 2
+
+    fetched, skipped = discovery_traces["engagement.contact_discovery_source"]
+    assert fetched["source_index"] == 1
+    assert fetched["fetch_outcome"] == "fetched"
+    assert fetched["final_url"] == "https://acme.example/team-final"
+    assert fetched["processing_outcome"] == "completed"
+    assert fetched["content_truncated"] is False
+    assert fetched["fetched_content_chars"] == len(content)
+    assert fetched["extraction_input_chars"] == len(content)
+    assert fetched["input_email_present"] is True
+    assert fetched["input_linkedin_profile_present"] is True
+    assert (fetched["extracted_count"], fetched["accepted_count"], fetched["rejected_count"]) == (4, 3, 1)
+    expected_channels = {"attributed": 1, "not_attributed": 1, "absent": 1, "not_evaluated": 1}
+    assert json.loads(fetched["email_outcomes"]) == expected_channels
+    assert json.loads(fetched["linkedin_outcomes"]) == expected_channels
+    assert json.loads(fetched["rejection_reasons"]) == {"invalid_target_role_reference": 1}
+    assert json.loads(fetched["matched_target_roles"]) == {"r1": 3, "unknown": 1}
+    assert (skipped["source_index"], skipped["fetch_outcome"], skipped["http_status"]) == (2, "unavailable", 429)
+    assert skipped["source_rejection_reason"] == "http_429"
+    assert skipped["extracted_count"] == skipped["accepted_count"] == skipped["rejected_count"] == 0
+    assert skipped["input_email_present"] is skipped["input_linkedin_profile_present"] is None
+
+    for spans in discovery_traces.values():
+        for span in spans:
+            assert span["engagement_strategy_id"] == str(strategy_id)
+            assert span["engagement_contact_discovery_run_id"] == str(run_id)
+            assert span["workflow_execution_id"] == str(execution_id)
+    captured = json.dumps(discovery_traces)
+    for sensitive in (address, profile, "private-profile", "hidden-", "+61 412",
+                      "alex@acme.example", PROFILE, "Alex Chen", "private%40"):
+        assert sensitive not in captured
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["search", "fetch", "extraction", "cancelled"])
+async def test_discovery_diagnostics_preserve_partial_outcomes(
+    stage: str, discovery_traces: dict[str, list[dict[str, object]]],
+) -> None:
+    service, search, fetch, extraction = engine()
+    source = "https://acme.example/team"
+    response = SearchResponse(results=[SearchResult(url=source, title="Team")])
+    search.return_value = response
+    fetch.return_value = WebPage(url=source, content="Company team.")
+    extraction.side_effect = LLMRateLimitError("private@example.test")
+    if stage == "search":
+        service._query_generation.generate_structured.return_value = {"queries": [
+            planned_query(), planned_query("Acme second search", priority=2),
+            planned_query("Acme never searched", priority=3),
+        ]}
+        search.side_effect = [response, WebSearchTimeoutError("private@example.test")]
+        expected_error = WebSearchTimeoutError
+    elif stage == "fetch":
+        fetch.side_effect = WebFetchHttpError(500)
+        expected_error = WebFetchHttpError
+    elif stage == "cancelled":
+        fetch.side_effect = asyncio.CancelledError()
+        expected_error = asyncio.CancelledError
+    else:
+        expected_error = LLMRateLimitError
+
+    with pytest.raises(expected_error):
+        await service._discover(CONTEXT, ContactDiscoveryStats())
+
+    searches = discovery_traces["engagement.contact_search_query"]
+    if stage == "search":
+        assert [span["search_outcome"] for span in searches] == ["completed", "failed"]
+        assert json.loads(searches[0]["results_json"])[0]["disposition"] == "selection_not_reached"
+        assert "engagement.contact_discovery_source" not in discovery_traces
+    else:
+        captured = discovery_traces["engagement.contact_discovery_source"][0]
+        assert captured["error_type"] == expected_error.__name__
+        assert captured["fetch_outcome"] == {
+            "fetch": "failed", "extraction": "fetched", "cancelled": "cancelled",
+        }[stage]
+        assert captured["processing_outcome"] == (
+            "extraction_failed" if stage == "extraction" else "not_attempted"
+        )
+    assert "private@example.test" not in json.dumps(discovery_traces)

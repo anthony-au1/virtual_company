@@ -55,7 +55,7 @@ guarantee factual correctness.
 - The `engagement_contact_query_generation` role plans prioritized searches
   in one structured request per eligible Contact Discovery Run. Existing
   diagnostics record the prompt identity, effective settings, LLM usage,
-  plan validation and query execution counts. The bounded validated plan is
+  plan validation and query execution counts. The redacted validated plan is
   available in optional trace metadata when `LANGFUSE_CAPTURE_IO` is enabled
   and trace export is configured. The provider wrapper suppresses raw prompt
   and response capture. See the [configuration guide](development-and-operations.md#configuration-and-migrations).
@@ -87,6 +87,35 @@ guarantee factual correctness.
   query/source/fetch/extraction/grounding/deduplication/ranking and committed
   persistence outcomes; LLM and web wrappers continue to report provider-level
   timing and available usage separately.
+
+### Contact Discovery diagnostic traces
+
+With `LANGFUSE_CAPTURE_IO` enabled and trace export configured, Contact
+Discovery adds two spans under the existing Strategy, Discovery Run, and
+Workflow Execution correlation context.
+
+- `engagement.contact_search_query` records each attempted query, its outcome,
+  and up to 12 returned results in provider order. Each preview includes its
+  URL, title, snippet, and selection or exclusion outcome. The returned and
+  omitted counts account for results beyond the preview. Selected and
+  duplicate results reference the same run-local source index.
+- `engagement.contact_discovery_source` records each attempted fetch by source
+  index, including the redacted request and final locator, fetch and processing
+  outcomes, and extraction, acceptance, and rejection counts. Acceptance here
+  means grounding succeeded before deduplication and ranking. Input-presence
+  flags identify address and LinkedIn profile patterns in the extraction input.
+  The per-channel counts distinguish absent values, attributed values, omitted
+  values, and supplied values on rejected candidates that did not reach
+  attribution. They also include fetched and extraction-input character counts,
+  source-level rejection reasons, candidate rejection reason counts, and the
+  matched target-role reference distribution.
+
+Query, title, and snippet previews are limited to 500, 160, and 320 characters
+respectively. URL previews are limited to 500 characters and strip user info,
+queries, and fragments. The trace redactor suppresses recognizable email,
+LinkedIn profile, phone, and credential patterns in free text. These previews
+can still include public names and other text from search results. Page bodies,
+contact records, and raw provider prompts and responses stay out of these spans.
 
 The above is a high-level map; inspect each workflow graph and service before
 changing call counts or semantics.

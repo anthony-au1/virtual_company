@@ -41,6 +41,12 @@ from virtual_company.repositories.engagement_strategy import (
     EngagementStrategyRepository,
 )
 from virtual_company.repositories.workflow_execution import WorkflowExecutionRepository
+from virtual_company.services.engagement_contact_discovery_diagnostics import (
+    SearchDiagnostic,
+    SourceDiagnostic,
+    observe_source,
+    trace_text,
+)
 from virtual_company.services.engagement_contact_discovery_stats import (
     ContactDiscoveryStats,
 )
@@ -78,6 +84,7 @@ from virtual_company.workflows.engagement.prompts import (
 )
 from virtual_company.workflows.engagement.schemas import (
     MAX_CANDIDATES_PER_PAGE,
+    ContactFinding,
     ContactFindings,
     ContactQueryPlan,
     ContactSearchQuery,
@@ -402,7 +409,15 @@ class EngagementContactDiscoveryService:
                     with observability.span(
                         "engagement.contact_query_plan",
                         query_plan=json.dumps(
-                            [item.model_dump() for item in queries],
+                            [
+                                {
+                                    "priority": item.priority,
+                                    "query": trace_text(item.query, 500),
+                                    "target_role_refs": item.target_role_refs[:60],
+                                    "reason": trace_text(item.reason, 240),
+                                }
+                                for item in queries
+                            ],
                             ensure_ascii=False,
                         ),
                     ):
@@ -427,7 +442,10 @@ class EngagementContactDiscoveryService:
             settings.web_search_max_total_results,
         )
         observability = get_observability()
-        results_by_query: list[Iterator[str]] = []
+        capture_io = observability.capture_io
+        diagnostics: list[SearchDiagnostic] = []
+        selected_positions: dict[str, tuple[int, int, int]] = {}
+        results_by_query: list[tuple[int, Iterator[tuple[int, str]]]] = []
         executed = 0
         started = perf_counter()
         accepted_urls: set[str] = set()
@@ -436,6 +454,10 @@ class EngagementContactDiscoveryService:
         try:
             try:
                 for item in queries:
+                    diagnostic = None
+                    if capture_io:
+                        diagnostic = SearchDiagnostic(item.priority, item.query)
+                        diagnostics.append(diagnostic)
                     with observability.context(
                         contact_query_priority=str(item.priority)
                     ):
@@ -449,18 +471,24 @@ class EngagementContactDiscoveryService:
                             raise WebSearchTimeoutError(
                                 "Contact Discovery search timed out"
                             ) from error
-                    urls: list[str] = []
+                        except asyncio.CancelledError:
+                            if diagnostic is not None:
+                                diagnostic.outcome = "cancelled"
+                            raise
+                    if diagnostic is not None:
+                        diagnostic.record_results(response.results)
+                    urls: list[tuple[int, str]] = []
                     stats.search_result_count += len(response.results)
                     considered = response.results[:limit]
                     stats.considered_search_result_count += len(considered)
-                    for result in considered:
+                    for rank, result in enumerate(considered, start=1):
                         url = public_source_url(result.url)
                         if url is None:
                             stats.invalid_search_url_count += 1
                             continue
-                        urls.append(url)
+                        urls.append((rank, url))
                         accepted_urls.add(source_url_key(url))
-                    results_by_query.append(iter(urls))
+                    results_by_query.append((item.priority, iter(urls)))
             finally:
                 stats.executed_query_count += executed
                 stats.unique_eligible_source_count = len(accepted_urls)
@@ -478,11 +506,13 @@ class EngagementContactDiscoveryService:
             # another source from an earlier query.
             while len(sources) < page_limit:
                 before = len(sources)
-                for results in results_by_query:
-                    for url in results:
+                for priority, results in results_by_query:
+                    for rank, url in results:
                         key = source_url_key(url)
                         if key not in sources:
                             sources[key] = url
+                            if capture_io:
+                                selected_positions[key] = (priority, rank, len(sources))
                             break
                     if len(sources) == page_limit:
                         completed = True
@@ -496,6 +526,15 @@ class EngagementContactDiscoveryService:
             if completed:
                 stats.complete("source_discovery")
             stats.source_discovery_duration_ms = int((perf_counter() - started) * 1000)
+            seen_result_urls: set[str] = set()
+            for diagnostic in diagnostics:
+                diagnostic.emit(
+                    observability,
+                    result_limit=limit,
+                    selected=selected_positions,
+                    selection_completed=completed,
+                    seen_urls=seen_result_urls,
+                )
 
     async def _discover(
         self, context: _Context, stats: ContactDiscoveryStats
@@ -508,106 +547,161 @@ class EngagementContactDiscoveryService:
         queries = await self._generate_queries(context, stats)
         stats.start("source_discovery")
         sources = await self._search_sources(queries, stats)
-        for url in sources:
-            stats.start("fetching")
-            stats.fetch_attempt_count += 1
-            fetch_started = perf_counter()
-            try:
-                page = await self._fetch.fetch(url)
-            except _SOURCE_UNAVAILABLE as error:
-                stats.failed_fetch_count += 1
-                stats.unavailable_source_count += 1
-                if isinstance(
-                    error,
-                    (WebFetchUnsupportedContentError, WebFetchEmptyContentError),
-                ):
-                    stats.unsupported_or_empty_count += 1
-                continue
-            except WebFetchHttpError as error:
-                stats.failed_fetch_count += 1
-                if error.status_code in {401, 403, 404, 410, 429, 451}:
-                    stats.unavailable_source_count += 1
-                    continue
-                raise
-            except Exception:
-                stats.failed_fetch_count += 1
-                raise
-            finally:
-                stats.fetch_duration_ms += int((perf_counter() - fetch_started) * 1000)
-            stats.fetched_page_count += 1
-            content_truncated = page.truncated or len(page.content) > _MAX_PAGE_CHARS
-            stats.truncated_page_count += int(content_truncated)
-            final_url = public_source_url(page.final_url or page.url)
-            content = page.content[:_MAX_PAGE_CHARS]
-            if not final_url:
-                stats.invalid_final_url_count += 1
-                continue
-            if not content.strip():
-                stats.unsupported_or_empty_count += 1
-                continue
-            key = source_url_key(final_url)
-            if key in seen_urls:
-                stats.duplicate_final_url_count += 1
-                continue
-            seen_urls.add(key)
-            stats.extraction_eligible_page_count += 1
-            stats.start("extraction")
-            findings = await self._extract(
-                context,
-                content,
-                row_limit,
-                source_url=final_url,
-                page_title=page.title,
-                stats=stats,
-            )
-            stats.start("grounding")
-            for finding in findings.contacts:
-                stats.evaluated_candidate_count += 1
-                role = context.roles_by_ref.get(finding.matched_target_role_ref or "")
-                if role is None:
-                    stats.invalid_role_reference_count += 1
-                    get_observability().event(
-                        "engagement_contact_candidate_rejected",
-                        rejection_stage="target_role_reference",
-                    )
-                    continue
-                reason = finding.reason or ""
-                if not reason.strip() or "\x00" in reason:
-                    stats.invalid_discovery_reason_count += 1
-                    get_observability().event(
-                        "engagement_contact_candidate_rejected",
-                        rejection_stage="discovery_reason",
-                    )
-                    continue
-                grounding_started = perf_counter()
-                try:
-                    candidate = ground_contact(
-                        finding,
-                        company_name=context.company_name,
-                        domain=context.domain,
-                        role=role,
-                        source_url=final_url,
-                        content=content,
-                        page_title=page.title,
-                        content_truncated=content_truncated,
-                    )
-                finally:
-                    stats.grounding_duration_ms += int(
-                        (perf_counter() - grounding_started) * 1000
-                    )
-                if candidate:
-                    accepted.append(candidate)
-                    stats.grounded_candidate_count += 1
-                else:
-                    stats.factual_grounding_rejection_count += 1
-                    get_observability().event(
-                        "engagement_contact_candidate_rejected",
-                        rejection_stage="factual_grounding",
-                    )
+        observability = get_observability()
+        for source_index, url in enumerate(sources, start=1):
+            with observe_source(observability, source_index, url) as diagnostic:
+                await self._discover_source(
+                    context, stats, url, row_limit, seen_urls, accepted, diagnostic
+                )
         stats.complete("fetching")
         stats.complete("extraction")
         stats.complete("grounding")
         return accepted
+
+    async def _discover_source(
+        self,
+        context: _Context,
+        stats: ContactDiscoveryStats,
+        url: str,
+        row_limit: int,
+        seen_urls: set[str],
+        accepted: list[GroundedContactCandidate],
+        diagnostic: SourceDiagnostic | None,
+    ) -> None:
+        stats.start("fetching")
+        stats.fetch_attempt_count += 1
+        fetch_started = perf_counter()
+        try:
+            page = await self._fetch.fetch(url)
+        except _SOURCE_UNAVAILABLE as error:
+            stats.failed_fetch_count += 1
+            stats.unavailable_source_count += 1
+            if isinstance(error, (WebFetchUnsupportedContentError, WebFetchEmptyContentError)):
+                stats.unsupported_or_empty_count += 1
+            if diagnostic is not None:
+                diagnostic.fetch_outcome = "unavailable"
+                diagnostic.error_type = type(error).__name__
+                diagnostic.source_rejection_reason = type(error).__name__
+            return
+        except WebFetchHttpError as error:
+            stats.failed_fetch_count += 1
+            if diagnostic is not None:
+                diagnostic.http_status = error.status_code
+                diagnostic.source_rejection_reason = f"http_{error.status_code}"
+            if error.status_code in {401, 403, 404, 410, 429, 451}:
+                stats.unavailable_source_count += 1
+                if diagnostic is not None:
+                    diagnostic.fetch_outcome = "unavailable"
+                    diagnostic.error_type = type(error).__name__
+                    diagnostic.source_rejection_reason = f"http_{error.status_code}"
+                return
+            raise
+        except Exception:
+            stats.failed_fetch_count += 1
+            raise
+        finally:
+            stats.fetch_duration_ms += int((perf_counter() - fetch_started) * 1000)
+        if diagnostic is not None:
+            diagnostic.fetch_outcome = "fetched"
+            diagnostic.final_url = page.final_url or page.url
+            diagnostic.fetched_content_chars = len(page.content)
+        stats.fetched_page_count += 1
+        content_truncated = page.truncated or len(page.content) > _MAX_PAGE_CHARS
+        stats.truncated_page_count += int(content_truncated)
+        if diagnostic is not None:
+            diagnostic.content_truncated = content_truncated
+        final_url = public_source_url(page.final_url or page.url)
+        content = page.content[:_MAX_PAGE_CHARS]
+        if not final_url:
+            stats.invalid_final_url_count += 1
+            if diagnostic is not None:
+                diagnostic.processing_outcome = "invalid_final_url"
+                diagnostic.source_rejection_reason = "invalid_final_url"
+            return
+        if not content.strip():
+            stats.unsupported_or_empty_count += 1
+            if diagnostic is not None:
+                diagnostic.processing_outcome = "empty_content"
+                diagnostic.source_rejection_reason = "empty_content"
+            return
+        key = source_url_key(final_url)
+        if key in seen_urls:
+            stats.duplicate_final_url_count += 1
+            if diagnostic is not None:
+                diagnostic.processing_outcome = "duplicate_final_url"
+                diagnostic.source_rejection_reason = "duplicate_final_url"
+            return
+        seen_urls.add(key)
+        stats.extraction_eligible_page_count += 1
+        stats.start("extraction")
+        if diagnostic is not None:
+            diagnostic.processing_outcome = "extraction"
+            diagnostic.extraction_input_chars = len(content)
+            diagnostic.record_extraction_input(content, final_url, page.title)
+        findings = await self._extract(
+            context, content, row_limit, source_url=final_url, page_title=page.title, stats=stats
+        )
+        stats.start("grounding")
+        if diagnostic is not None:
+            diagnostic.processing_outcome = "grounding"
+            diagnostic.extracted_count = len(findings.contacts)
+        for finding in findings.contacts:
+            candidate, rejection_reason = self._ground_finding(
+                finding, context, stats, final_url, content, page.title, content_truncated
+            )
+            if diagnostic is not None:
+                diagnostic.record_contact(finding, candidate, rejection_reason)
+            if candidate:
+                accepted.append(candidate)
+                stats.grounded_candidate_count += 1
+        if diagnostic is not None:
+            diagnostic.processing_outcome = "completed"
+
+    def _ground_finding(
+        self,
+        finding: ContactFinding,
+        context: _Context,
+        stats: ContactDiscoveryStats,
+        source_url: str,
+        content: str,
+        page_title: str | None,
+        content_truncated: bool,
+    ) -> tuple[GroundedContactCandidate | None, str | None]:
+        stats.evaluated_candidate_count += 1
+        role = context.roles_by_ref.get(finding.matched_target_role_ref or "")
+        if role is None:
+            stats.invalid_role_reference_count += 1
+            get_observability().event(
+                "engagement_contact_candidate_rejected", rejection_stage="target_role_reference"
+            )
+            return None, "invalid_target_role_reference"
+        reason = finding.reason or ""
+        if not reason.strip() or "\x00" in reason:
+            stats.invalid_discovery_reason_count += 1
+            get_observability().event(
+                "engagement_contact_candidate_rejected", rejection_stage="discovery_reason"
+            )
+            return None, "invalid_discovery_reason"
+        grounding_started = perf_counter()
+        try:
+            candidate = ground_contact(
+                finding,
+                company_name=context.company_name,
+                domain=context.domain,
+                role=role,
+                source_url=source_url,
+                content=content,
+                page_title=page_title,
+                content_truncated=content_truncated,
+            )
+        finally:
+            stats.grounding_duration_ms += int((perf_counter() - grounding_started) * 1000)
+        if not candidate:
+            stats.factual_grounding_rejection_count += 1
+            get_observability().event(
+                "engagement_contact_candidate_rejected", rejection_stage="factual_grounding"
+            )
+        return candidate, "factual_grounding" if candidate is None else None
 
     async def _extract(
         self,
