@@ -658,6 +658,17 @@ aggregate counts, and safe per-contact failures; a failed contact does not
 discard successful drafts. Generation remains bounded by the existing batch
 limit and provider controls. CRUD reads and edits never invoke an LLM.
 
+FOLLOW_UP generation requires a persisted INITIAL draft for the same contact
+record and exact channel. The latest-created matching INITIAL is selected
+within the validated Contact Discovery Run; equal creation timestamps use the
+draft UUID as a deterministic tie-break. Its current saved subject and body,
+including edits, are supplied as untrusted continuity context. A missing
+same-channel INITIAL produces a per-contact `missing_initial_draft` failure
+without an LLM call, while other eligible contacts in the batch continue.
+This draft context does not establish that a message was sent, delivered, read,
+or answered. INITIAL generation does not perform this lookup. No conversation
+history or parent-draft schema relationship is stored.
+
 Draft listing returns `{items, total, limit, offset}` with stable newest-first
 ordering. PATCH is partial: omitted fields remain unchanged, body cannot be
 empty or null, and explicit null is accepted for a LinkedIn subject. Email

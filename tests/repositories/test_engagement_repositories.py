@@ -11,7 +11,13 @@ import pytest
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from virtual_company.db.models import Engagement, EngagementContact, EngagementRun
+from virtual_company.db.models import (
+    Engagement,
+    EngagementContact,
+    EngagementOutreachDraft,
+    EngagementRun,
+)
+from virtual_company.domain.engagement.contracts import OutreachChannel
 from virtual_company.domain.engagement.dtos import (
     EngagementCreate,
     StrategyInput,
@@ -230,11 +236,46 @@ async def test_contact_reads_order_by_rank_with_stable_unranked_fallback() -> No
 
     await EngagementContactRepository(session).list_contacts(run_id)
 
-    sql = str(session.scalars.await_args.args[0].compile(dialect=postgresql.dialect()))
+    compiled = session.scalars.await_args.args[0].compile(dialect=postgresql.dialect())
+    sql = str(compiled)
     assert "engagement_contact.rank ASC NULLS LAST" in sql
     assert "engagement_contact.created_at ASC" in sql
     assert "engagement_contact.id ASC" in sql
     assert EngagementContact.__table__.c.rank.nullable is True
+
+
+@pytest.mark.asyncio
+async def test_latest_initial_draft_query_is_bulk_scoped_and_deterministic() -> None:
+    session = MagicMock(spec=AsyncSession)
+    session.scalars = AsyncMock(return_value=[])
+    run_id = uuid4()
+    contact_ids = [uuid4(), uuid4()]
+
+    result = await EngagementContactRepository(
+        session
+    ).get_latest_initial_drafts_for_contacts(
+        run_id, contact_ids, OutreachChannel.LINKEDIN
+    )
+
+    compiled = session.scalars.await_args.args[0].compile(dialect=postgresql.dialect())
+    sql = str(compiled)
+    assert result == []
+    assert "DISTINCT ON (engagement_outreach_draft.engagement_contact_id)" in sql
+    assert "JOIN engagement_contact" in sql
+    assert "engagement_contact.discovery_run_id =" in sql
+    assert "engagement_contact.id IN" in sql
+    assert "engagement_outreach_draft.message_type =" in sql
+    assert "engagement_outreach_draft.channel =" in sql
+    assert "engagement_outreach_draft.created_at DESC" in sql
+    assert "engagement_outreach_draft.id DESC" in sql
+    assert "engagement_outreach_draft.engagement_contact_id," in sql
+    order_by = sql.partition(" ORDER BY ")[2]
+    assert "engagement_outreach_draft.updated_at" not in order_by
+    assert run_id in compiled.params.values()
+    assert contact_ids in compiled.params.values()
+    assert "INITIAL" in compiled.params.values()
+    assert "LINKEDIN" in compiled.params.values()
+    assert EngagementOutreachDraft.__table__.c.engagement_contact_id is not None
 
 
 def test_contact_rank_orm_constraints_match_initial_schema_contract() -> None:

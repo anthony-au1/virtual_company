@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from contextlib import nullcontext
 from uuid import UUID
 
 from pydantic import ValidationError
@@ -177,12 +178,22 @@ def _bounded_prompt_context(
     contact: EngagementContact,
     message_type: OutreachMessageType,
     channel: OutreachChannel,
+    previous_initial: EngagementOutreachDraft | None = None,
 ) -> dict[str, object]:
     context: dict[str, object] = {
         "contact": _contact_context(contact),
         **_strategy_context(strategy),
         "request": {"message_type": message_type.value, "channel": channel.value},
     }
+    if message_type is OutreachMessageType.FOLLOW_UP:
+        if previous_initial is None:
+            raise ValueError("FOLLOW_UP context requires a matching INITIAL draft")
+        context["previous_outreach_draft"] = {
+            "message_type": OutreachMessageType.INITIAL.value,
+            "channel": channel.value,
+            "subject": previous_initial.subject,
+            "body": previous_initial.body,
+        }
     hypotheses = context["selected_hypotheses"]
     assert isinstance(hypotheses, list)
 
@@ -282,15 +293,51 @@ class EngagementOutreachGenerationService:
                 raise EngagementOwnershipError(
                     "Every selected contact must belong to the specified Contact Discovery Run"
                 )
-            prepared = {
-                contact_id: _bounded_prompt_context(
-                    strategy,
-                    by_id[contact_id],
-                    request.message_type,
-                    request.channel,
+            initial_by_contact: dict[UUID, EngagementOutreachDraft] = {}
+            selected_initial_ids: dict[UUID, UUID] = {}
+            if request.message_type is OutreachMessageType.FOLLOW_UP:
+                initial_drafts = (
+                    await self._contacts.get_latest_initial_drafts_for_contacts(
+                        request.contact_discovery_run_id,
+                        request.contact_ids,
+                        request.channel,
+                    )
                 )
-                for contact_id in request.contact_ids
-            }
+                initial_by_contact = {
+                    draft.engagement_contact_id: draft for draft in initial_drafts
+                }
+                selected_initial_ids = {
+                    contact_id: draft.id
+                    for contact_id, draft in initial_by_contact.items()
+                }
+            prepared: dict[UUID, dict[str, object]] = {}
+            pre_generation_failures: dict[UUID, OutreachGenerationContactResult] = {}
+            for contact_id in request.contact_ids:
+                previous_initial = initial_by_contact.get(contact_id)
+                if (
+                    request.message_type is OutreachMessageType.FOLLOW_UP
+                    and previous_initial is None
+                ):
+                    pre_generation_failures[contact_id] = _failure(
+                        contact_id,
+                        "missing_initial_draft",
+                        channel=request.channel,
+                    )
+                    continue
+                try:
+                    prepared[contact_id] = _bounded_prompt_context(
+                        strategy,
+                        by_id[contact_id],
+                        request.message_type,
+                        request.channel,
+                        previous_initial=previous_initial,
+                    )
+                except ValueError:
+                    if request.message_type is not OutreachMessageType.FOLLOW_UP:
+                        raise
+                    pre_generation_failures[contact_id] = _failure(
+                        contact_id, "context_too_large"
+                    )
 
         semaphore = asyncio.Semaphore(
             self._settings.engagement_outreach_generation_concurrency
@@ -304,13 +351,24 @@ class EngagementOutreachGenerationService:
                     async with asyncio.timeout(
                         self._settings.engagement_outreach_generation_timeout_seconds
                     ):
-                        response = await self._provider.generate_structured(
-                            system_prompt=generate_engagement_outreach_draft_system_prompt(),
-                            user_prompt=generate_engagement_outreach_draft_user_prompt(
-                                prepared[contact_id]
-                            ),
-                            response_model=EngagementOutreachDraftOutput,
-                        )
+                        observability_scope = nullcontext()
+                        if request.message_type is OutreachMessageType.FOLLOW_UP:
+                            observability_scope = get_observability().context(
+                                engagement_contact_id=str(contact_id),
+                                engagement_outreach_channel=request.channel.value,
+                                engagement_outreach_message_type=request.message_type.value,
+                                engagement_outreach_initial_draft_id=str(
+                                    selected_initial_ids[contact_id]
+                                ),
+                            )
+                        with observability_scope:
+                            response = await self._provider.generate_structured(
+                                system_prompt=generate_engagement_outreach_draft_system_prompt(),
+                                user_prompt=generate_engagement_outreach_draft_user_prompt(
+                                    prepared[contact_id]
+                                ),
+                                response_model=EngagementOutreachDraftOutput,
+                            )
                 except asyncio.CancelledError:
                     raise
                 except TimeoutError:
@@ -332,13 +390,18 @@ class EngagementOutreachGenerationService:
                 except (ValidationError, ValueError, TypeError):
                     return _failure(contact_id, "invalid_output")
 
+        eligible_contact_ids = list(prepared)
         generated = await asyncio.gather(
-            *(generate_one(contact_id) for contact_id in request.contact_ids)
+            *(generate_one(contact_id) for contact_id in eligible_contact_ids)
         )
+        generated_by_contact = dict(zip(eligible_contact_ids, generated, strict=True))
         results: list[OutreachGenerationContactResult] = []
         drafts: list[OutreachDraftProjection] = []
         failures: list[OutreachDraftFailure] = []
-        for contact_id, item in zip(request.contact_ids, generated, strict=True):
+        for contact_id in request.contact_ids:
+            item = pre_generation_failures.get(contact_id)
+            if item is None:
+                item = generated_by_contact[contact_id]
             if isinstance(item, OutreachGenerationContactResult):
                 results.append(item)
                 failures.append(
@@ -388,6 +451,16 @@ class EngagementOutreachGenerationService:
                 )
                 continue
             assert draft_projection is not None
+            if request.message_type is OutreachMessageType.FOLLOW_UP:
+                get_observability().event(
+                    "engagement_outreach_follow_up_draft_generated",
+                    engagement_contact_id=str(contact_id),
+                    engagement_outreach_initial_draft_id=str(
+                        selected_initial_ids[contact_id]
+                    ),
+                    engagement_outreach_draft_id=str(draft_projection.id),
+                    engagement_outreach_channel=request.channel.value,
+                )
             results.append(
                 OutreachGenerationContactResult(
                     contact_id=contact_id, draft_id=draft_projection.id
@@ -417,17 +490,28 @@ class EngagementOutreachGenerationService:
         )
 
 
-def _failure(contact_id: UUID, category: str) -> OutreachGenerationContactResult:
+def _failure(
+    contact_id: UUID,
+    category: str,
+    *,
+    channel: OutreachChannel | None = None,
+) -> OutreachGenerationContactResult:
     messages = {
         "timeout": "Draft generation timed out.",
         "invalid_output": "The generated draft did not meet the required format.",
         "provider_error": "Draft generation could not be completed.",
         "persistence_error": "The generated draft could not be saved.",
+        "context_too_large": "The required context exceeds the configured size limit.",
     }
+    if category == "missing_initial_draft":
+        channel_name = "Email" if channel is OutreachChannel.EMAIL else "LinkedIn"
+        message = f"A matching {channel_name} INITIAL draft must exist before a FOLLOW_UP can be generated."
+    else:
+        message = messages[category]
     return OutreachGenerationContactResult(
         contact_id=contact_id,
         error_category=category,
-        error_message=messages[category],
+        error_message=message,
     )
 
 

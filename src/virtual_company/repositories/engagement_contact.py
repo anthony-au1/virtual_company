@@ -13,7 +13,11 @@ from virtual_company.db.models import (
     EngagementOutreachDraft,
     WorkflowExecution,
 )
-from virtual_company.domain.engagement.contracts import ContactDiscoveryRunStatus
+from virtual_company.domain.engagement.contracts import (
+    ContactDiscoveryRunStatus,
+    OutreachChannel,
+    OutreachMessageType,
+)
 from virtual_company.domain.engagement.dtos import (
     ContactCreate,
     ContactDiscoveryRunCreate,
@@ -370,6 +374,34 @@ class EngagementContactRepository:
                 EngagementOutreachDraft.id.in_(draft_ids),
             )
             .order_by(
+                EngagementOutreachDraft.created_at.desc(),
+                EngagementOutreachDraft.id.desc(),
+            )
+        )
+        return list(await self._session.scalars(statement))
+
+    async def get_latest_initial_drafts_for_contacts(
+        self,
+        run_id: UUID,
+        contact_ids: list[UUID],
+        channel: OutreachChannel,
+    ) -> list[EngagementOutreachDraft]:
+        """Return the latest same-channel INITIAL draft for each scoped contact."""
+        if not contact_ids:
+            return []
+        statement = (
+            select(EngagementOutreachDraft)
+            .join(EngagementContact)
+            .where(
+                EngagementContact.discovery_run_id == run_id,
+                EngagementContact.id.in_(contact_ids),
+                EngagementOutreachDraft.message_type
+                == OutreachMessageType.INITIAL.value,
+                EngagementOutreachDraft.channel == channel.value,
+            )
+            .distinct(EngagementOutreachDraft.engagement_contact_id)
+            .order_by(
+                EngagementOutreachDraft.engagement_contact_id,
                 EngagementOutreachDraft.created_at.desc(),
                 EngagementOutreachDraft.id.desc(),
             )
