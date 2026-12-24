@@ -2,164 +2,181 @@
 
 ## Components and dispatch
 
-Research, Exploration, and Engagement Strategy are the registered workflow adapters
-(`src/virtual_company/task_queue/dispatcher.py`). The API calls the service to
-commit the business Run and its shared `workflow_execution` row, then
-publishes via `execute_workflow.kiq(workflow_type, run_id)`.
-`task_queue/broker.py` configures the Redis Streams broker. The shared task in
-`tasks.py` passes the workflow type, Run ID, and TaskIQ task ID to the
-dispatcher, which routes to the registered adapter. Each adapter builds and
-invokes its configured LangGraph workflow.
+TaskIQ transports identifier-only work through Redis Streams. The shared
+`execute_workflow` task delivers the workflow type, business Run ID and
+TaskIQ task ID to the dispatcher. The registered adapter claims the durable
+PostgreSQL execution, builds its LangGraph and invokes it. The business
+Run stores domain status and timestamps. The shared `workflow_execution`
+row stores execution status, queue time, ownership and liveness. The unique
+`(workflow_type, run_id)` pair refers to a business Run through the
+repository's type mapping. See [Database schema](database-schema.md#shared-workflow-execution-infrastructure).
 
-The business run stores feature-specific status, timestamps, and outputs. The
-shared `workflow_execution` stores queue/worker lifecycle and ownership. Its
-`(workflow_type, run_id)` is unique; `run_id` is polymorphic and has no ordinary
-FK. See [Database schema](database-schema.md).
+| Workflow type | Business record | Scheduling owner |
+|---|---|---|
+| `research` | Research Run | The Campaign route asks the service to seal the definition and commit the Run and queued execution, then publishes |
+| `exploration` | Exploration Run | A separate execute route asks the service to switch the saved READY Run to QUEUED and commit the execution, then publishes |
+| `engagement_strategy` | Engagement Run | The Engagement service validates, registers and saves the Run and Target, then publishes |
+| `engagement_contact_discovery` | Contact Discovery Run | The Contact service locks and validates the existing Run, registers the execution and commits, then publishes |
 
-## Claim, ownership, and duplicate delivery
+An unscheduled Discovery Run is QUEUED at the business level and has no
+shared execution until a separate execute action. Read the nullable
+execution ID when determining whether a queued Discovery Run has been
+scheduled.
 
-Worker `claim_workflow_run` calls `WorkflowExecutionRepository.claim` in a
-transaction. A queued execution changes atomically to RUNNING and returns its
-execution UUID as an ownership token. A second delivery that finds no
-claimable QUEUED execution is skipped. Heartbeats and terminal transitions are
-fenced by that execution UUID. This prevents duplicate TaskIQ delivery from
-executing a business run twice under normal claim semantics and prevents an
-old worker from finalizing after ownership changes.
+Publication follows the durable registration transaction. A definitive
+TaskIQ broker rejection triggers a guarded compensation transaction while
+the execution is still QUEUED. If compensation succeeds, it records
+FAILED on the shared execution and eligible business records. Ambiguous
+publication leaves the record eligible for delivery or stale
+reconciliation. The API reports a scheduling error, so a response error
+alone cannot establish whether work can still run. Compensation errors
+are logged without replacing the dispatch error.
 
-`ExecutionHeartbeat` writes liveness independently of graph progress. Repeated
-heartbeat persistence failures or ownership loss raise lifecycle errors and
-supervise/cancel the graph operation. Exploration persistence also checks live
-execution ownership around result writes; inspect repository/service
-transaction code for the exact guarded operations.
+### Request-scoped provider operations
 
-## Statuses and failure handling
+Exploration obligation generation runs within the definition create or
+update request. Creation closes the eligibility read transaction before
+the provider call, then saves the definition and obligations. An update
+that regenerates obligations calls the provider while holding the
+definition row lock within the update transaction.
 
-`WorkflowExecution` uses `QUEUED`, `RUNNING`, `COMPLETED`, `PARTIAL`, `FAILED`,
-and `CANCELLED`. Business ResearchRun and ExplorationRun statuses are separate
-vocabularies. Workflow status transition and matching business-run terminal
-status are coordinated through the repository/service paths. Where supported,
-failure details are stored on the business Run. Safe lifecycle events are
-emitted through observability.
+Outreach generation runs within the batch HTTP request. It prepares
+context in a read transaction, calls the provider outside transactions,
+and commits each successful draft separately. It uses neither TaskIQ nor a
+shared execution record. See [Exploration definitions](workflows/exploration.md#purpose-and-definition)
+and [Outreach Generation](workflows/engagement-specification.md#outreach-generation).
 
-Cancellation is handled by asyncio/task cancellation paths where received.
-Exploration adapter cancellation transitions its business run to `CANCELLED`;
-Research adapter cancellation currently transitions its business run to
-`FAILED`. No user-facing cancellation endpoint was identified in the task API.
-Exploration emits `PARTIAL` for recoverable processing failures or incomplete
-company-obligation processing; Research's adapter records successful graph
-completion as `COMPLETED` and exceptions/cancellation as `FAILED`.
+## Shared workflow lifecycle
+
+### Claim, ownership, and duplicate delivery
+
+The worker calls `WorkflowExecutionRepository.claim` in a transaction.
+Only a QUEUED execution with a matching queued business Run can be
+claimed. Claim moves both to RUNNING and returns the execution UUID as
+the ownership token. A second delivery with no claimable record skips
+provider work. For Strategy Generation the same transaction also
+updates the Target.
+
+`ExecutionHeartbeat` writes liveness independently of graph progress.
+Repeated heartbeat persistence failures or ownership loss can interrupt
+the supervised operation. Heartbeats and terminal updates check the
+execution UUID and RUNNING status. Guarded graph writes lock that
+execution before writing results. If it is already stale or terminal,
+the former worker cannot write or finalize through its ownership token.
+
+### Statuses and failure handling
+
+The shared database constraint accepts QUEUED, RUNNING, COMPLETED,
+PARTIAL, FAILED and CANCELLED. Each adapter emits the outcomes relevant
+to its workflow.
+
+| Workflow | Normal graph outcome | Execution error or cancellation while owned |
+|---|---|---|
+| Research | COMPLETED, including qualification shortfalls | FAILED on exception or cancellation |
+| Exploration | COMPLETED or PARTIAL according to processing failures and pair completion | FAILED on fatal error, CANCELLED on cancellation |
+| Strategy Generation | COMPLETED for a valid single-Target batch, including zero Strategies | FAILED or CANCELLED |
+| Contact Discovery | COMPLETED, including zero Contacts | FAILED or CANCELLED |
+
+Exploration's READY selection and Contact Discovery's unregistered QUEUED
+record precede shared execution. The Strategy business vocabulary includes
+PARTIALLY_COMPLETED and the repository can map technical PARTIAL to it.
+The current single-Target adapter emits no partial outcome. Contact
+Discovery has no PARTIAL business status. Cancellation describes a running
+worker path. There is no public cancel endpoint or queued cancellation
+transition. Queue compensation and stale reconciliation can fail work
+before claim.
+
+### Execution timestamps
+
+`created_at` describes record creation, `queued_at` describes shared
+registration, and shared `started_at` marks a successful worker claim.
+Research initializes business `started_at` at Run creation. Exploration
+initializes it on the saved READY row through a database default. Claim
+sets the business and technical start timestamps in the same transaction.
+Strategy Run, Target and Discovery Run start times remain null before claim,
+including terminal failures before claim. A shared execution that never
+started has no worker-start timestamp.
+
+Terminal `completed_at` records the final transition, including failure
+before claim. Claim and terminal writes update the shared and applicable
+business timestamps in one transaction. Use shared claim-to-completion
+timestamps for elapsed execution duration. Business creation-to-completion
+includes time before claim, and a pre-claim business start value cannot
+establish worker elapsed time. Ordinary record updates use `updated_at`.
+
+## Transaction and persistence boundaries
+
+Creation or scheduling writes the business record and shared registration
+atomically where applicable. Publication is a subsequent broker
+operation. Result writes and terminal transitions are separate commits.
+
+- **Research.** The worker guards and commits company/membership writes,
+  Evidence, qualification snapshots and the final Run count before the
+  adapter finalizes status. The direct graph path without shared ownership
+  stages results and commits them with direct business Run completion.
+- **Exploration.** Separate graph stages lock the execution and commit
+  Evidence, Facts and Hypotheses in write transactions. The adapter
+  persists final outcome afterward.
+- **Strategy Generation.** The provider call happens outside the write
+  transaction. The save locks the running execution and then the Target
+  before writing a validated batch and Hypothesis associations.
+- **Contact Discovery.** The engine performs search, fetch, extraction and
+  ranking outside the write transaction. It locks the running execution
+  and then the Discovery Run before saving the selected Contact batch.
+
+A failure between result commit and adapter finalization can leave durable
+results with a failed execution. Terminal updates fence on the ownership
+token and update shared and business status in the same transaction.
 
 ## Retry, redelivery, and stale work
 
-Redis Streams may redeliver pending messages after idle time. **Message
-redelivery is not workflow resumption:** no durable LangGraph checkpoint or
-graph-state restore is configured in the inspected code. A delivery can claim
-only a QUEUED execution; a prior RUNNING or terminal record is not restarted by
-the duplicate message.
+Redis Streams can redeliver pending messages after their idle threshold.
+Only a still-QUEUED execution can be claimed. An already RUNNING or
+terminal execution cannot restart from a duplicate message.
 
-`task_queue/reconciliation.py` periodically fails stale queued/running
-executions based on configured age thresholds. The repository updates the
-corresponding business run only if it is still nonterminal. Reconciliation
-does not resume the graph or automatically republish the task. A queued record
-without a delivered/claimable message can therefore become a terminal failure
-after the configured stale interval. Exact intervals come from
-`src/virtual_company/config.py`, not constants in this guide.
-
-There is no general automatic retry/attempt history or durable graph resume in
-the shared persistence model. Provider SDK retry behavior is distinct from
-workflow retry; see [AI and integrations](ai-and-integrations.md).
+Reconciliation periodically fails queued work older than its registration
+threshold and running work with stale heartbeats. It updates the matching
+business Run in the same transaction when that business record is still
+nonterminal. The repository has no durable graph checkpoints or automatic
+workflow resume or requeue. An unregistered saved business Run is outside
+shared reconciliation. Provider SDK retries and workflow-specific source
+retries are separate from worker recovery. See
+[AI and integrations](ai-and-integrations.md).
 
 ## Engagement Strategy integration
 
-`EngagementService.create_and_schedule_run` validates and commits the Run,
-Target, selected Hypothesis links, and queued `engagement_strategy` execution
-before publishing. The HTTP route only maps typed application errors and the
-created result. The shared task routes the Run to
-`EngagementStrategyWorkflowAdapter`. Its heartbeat supervises
-a LangGraph with `resolve_target` and `generate_strategies` nodes. State
-carries the Run ID, execution UUID, resolved Target ID, and Strategy count.
-The generation node calls the existing Strategy Generation service.
-
-Claim and terminal updates commit shared execution, Run, and Target status
-and timestamps together. Any valid single-Target result completes all three,
-including zero Strategies. Worker cancellation and failures are recorded
-through guarded terminal updates. Definitive publish rejection and queued
-staleness leave start times null. Ambiguous publication leaves the execution
-eligible for delivery or stale reconciliation. Failure details on the Run
-and Target use fixed messages. A definitive TaskIQ/Redis publication rejection
-is compensated by `EngagementService` after the queued persistence transaction
-has completed; ambiguous publication is returned as an unknown outcome and is
-not retried automatically. Compensation failure is logged without replacing
-the original dispatch error.
-
-Strategy persistence locks the running execution row before locking the
-Target and inserting Strategies and their Hypothesis links. Stale
-reconciliation takes the same execution lock, so a response that returns
-after ownership is lost cannot write. The LLM call holds no database
-transaction. A fully committed batch remains if a worker loses ownership
-between the commit and the terminal update. Duplicate delivery is skipped
-after the first claim, and terminal failures are not automatically retried.
+`EngagementService.create_and_schedule_run` saves the Run, Target,
+selected Hypothesis links and queued execution before dispatch. The two
+graph nodes resolve the Target then generate Strategies. Worker claim and
+terminal updates coordinate the Run, Target and shared execution. See
+[Strategy generation and persistence](workflows/engagement-specification.md#strategy-generation-and-persistence).
 
 ## Engagement Contact Discovery integration
 
-`WorkflowExecutionRepository` is the technical authority for execution status,
-worker claim time, terminal completion time, ownership fencing, and stale
-failure. A business run may expose mirrored status and lifecycle timestamps,
-but the corresponding shared and business updates must commit in one
-transaction. Contact Discovery will use `engagement_contact_discovery_run.id`
-as its business run identifier in the shared table; its `started_at` and
-`completed_at` are snapshots of the shared record's corresponding timestamps.
-
-The `engagement_contact_discovery` workflow type has its own business model
-mapping and registered dispatch adapter. The existing `(workflow_type, run_id)`
-uniqueness supports Discovery Runs independently of Strategy Runs.
-
-`EngagementContactService.schedule_discovery_run(run_id, strategy_id)` validates
-the persisted Run-to-Strategy relationship, approval, and usable roles under a
-Discovery Run lock. It records a queued execution in the same transaction,
-commits, then publishes the existing identifier-only `execute_workflow` task.
-A definitive broker rejection fails the queued business and execution rows.
-Ambiguous publication remains queued for delivery or stale reconciliation.
-
-The adapter uses shared claim, heartbeat, and UUID-fenced terminal updates. Its
-LangGraph resolves the Strategy ID from the persisted Discovery Run and invokes
-the Phase 6A engine once. Graph state contains identifiers and a contact count.
-The engine performs provider calls, including Contact Ranking, outside
-transactions and writes the selected grounded batch atomically. Its final
-transaction locks the live execution UUID before the Discovery Run, so
-reconciliation cannot revoke ownership during commit.
-Each Contact Discovery attempt emits a correlated terminal funnel summary with
-execution-local query, source, fetch, extraction, grounding, deduplication,
-ranking, and committed-persistence counts. Provider-level LLM and web
-instrumentation remains the source for request timing and usage details.
-The Contact Discovery service handles `WebFetchTimeoutError` at the individual
-source boundary: it records the failed/unavailable source and continues with
-the remaining selected sources. Other unexpected fetch errors still fail the
-run, and cancellation still propagates.
-
-The existing repository has no automatic retry/attempt history. Duplicate
-delivery after claim is skipped, failures are terminal, and repeating
-discovery creates another business run. The shared `PARTIAL` status is used
-for Exploration, but Contact Discovery's approved business status vocabulary
-does not include `PARTIAL`; its adapter must not report that business status.
-The shared repository only transitions a running execution to terminal status,
-so queued cancellation is not currently supported. The business vocabulary has
-no `PARTIAL` state, so it is not mapped. If contacts commit and a worker crashes
-before terminal finalization, the contacts remain and reconciliation marks the
-execution and business Run FAILED. Providers are not rerun. A deliberate repeat
-uses a new Discovery Run and preserves prior history.
+The Contact service's scheduling operation validates the nested Campaign,
+Run, Strategy and Discovery Run relationships, current approval and usable
+roles, and that the queued Run has no prior execution, under a Discovery Run lock.
+The graph resolves the Strategy through that Run, then invokes discovery
+once. Expected unavailable sources, including individual fetch timeouts,
+are handled within discovery. Unhandled search, fetch or extraction
+failures can fail the Run. See [Contact Discovery](workflows/engagement-specification.md#contact-discovery)
+for the source and ranking failure rules.
 
 ## Operational diagnostics and tests
 
-Use structured application/worker logs and `workflow_execution` plus business
-run status for local diagnostics. README documents `make taskiq-probe` and
-Research observability/cost/log commands; the probe does not exercise real
-workflow providers. Do not run a probe or query production from documentation
-work.
+Use structured app and worker logs with shared execution and business
+Run identifiers for diagnosis. Contact Discovery emits a terminal funnel
+with query, source, fetch, extraction, grounding, deduplication, ranking
+and persistence counts. Research reports read retained JSON from both
+processes. Emitted events and optional traces depend on process settings,
+export and retention. See [AI and integrations](ai-and-integrations.md#observability-and-usage).
+The [TaskIQ infrastructure probe](../README.md#taskiq-infrastructure-probe)
+and [Research diagnostics](../README.md#observability) cover the currently
+documented commands. See [Development and operations](development-and-operations.md)
+for configuration and runbooks.
 
-Implementation: `src/virtual_company/task_queue/{broker,dispatcher,tasks,lifecycle,reconciliation,workflow_types}.py`,
-`task_queue/adapters/`, `repositories/workflow_execution.py`, and app lifespan
-in `main.py`. Tests are in `tests/task_queue/`, `tests/repositories/`,
-`tests/api/` (execution routes/background), and `tests/workflows/`. Tests that
-require Redis/PostgreSQL have environment requirements; inspect fixtures before
-running them.
+The dispatcher, worker startup, lifecycle and reconciliation are in
+`src/virtual_company/task_queue/`. Ownership lives in
+`src/virtual_company/repositories/workflow_execution.py`. Supporting
+assertions are in `tests/task_queue/`, `tests/repositories/`,
+`tests/api/` and `tests/workflows/`.

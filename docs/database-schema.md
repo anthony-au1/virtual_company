@@ -8,8 +8,11 @@ updates use SQLAlchemy `onupdate`; explicit Core, bulk, and UPSERT write paths
 set `updated_at` directly. Arbitrary SQL writers must maintain `updated_at`
 themselves because no PostgreSQL trigger is installed.
 
-The single initial Alembic revision defines the complete current schema for a
-fresh database. Fresh initialization runs `alembic upgrade head`. Backup
+The ORM in `src/virtual_company/db/models.py` and the initial revision in
+`alembic/versions/0001_initial_schema.py` define the source schema. During
+pre-release development, approved schema changes may be incorporated into
+that baseline. After the first release the intended path is incremental
+Alembic migrations. Fresh initialization runs `alembic upgrade head`. Backup
 restoration is separate: PostgreSQL restores the archive's schema and data
 without applying migrations or adapting historical columns, defaults,
 constraints, values or Alembic metadata. Only backups made from a schema
@@ -22,8 +25,10 @@ These tables persist entities owned by the Research workflow.
 Research-scoped table names are created directly by the project's initial schema.
 
 A Campaign is a reusable research configuration. `sealed_at` records that its
-criteria became immutable when research began. Each Research Run is an individual
-execution and owns its own lifecycle status and history.
+Research Definition became immutable when the first Research Run was created.
+Each Research Run belongs to one Campaign. Campaign Target rows associate
+reusable Research Company profiles with Campaigns across Runs. A per-Run
+qualification snapshot identifies the company investigated in that Run.
 
 Table: campaign
 
@@ -40,7 +45,7 @@ Table: campaign
 | `target_count`              | `INTEGER`       |       NO | desired eventual qualified-target count            |
 | `created_at`                | `TIMESTAMPTZ`   |       NO | created date                                       |
 | `updated_at`                | `TIMESTAMPTZ`   |       NO | last change date                                   |
-| `sealed_at`                 | `TIMESTAMPTZ`   |      YES | first run start; campaign definition is sealed     |
+| `sealed_at`                 | `TIMESTAMPTZ`   |      YES | first Run creation seals the definition            |
 
 Indexes:
 
@@ -116,10 +121,10 @@ Table: research_run
 | `id`              | UUID            |       NO | ID execution                                |
 | `campaign_id`     | UUID            |       NO | campaign                                    |
 | `status`          | VARCHAR(30)     |       NO | Application lifecycle string                |
-| `started_at`      | TIMESTAMPTZ     |       NO | execution start time                        |
+| `started_at`      | TIMESTAMPTZ     |       NO | creation time until worker claim replaces it |
 | `completed_at`    | TIMESTAMPTZ     |      YES | terminal completion time, including failure |
 | `error`           | TEXT            |      YES | error text                                  |
-| `companies_found` | INTEGER         |       NO | companies found                             |
+| `companies_found` | INTEGER         |       NO | new Campaign Target memberships             |
 | `created_at`      | TIMESTAMPTZ     |       NO | Run record creation time                    |
 | `updated_at`      | TIMESTAMPTZ     |       NO | Last update time                            |
 
@@ -162,13 +167,19 @@ Constraints:
 - FK `research_company_qualification_research_company_id_fkey` (`company_id`) -> research_company (`id`)
 - Unique constraint `uq_research_company_qualification_run_company` on
   `(research_run_id, company_id)`, also supporting lookups by run.
-  Each criterion includes criterion, subject, status, evidence_ids (UUID strings),
-  and reason. No Evidence content is copied. Retries replace status and JSON while
-  preserving ID and created_at. Snapshots commit with research-run completion; no
-  intermediate rounds or legacy-run backfill are stored.
 
-Qualification snapshots contain only the automatic qualification result and
-criterion-level results for that run/company pair.
+The JSON object stores a `criteria` array with `criterion_id`, `criterion`,
+`subject`, `status`, `evidence_ids` (UUID strings), and `reason`. Optional
+top-level `provenance` supports model assessment and validation explanations.
+Evidence content remains in `research_evidence`. The upsert replaces status
+and JSON, preserving snapshot ID and creation time. Refill can persist the
+current result set before selecting the next company batch. The schema has no
+separate per-round snapshot history.
+
+Worker writes lock the running execution and commit snapshots separately
+from the final count and adapter terminal transition. In the direct graph
+path snapshots are staged and commit with direct Run completion. See
+[Research persistence and API](workflows/research.md#persistence-and-api).
 
 ## Exploration entities
 
@@ -312,7 +323,7 @@ company-by-obligation research execution.
 | `exploration_id`  | UUID            |       NO | Exploration being run                          |
 | `research_run_id` | UUID            |       NO | Research result set used by this run           |
 | `status`          | VARCHAR(30)     |       NO | Application lifecycle string                   |
-| `started_at`      | TIMESTAMPTZ     |       NO | Run row creation time (server default `now()`) |
+| `started_at`      | TIMESTAMPTZ     |       NO | Row creation default, replaced by worker claim |
 | `completed_at`    | TIMESTAMPTZ     |      YES | Completion time                                |
 | `created_at`      | TIMESTAMPTZ     |       NO | Row creation time                              |
 | `updated_at`      | TIMESTAMPTZ     |       NO | Last row update time                           |
@@ -392,7 +403,7 @@ Evidence is an immutable derived artifact for MVP.
 | `exploration_obligation_id` | UUID            |       NO | Obligation motivating collection  |
 | `claim`                     | TEXT            |       NO | Concise factual assertion         |
 | `supporting_excerpt`        | TEXT            |       NO | Exact grounded source excerpt     |
-| `source_url`                | TEXT            |       NO | Final fetched URL inspected       |
+| `source_url`                | TEXT            |       NO | Final URL when available, otherwise requested URL |
 | `requested_url`             | TEXT            |      YES | Original URL when redirected      |
 | `source_title`              | TEXT            |      YES | Title from fetched page           |
 | `created_at`                | TIMESTAMPTZ     |       NO | When evidence was saved           |
@@ -412,8 +423,10 @@ Indexes:
   (`exploration_obligation_id`)
 
 Search query, search-result title/snippet, provider metadata, and fetched page
-body are not persisted. `requested_url` is NULL when it equals the final
-`source_url`.
+body are transient. The writer prefers the final URL for `source_url` and
+stores the requested URL separately only when different. Fetch and extraction grouping use requested locators. Redirect aliases can
+therefore be fetched and extracted separately. See
+[Source selection and backfill](workflows/exploration.md#source-selection-and-backfill).
 
 Table: `exploration_fact`
 
@@ -619,8 +632,17 @@ The `workflow_type` ORM and initial-schema constraint accept `research`,
 Each has a registered adapter. Strategy execution uses `engagement_run.id` and
 mirrors lifecycle status and timestamps on the Run and its Target. Contact
 Discovery uses `engagement_contact_discovery_run.id` and mirrors lifecycle
-status and timestamps on the business Discovery Run. Outreach Generation is synchronous and must not create a
-`workflow_execution` record.
+status and timestamps on the business Discovery Run. Outreach Generation
+creates draft rows through the request service and has no execution record.
+
+The shared CHECK permits the technical status vocabulary above. Business
+status columns are strings interpreted through workflow-specific transition
+rules. The current Strategy adapter never emits PARTIAL, even though the
+business Run vocabulary includes PARTIALLY_COMPLETED. Contact Discovery
+permits no PARTIAL transition.
+See [Shared workflow lifecycle](workflow-execution.md#shared-workflow-lifecycle)
+for emitted outcomes and [Execution timestamps](workflow-execution.md#execution-timestamps)
+for business start values that predate worker claim.
 
 ## Engagement entities (approved; schema implemented)
 
@@ -806,7 +828,8 @@ Indexes: primary-key index on (`id`) and
 
 `started_at` and `completed_at` are nullable business-level snapshots with no
 database defaults. Their lifecycle and synchronization with shared execution
-are defined in the [Engagement workflow specification](workflows/engagement-specification.md#contact-discovery).
+are defined in [Workflow execution](workflow-execution.md#execution-timestamps).
+An unscheduled Discovery Run has business status QUEUED and no shared execution record.
 
 ### `engagement_contact`
 
@@ -849,12 +872,17 @@ value:
 ]
 ```
 
+Verification values are application vocabulary. The Discovery writer
+saves PARTIALLY_VERIFIED after grounding. See
+[Contact Discovery](workflows/engagement-specification.md#contact-discovery)
+for what that status establishes.
+
 Database relationship: one discovery run may have many contacts. Discovery
 assigns contiguous one-based ranks after final ordering and applying the
 configured contact limit. `(discovery_run_id, rank)` is unique when rank is
 non-null, and non-null ranks must be positive. Null remains available for
 contacts created through other paths. Contact reads order by rank ascending,
-then creation time and UUID, with null ranks last. No global contact registry
+with nulls last, then `created_at ASC, id ASC`. No global contact registry
 or cross-run uniqueness constraint is approved; the same person may appear in
 different discovery runs. Indexes: primary-key index on (`id`) and
 `ix_engagement_contact_discovery_run_id` (`discovery_run_id`).
@@ -866,7 +894,7 @@ An editable generated outreach message owned by one discovered contact.
 | Column                  | PostgreSQL type | Nullable / default               | Description                 |
 |-------------------------|-----------------|----------------------------------|-----------------------------|
 | `id`                    | UUID            | NO; PK                           | Draft identifier            |
-| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact receiving the draft |
+| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact owning the draft    |
 | `message_type`          | VARCHAR(32)     | NO                               | `INITIAL`, `FOLLOW_UP`      |
 | `channel`               | VARCHAR(32)     | NO                               | `EMAIL`, `LINKEDIN`         |
 | `subject`               | TEXT            | YES                              | Optional subject            |
@@ -874,11 +902,21 @@ An editable generated outreach message owned by one discovered contact.
 | `created_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Creation time               |
 | `updated_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Last update time            |
 
-Database relationship: one contact may have multiple drafts. No draft status,
-sequence order, sending/delivery fields, or outreach job/run table is part of
-the approved schema. Indexes: primary-key index on (`id`) and
-`ix_engagement_outreach_draft_engagement_contact_id`
-(`engagement_contact_id`).
+One Contact can own multiple drafts. The Contact FK scopes each draft to its
+Discovery Run indirectly. Channel and message type are strings validated
+in application code. EMAIL requires a subject and LINKEDIN a null subject.
+The application requires a nonempty body and limits subject and body to 200
+and 4,000 characters. Draft edits change content only. History orders by
+`created_at DESC, id DESC`.
+
+The latest matching INITIAL is selected by a repository query joining
+existing drafts to the requested Discovery Run's exact Contact IDs and
+filtering INITIAL type and exact channel. Per Contact, ordering by
+`created_at DESC, id DESC` selects the row. See
+[Contextual Follow-up Generation](workflows/engagement-specification.md#contextual-follow-up-generation).
+There is no parent-draft FK, message delivery table or Outreach execution
+entity. The draft has a primary-key index and
+`ix_engagement_outreach_draft_engagement_contact_id` on the Contact FK.
 
 ### Engagement relationship diagram
 
@@ -895,7 +933,7 @@ erDiagram
     exploration_hypothesis ||--o{ engagement_strategy_hypothesis: supports
     engagement_strategy ||--o{ engagement_contact_discovery_run: discovers
     engagement_contact_discovery_run ||--o{ engagement_contact: finds
-    engagement_contact ||--o{ engagement_outreach_draft: receives
+    engagement_contact ||--o{ engagement_outreach_draft: owns
 ```
 
 The database relationships above are ordinary foreign keys and composite
@@ -907,9 +945,10 @@ belonging to the Engagement's parent Exploration.
 
 Database constraints are the primary keys, including the two composite primary
 keys, and the declared foreign keys. All Engagement foreign keys use
-`ON DELETE RESTRICT` so database deletion cannot bypass protected-history
-checks. No additional unique or CHECK constraints are added to Engagement
-tables. The one-target limit and `max_strategies` range of 1–10 are application
+`ON DELETE RESTRICT` to preserve referenced rows. Contact rank adds
+`ck_engagement_contact_rank_positive` (`rank IS NULL OR rank > 0`) and
+`uq_engagement_contact_run_rank` on (`discovery_run_id`, `rank`). The
+one-target limit and `max_strategies` range of 1–10 are application
 rules. The association primary keys support lookups by their first column;
 reverse indexes support lookup by the referenced Exploration Hypothesis. No
 redundant index is added for either leading primary-key column.
@@ -935,7 +974,7 @@ Implemented secondary indexes are:
 - `ix_engagement_outreach_draft_engagement_contact_id`
   (`engagement_outreach_draft.engagement_contact_id`)
 
-The schema is implemented in ORM metadata and the pre-production initial
-revision `alembic/versions/0001_initial_schema.py`; no new revision or
-compatibility migration was added. Backup restore does not modify or reconcile
-that revision.
+The source schema is implemented in ORM metadata and the current
+pre-release initial revision. See
+[Standard timestamps and database initialization](#standard-timestamps-and-database-initialization)
+for baseline and archive restoration semantics.

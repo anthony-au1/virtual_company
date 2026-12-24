@@ -1,174 +1,179 @@
 # Exploration Workflow
 
-The Exploration collection uses the paginated `items`, `total`, `limit`, and
-`offset` response (default limit 50, maximum 100). The optional
-`eligible_for_engagement=true` filter returns definitions with a completed Run
-containing a company with a persisted Hypothesis, evaluated with a bounded
-database `EXISTS` predicate.
-
-For a campaign, `GET /{exploration_id}/runs?eligible_for_engagement=true`
-returns a bounded `items/total/limit/offset` page of completed Runs containing
-at least one company with a Hypothesis. It orders Runs by `created_at DESC,
-id DESC` and includes Run timestamps and selected-company counts. Eligible
-items retain the source Research Run identifier and campaign name from the
-ordinary Run summary. Both ordinary and eligible requests return the same
-`{items,total,limit,offset}` envelope. Run and company collections use SQL
-pagination; Run order is `created_at DESC, id DESC`. Eligible company results
-are scoped to that Exploration and Run, require a completed source Run, and
-include the company reference plus `selectable_hypothesis_count`. Both filters
-use SQL `EXISTS` and grouped hypothesis counts; neither performs per-company
-hypothesis queries.
-
 ## Purpose and definition
 
-An Exploration investigates Research companies to address a business decision,
-problem, goal, capabilities, or constraints expressed in its `business_context`.
-Creating an Exploration generates shared, system-managed Research Obligations
-from that context and `max_obligations`. An empty obligation set is allowed
-when no meaningful company-applicable question can be generated. Name is
-descriptive and does not drive obligation generation. Before a run exists,
-context and obligation limit can be changed with regenerated obligations;
-after a run exists, definition inputs are immutable. See
-`services/obligation_generator.py` and `services/exploration.py`.
+Exploration investigates selected Research companies against questions derived
+from a Business Context. The context describes the business decision,
+objective, capabilities or constraints. A definition stores that context,
+a descriptive name and system-generated Research Obligations. The application
+uses `max_obligations` to bound generation (default 10, range 1–20). A valid
+generation can yield no obligations. Every selected company uses the same
+obligations.
 
-Creating an Exploration definition requires persisted eligibility: at least
-one `QUALIFIED` company snapshot belonging to a `COMPLETED` Research Run. The
-Exploration service reuses the workflow availability repository predicate and
-rejects ineligible creation with HTTP 422 before obligation generation. The
-eligibility read transaction is closed before the external provider call; the
-definition and generated obligations are persisted afterward in a short write
-transaction. This gate applies to definition creation only. Existing
-Exploration history and result records remain available regardless of current
-Research eligibility, and Exploration Campaigns do not have a mandatory
-Research Campaign association.
-
-An obligation is a question/condition applied to each selected company, not a
-company-specific generated question. Exploration remains company-focused.
+Creating a definition requires at least one QUALIFIED company snapshot in any
+COMPLETED Research Run. The application checks availability before calling
+the obligation provider, returns 422 when ineligible and closes the read
+transaction before generation. A short write transaction saves the definition
+and its obligations. Before a Run exists, Business Context and the limit can
+be changed with regenerated obligations. Once a Run exists, the definition name and generation inputs are fixed.
+The definition has no mandatory Research Campaign association. The creation gate does not restrict existing history.
 
 ## Research Run selection and company snapshot
 
-Run creation selects exactly one completed ResearchRun and one or more
-companies present in that run's qualification snapshot. The qualification
-status does not gate selection. Service validation checks source-run completion
-and membership. Run creation persists an `ExplorationRun` and
-`ExplorationCompany` rows in one transaction; it saves a READY run and does not
-start provider work.
+Run creation selects one COMPLETED Research Run and one or more companies
+present in its persisted qualification snapshots. A selected company can be
+QUALIFIED, NOT_QUALIFIED or INSUFFICIENT_EVIDENCE. The qualified-company
+requirement applies globally to definition creation. Selection for a
+particular Run is validated by source Run status and company membership.
 
-In the UI, **Save for Later** leaves that run READY. **Save & Execute** saves
-the selection, then calls the execution endpoint; execution is a separate
-queued action. If the request response is ambiguous, the UI refreshes persisted
-status instead of assuming execution did or did not start. Inspect
-`frontend/src/features/exploration/components/new-exploration-run-page.tsx`
-and `services/exploration.py` before changing this contract.
+The service atomically saves a READY Exploration Run and its
+`exploration_company` links to Research company records. The Run references
+its definition and source Research Run. Obligations belong to the definition.
+The UI's **Save for Later** leaves the Run READY. **Save & Execute** saves it
+and submits the separate execution request. An ambiguous response calls for a
+persisted status refresh. See [Workflow execution](../workflow-execution.md).
 
 ## Run lifecycle and graph
 
-ExplorationRun statuses are `READY`, `QUEUED`, `RUNNING`, `COMPLETED`,
-`PARTIAL`, `FAILED`, and `CANCELLED`. `READY` represents saved work awaiting
-execution; TaskIQ lifecycle then owns queued/running execution. The graph in
-`src/virtual_company/workflows/exploration/graph.py` uses conditional routes:
+1. Load the Run, selected companies, definition and obligations, and verify
+   the execution belongs to the Run.
+2. For each company and obligation, generate up to five search queries,
+   search, rank and fetch candidates, and extract and persist Evidence
+   when available. Skip branches advance if a stage yields no usable result.
+3. After the obligations for one company, load its persisted Evidence,
+   extract and persist Facts, then load its Facts to generate and persist
+   Hypotheses. Advance to the next company.
+4. Finalize the graph outcome. The worker adapter records business and
+   shared execution status.
 
-1. `load_context` validates run, source ResearchRun, selected company snapshot,
-   obligations, and execution ownership.
-2. `select_company` and `select_obligation` iterate selected companies and
-   shared obligations.
-3. For a company-obligation pair, `generate_queries` supplies queries for
-   `search`. The fetch stage deduplicates the combined search results by
-   normalized URL and ranks candidates from search metadata when their count
-   exceeds the source limit. It fetches in that order up to the successful
-   source limit. The graph skips work when the preceding stage has no usable
-   results. It persists extracted Evidence, then advances to the next obligation.
-4. After obligations for a company, the graph loads Evidence, extracts Facts
-   when possible, persists them, reloads company Facts, and generates/persists
-   Hypotheses when appropriate.
-5. It advances to the next company and finally `finalize_run`.
+READY is the saved selection. QUEUED and RUNNING reflect registration and
+worker claim. Finalization returns PARTIAL if a recoverable non-fetch
+processing failure was recorded or completed company-obligation pairs do not
+equal the number of selected companies times the number of obligations.
+Individual fetch failures are counted separately. They can coexist with
+COMPLETED when pair processing finishes and no other processing failure
+was recorded. Empty obligations and successful skip paths can also produce
+a completed Run without Evidence or Hypotheses. Fatal provider, execution
+or persistence errors lead to FAILED. Worker cancellation can record
+CANCELLED while ownership is live. Loss of ownership prevents further
+guarded writes and terminal updates by that worker.
 
-The explicit skip branches mean a company/obligation can produce no record at
-one or more stages without immediately aborting the whole graph. Fatal errors,
-ownership loss, persistence failures, and final status are handled by node and
-workflow lifecycle logic. A `COMPLETED` run means the graph finalized without
-an execution-level terminal failure; `PARTIAL` is selected when recoverable
-processing failures occurred or the count of completed company-obligation pairs
-is below the expected count. Fetch failures are counted separately and do not
-by themselves force `PARTIAL` in `finalize_run`, so a completed run does **not**
-mean every external fetch succeeded, every obligation has Evidence, or claims
-were independently verified. Fatal execution errors result in failure through
-the adapter. See `ExplorationNodes.finalize_run` and adapter terminal handling.
+Evidence, Facts and Hypotheses are persisted at separate graph stages in
+write transactions. Those transactions check and lock live execution
+ownership before persisting. Committed results can outlast later failure.
+See [Transaction and persistence boundaries](../workflow-execution.md#transaction-and-persistence-boundaries).
 
 ### Source selection and backfill
 
-`EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION` defaults to 15 and accepts
-positive integers. It caps the number of successfully fetched unique sources
-admitted to evidence extraction for each company and obligation. Search still
-uses up to five queries and the configured results per query. A cross-query
-duplicate keeps its original query/result associations and uses the first
-occurrence as the ranking candidate.
+Query generation and search are scoped to one company and obligation. The
+search batch retains which query returned each result, including cross-query
+duplicates and the provider's URL, title and snippet. The fetch stage builds
+an ordered pool of distinct normalized **requested URLs**, keeping the first
+result for ranking while preserving all query/result associations.
 
-Above the cap, one structured ranking call orders the entire candidate pool
-using the company, Business Context, obligation, and search metadata. The
-application validates the exact candidate permutation. When the call fails,
-times out or returns invalid output, the fetch stage uses the original
-deduplicated order. Ranking fallback is diagnostic and does not count as a
-processing failure.
+#### Exploration source ranking
 
-Fetch failures can consume backfill candidates in that same order. Each
-candidate is attempted at most once at this stage and the current search pool
-bounds total attempts. The fetch stage keeps its usual concurrency limit,
-with at most as many concurrent fetches as there are remaining successful
-source slots. An obligation can finish below the cap if the pool is exhausted.
-The existing source fetch and evidence extraction events continue to report
-fetch and processing failures.
+When the requested-URL pool exceeds the successful-fetch limit, one
+structured `exploration_source_ranking` call orders the full pool using the
+selected company, Business Context, obligation and search metadata. The
+application requires every candidate reference exactly once. A missing
+ranking provider, timeout, provider failure or invalid response uses the
+original deduplicated order. Ranking fallback is diagnostic and does not
+count as a processing failure. Ranking is skipped when the pool fits the
+limit.
+
+`EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION` defaults to 15 and
+accepts positive integers. `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS`
+defaults to 60 and accepts values greater than zero through 300 seconds.
+Fetches fill successful slots per company and obligation, backfilling
+unsuccessful requests from the remaining ordered pool. Each requested
+candidate is attempted at most once in the stage. Waves are bounded by
+fetch concurrency and the number of remaining successful slots.
+
+The fetch result preserves its requested URL and any final URL reached by
+redirect. Extraction groups successful associations by normalized page URL,
+which the HTTPX fetcher supplies as the requested URL. Different requested
+URLs can redirect to the same final page and still consume separate slots and
+extraction calls. Saved Evidence uses the final source URL where available
+and preserves a separate requested URL when different.
 
 ## Evidence, Facts, Hypotheses, and traceability
 
-- `ExplorationEvidence` belongs to one selected company and one obligation and
-  stores a claim, supporting excerpt, and final fetched source URL (plus
-  optional requested URL/title).
-- `ExplorationFact` is a normalized statement linked to one or more Evidence
-  rows through `exploration_fact_evidence`.
-- `ExplorationHypothesis` is an analytical interpretation linked to one or
-  more Facts through `exploration_hypothesis_fact`.
+The selected company is the subject. The obligation defines the question
+and Business Context explains the objective. A third-party page can supply
+Evidence when its content directly concerns the selected company and
+obligation. The prompt asks the model to omit topical mentions,
+wrong-company claims and ambiguous attribution. The application checks
+shape, length, duplication and that the normalized supporting excerpt
+appears in the fetched page. Semantic attribution and whether the excerpt
+supports the claim remain model judgments. Persistence checks that the
+selected-company link and obligation belong to the same definition.
 
-Evidence extraction, fact extraction, and hypothesis generation use model
-services; the graph and persistence layer decide whether outputs exist and
-validate their relationships. Hypotheses remain hypotheses, not verified
-business facts. Some ownership checks are application-level: evidence company
-and obligation must belong to the same Exploration; supporting Evidence for a
-Fact and supporting Facts for a Hypothesis must resolve to the same selected
-company. They supplement database FKs and association tables.
+- **Evidence** records a claim, excerpt and source for one selected company
+  and one obligation. Queries, result snippets and full fetched pages are
+  transient.
+- **Facts** normalize supported company statements. Extraction chunks the
+  company's Evidence by row and character limits. A Fact references one
+  or more supporting Evidence records through `exploration_fact_evidence`.
+  Persistence checks those references belong to the same selected company.
+- **Hypotheses** are interpretations framed by Business Context and
+  grounded in company Facts. Generation bounds serialized context and
+  hypothesis count. Each accepted Hypothesis references one or more
+  same-company Facts through `exploration_hypothesis_fact`. Readers can
+  follow those links through to Evidence and its source, then assess the
+  interpretation in context.
+
+The graph accepts empty Evidence, Fact or Hypothesis results. See
+[Database schema](../database-schema.md#exploration-entities).
 
 ## API and frontend results
 
-The API is in `src/virtual_company/api/explorations.py` under
-`/api/v1/explorations`. Important operations include `POST /{exploration_id}/runs`
-to save a selection, `POST /{exploration_id}/runs/{run_id}/execute` to enqueue,
-`GET /{exploration_id}/runs/{run_id}` for status,
-`GET /{exploration_id}/runs/{run_id}/companies` for selected companies, and
-company-link `evidence`, `facts`, and `hypotheses` endpoints. It also provides
-definition, obligation, and run-history operations. The frontend provides Exploration listing, editing,
-ResearchRun/company selection, history and result details. Run status is
-polled; result tabs display nested supporting records and paginate top-level
-collections client-side. See [Frontend](../frontend.md) for exact route paths
-and pagination details.
+Paths below are relative to `/api/v1/explorations`.
+
+| Operation | Path | Response |
+|---|---|---|
+| Create or browse definitions | Collection root POST or GET | 201 definition or paginated collection |
+| Edit or delete a definition | `PATCH /{exploration_id}`, `DELETE /{exploration_id}` | Updated definition or 204 when allowed. Run history protects against changes or deletion |
+| Read one definition or its obligations | `GET /{exploration_id}`, `GET /{exploration_id}/obligations` | Definition or obligation array |
+| Save or list Runs | `POST /{exploration_id}/runs`, `GET /{exploration_id}/runs` | 201 READY Run or paginated history |
+| Schedule a READY Run | `POST /{exploration_id}/runs/{run_id}/execute` | 202 queued status |
+| Read Run or selected companies | `GET /{exploration_id}/runs/{run_id}`, `GET /{exploration_id}/runs/{run_id}/companies` | Run status or paginated company collection |
+| Read company results | `GET /{exploration_id}/companies/{company_link_id}/evidence`, `/facts`, or `/hypotheses` under the same company link | Unpaginated arrays with nested support where applicable |
+
+Definition, Run and Run-company pages return `{items,total,limit,offset}`
+(default limit 50, maximum 100). Run history is ordered by
+`created_at DESC, id DESC`. On these collections
+`eligible_for_engagement=true` identifies definitions and completed Runs
+with a company that has a persisted Hypothesis, and companies with a
+Hypothesis within a completed Run. Eligibility is applied before paging.
+Run summaries include Research Run and source Campaign information.
+Eligible company results include `selectable_hypothesis_count`.
+
+Missing resources yield 404. For Run creation, a non-completed Research Run
+conflicts (409), and invalid company selection can yield 400. Scheduling
+requires READY (409 otherwise). The frontend polls Run status and paginates
+the top-level Evidence, Fact and Hypothesis arrays client-side, with nested
+support attached to each row. See [Frontend](../frontend.md).
 
 ## Quality and known limits
 
-Search provider output and fetched page text can be unavailable, low relevance,
-or incomplete. Model-extracted text and hypotheses can misinterpret source
-context even when references are persisted. The schema does not persist search
-queries/provider snippets or complete fetched page bodies for Exploration
-Evidence. There is no independent truth-verification stage implied by
-COMPLETED. Evaluate quality from source excerpts and provenance rather than
-record counts alone.
+Public-source coverage, page availability and company attribution can vary.
+COMPLETED establishes the execution outcome. It does not certify every
+source or claim. The event `exploration_source_ranking_completed`
+distinguishes ranked, skipped and fallback paths. Fetch diagnostics count
+attempted candidates, admitted successes and backfill. Extraction and
+finalization emit processing counts. Availability depends on capture and
+retention. See [AI and integrations](../ai-and-integrations.md#observability-and-usage)
+and [Development and operations](../development-and-operations.md#configuration-and-migrations)
+for roles, limits and diagnostics.
 
 ## Source map and tests
 
-- Graph: `src/virtual_company/workflows/exploration/graph.py`, `nodes.py`, `state.py`, `models.py`, and `prompts.py`.
-- API: `src/virtual_company/api/explorations.py`.
-- Services: `src/virtual_company/services/exploration.py`, `obligation_generator.py`, and the `exploration_*` modules
-  named in the workflow stages above.
-- Persistence:
-  `src/virtual_company/repositories/{exploration,exploration_run,exploration_company,exploration_obligation,exploration_evidence,exploration_fact,exploration_hypothesis,workflow_execution}.py`.
-- Frontend: `frontend/src/features/exploration/` and App Router paths listed in [Frontend](../frontend.md).
-- Tests: `tests/workflows/`, `tests/services/`, `tests/api/`, `tests/repositories/`,
-  `frontend/src/features/exploration/**/*.test.tsx`, and `frontend/tests/e2e/exploration-save-execute.spec.ts`.
+- Definition, execution and HTTP are in `src/virtual_company/services/exploration.py`
+  and `src/virtual_company/api/explorations.py`. See
+  `tests/api/test_exploration_run_routes.py`.
+- Graph and prompts are in `src/virtual_company/workflows/exploration/`.
+  See `tests/workflows/exploration/test_graph.py`.
+- Retrieval and results are in the `exploration_*` service and repository
+  modules. See `tests/services/test_exploration_fetch.py`,
+  `test_exploration_evidence_extractor.py` and related persistence tests.
