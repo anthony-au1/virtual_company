@@ -3190,6 +3190,16 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
                     body="Rollback body",
                 ),
             )
+            linkedin_initial_draft = await persist_test_draft(
+                session,
+                contact.id,
+                OutreachDraftCreate(
+                    message_type="INITIAL",
+                    channel="LINKEDIN",
+                    subject=None,
+                    body="Original LinkedIn body",
+                ),
+            )
             campaign_id, engagement_run_id = campaign.id, started.run.id
             strategy_id, discovery_run_id = strategy.id, discovery.id
             draft_id, rollback_draft_id = draft.id, rollback_draft.id
@@ -3224,7 +3234,7 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             history = await client.get(base, params={"limit": 1, "offset": 0})
             assert history.status_code == 200
             assert history.json() == {
-                "items": [generated_draft], "total": 3, "limit": 1, "offset": 0
+                "items": [generated_draft], "total": 4, "limit": 1, "offset": 0
             }
             generated_id = generated_draft["id"]
             reopened = await client.get(f"{base}/{generated_id}")
@@ -3311,6 +3321,9 @@ async def test_outreach_draft_nested_mutations_use_service_transactions_postgres
             )
             async with sessions() as observer:
                 assert await observer.get(EngagementOutreachDraft, rollback_draft_id)
+                assert await observer.get(
+                    EngagementOutreachDraft, linkedin_initial_draft.id
+                )
 
             deleted = await client.delete(f"{base}/{draft_id}")
             assert deleted.status_code == 204
