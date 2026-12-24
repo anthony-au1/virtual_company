@@ -132,6 +132,10 @@ Each Contact Discovery attempt emits a correlated terminal funnel summary with
 execution-local query, source, fetch, extraction, grounding, deduplication,
 ranking, and committed-persistence counts. Provider-level LLM and web
 instrumentation remains the source for request timing and usage details.
+The Contact Discovery service handles `WebFetchTimeoutError` at the individual
+source boundary: it records the failed/unavailable source and continues with
+the remaining selected sources. Other unexpected fetch errors still fail the
+run, and cancellation still propagates.
 
 The existing repository has no automatic retry/attempt history. Duplicate
 delivery after claim is skipped, failures are terminal, and repeating

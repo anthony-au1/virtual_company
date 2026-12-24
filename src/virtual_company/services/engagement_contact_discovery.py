@@ -69,6 +69,7 @@ from virtual_company.tools.web_fetch import (
     WebFetchInvalidUrlError,
     WebFetchResponseTooLargeError,
     WebFetchSsrfError,
+    WebFetchTimeoutError,
     WebFetchTool,
     WebFetchUnsupportedContentError,
 )
@@ -582,6 +583,14 @@ class EngagementContactDiscoveryService:
                 diagnostic.fetch_outcome = "unavailable"
                 diagnostic.error_type = type(error).__name__
                 diagnostic.source_rejection_reason = type(error).__name__
+            return
+        except WebFetchTimeoutError as error:
+            stats.failed_fetch_count += 1
+            stats.unavailable_source_count += 1
+            if diagnostic is not None:
+                diagnostic.fetch_outcome = "unavailable"
+                diagnostic.error_type = type(error).__name__
+                diagnostic.source_rejection_reason = error.category
             return
         except WebFetchHttpError as error:
             stats.failed_fetch_count += 1

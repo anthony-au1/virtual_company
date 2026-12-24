@@ -146,6 +146,11 @@ network policy issue. Test coverage is in `tests/tools/` and
 `tests/services/test_exploration_fetch.py`; tests should use mocked providers
 and local fixtures, not live company pages.
 
+Contact Discovery treats a typed `WebFetchTimeoutError` as a recoverable
+individual-source failure. The source diagnostic records the timeout and the
+run continues within its existing selected-source limit; the HTTPX fetch
+contract and other workflows are unchanged.
+
 ## Observability and usage
 
 `src/virtual_company/observability/` provides structured logs and workflow/node,

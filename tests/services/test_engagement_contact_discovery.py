@@ -39,7 +39,11 @@ from virtual_company.services.engagement_contact_matching import (
     public_source_url,
     source_url_key,
 )
-from virtual_company.tools.web_fetch import WebFetchHttpError, WebPage
+from virtual_company.tools.web_fetch import (
+    WebFetchHttpError,
+    WebFetchTimeoutError,
+    WebPage,
+)
 from virtual_company.tools.web_search import (
     SearchResponse,
     SearchResult,
@@ -2025,6 +2029,155 @@ async def test_later_source_fetch_failure_keeps_fetching_as_failure_stage(
     assert summary["stage_outcomes"]["extraction"] == "in_progress"
     assert summary["stage_outcomes"]["grounding"] == "in_progress"
     assert extraction.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_fetch_timeout_skips_source_and_persists_prior_and_later_candidates(
+    monkeypatch: pytest.MonkeyPatch,
+    discovery_traces: dict[str, list[dict[str, object]]],
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    sources = [
+        "https://acme.example/team-a",
+        "https://acme.example/team-timeout",
+        "https://acme.example/team-b",
+    ]
+    search.return_value = SearchResponse(
+        results=[SearchResult(url=url, title=url.rsplit("/", 1)[-1]) for url in sources]
+    )
+    fetch.side_effect = [
+        WebPage(url=sources[0], content="First team page."),
+        WebFetchTimeoutError("page timeout"),
+        WebPage(url=sources[2], content="Second team page."),
+    ]
+    finding = {
+        "full_name": "Alex Chen",
+        "job_title": "CTO",
+        "matched_target_role_ref": "r1",
+        "reason": "Relevant to the proposed engagement.",
+        "excerpt": "Team member with relevant responsibilities.",
+    }
+    extraction.return_value = {"contacts": [finding]}
+    candidates = {
+        sources[0]: grounded(
+            "Alex Chen CTO at Acme.", name="Alex Chen", source=sources[0]
+        ),
+        sources[2]: grounded(
+            "Casey Lee CTO at Acme.", name="Casey Lee", source=sources[2]
+        ),
+    }
+    assert all(candidates.values())
+
+    def ground_from_source(
+        _finding: object,
+        _context: object,
+        _stats: object,
+        source_url: str,
+        *_args: object,
+    ) -> tuple[GroundedContactCandidate, None]:
+        candidate = candidates[source_url]
+        assert candidate is not None
+        return candidate, None
+
+    async def select_all(
+        contacts: list[GroundedContactCandidate], *_args: object, **_kwargs: object
+    ):
+        return [candidate.contact for candidate in contacts]
+
+    monkeypatch.setattr(service, "_ground_finding", ground_from_source)
+    monkeypatch.setattr(module, "select_ranked_contacts", select_all)
+    service._persist = AsyncMock(side_effect=lambda _s, _r, batch, _e: batch)
+
+    persisted = await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    assert fetch.await_count == 3
+    assert extraction.await_count == 2
+    assert [contact.full_name for contact in persisted] == ["Alex Chen", "Casey Lee"]
+    source_spans = discovery_traces["engagement.contact_discovery_source"]
+    timed_out = source_spans[1]
+    assert timed_out["fetch_outcome"] == "unavailable"
+    assert timed_out["error_type"] == "WebFetchTimeoutError"
+    assert timed_out["source_rejection_reason"] == "timeout"
+    assert timed_out["fetched_content_chars"] is None
+    assert timed_out["extraction_input_chars"] is None
+    assert timed_out["processing_outcome"] == "not_attempted"
+
+
+@pytest.mark.asyncio
+async def test_multiple_timeouts_count_once_and_obey_source_limit(
+    discovery_traces: dict[str, list[dict[str, object]]],
+) -> None:
+    service, search, fetch, extraction = engine(
+        settings=Settings(contact_discovery_max_candidates=2)
+    )
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(
+        results=[
+            SearchResult(url=f"https://acme.example/team-{index}", title="Team")
+            for index in range(3)
+        ]
+    )
+    fetch.side_effect = [WebFetchTimeoutError("first"), WebFetchTimeoutError("second")]
+    stats = ContactDiscoveryStats()
+
+    candidates = await service._discover(CONTEXT, stats)
+
+    assert candidates == []
+    assert fetch.await_count == 2
+    extraction.assert_not_awaited()
+    assert stats.selected_source_count == 2
+    assert stats.fetch_attempt_count == 2
+    assert stats.failed_fetch_count == 2
+    assert stats.unavailable_source_count == 2
+    assert stats.fetched_page_count == 0
+    assert stats.extraction_operation_count == 0
+    assert stats.stage_outcomes["fetching"] == "completed"
+    source_spans = discovery_traces["engagement.contact_discovery_source"]
+    assert len(source_spans) == 2
+    assert all(span["source_rejection_reason"] == "timeout" for span in source_spans)
+
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._persist = AsyncMock(return_value=[])
+    fetch.side_effect = [WebFetchTimeoutError("first"), WebFetchTimeoutError("second")]
+    completed = await service.discover_contacts_for_strategy(uuid4(), uuid4())
+    assert completed == []
+    service._persist.assert_awaited_once()
+    assert service._persist.await_args.args[2] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "expected_type"),
+    [
+        (RuntimeError("unexpected provider failure"), RuntimeError),
+        (asyncio.CancelledError(), asyncio.CancelledError),
+    ],
+)
+async def test_unexpected_fetch_errors_and_cancellation_still_propagate(
+    error: BaseException,
+    expected_type: type[BaseException],
+) -> None:
+    service, search, fetch, _extraction = engine()
+    source = "https://acme.example/team"
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    search.return_value = SearchResponse(results=[SearchResult(url=source, title="Team")])
+    fetch.side_effect = error
+    stats = ContactDiscoveryStats()
+
+    with pytest.raises(expected_type):
+        await service._discover(CONTEXT, stats)
+
+    assert fetch.await_count == 1
 
 
 @pytest.mark.asyncio
