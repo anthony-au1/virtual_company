@@ -2,209 +2,221 @@
 
 ## Stack and instructions
 
-The frontend uses Next.js 16.3.8 App Router, React 19.3.0, TypeScript,
-Tailwind CSS 4.3.3, and TanStack Query 5.104.x (as pinned/ranged in
-`frontend/package.json`), plus the component libraries/configuration listed
-there. Preserve [`frontend/AGENTS.md`](../frontend/AGENTS.md):
-this installed Next version may differ from general training knowledge, so
-consult the installed framework guide before frontend code changes.
-`frontend/CLAUDE.md` aliases `@AGENTS.md`.
+The frontend uses Next.js 16.3.8 App Router, React 19, strict TypeScript,
+Tailwind CSS 4 and TanStack Query 5. The [package manifest](../frontend/package.json)
+pins the toolchain and lists the component libraries. Follow
+[frontend/AGENTS.md](../frontend/AGENTS.md) and consult the installed
+Next.js guide before changing frontend code.
+[frontend/CLAUDE.md](../frontend/CLAUDE.md) is the frontend instruction alias.
 
 ## Routes and feature structure
 
-App Router files in `frontend/src/app/` are thin route entry points:
+These are browser pages defined by `page.tsx` under [frontend/src/app](../frontend/src/app).
 
-| Route                                                              | Purpose                                             |
-|--------------------------------------------------------------------|-----------------------------------------------------|
-| `/`                                                                | Application home.                                   |
-| `/research`                                                        | Research navigation/section.                        |
-| `/research/campaigns/new`                                          | Research Campaign creation.                         |
-| `/research/campaigns/[campaignId]`                                 | Campaign details and Research Run history/start.    |
-| `/research/campaigns/[campaignId]/edit`                            | Research Campaign editing.                          |
-| `/research/runs`                                                   | Research Run listing.                               |
-| `/research/[runId]`                                                | Research results.                                   |
-| `/explorations`                                                    | Exploration definitions and run history.            |
-| `/explorations/new`                                                | New Exploration definition.                         |
-| `/explorations/[explorationId]`                                    | Exploration definition and run history.             |
-| `/explorations/[explorationId]/edit`                               | Edit an Exploration definition.                     |
-| `/explorations/[explorationId]/runs/new`                           | Select a ResearchRun and companies for a new run.   |
-| `/explorations/[explorationId]/runs/[runId]`                       | Run status and results.                             |
-| `/engagements`                                                     | Paginated Engagement Campaign history.              |
-| `/engagements/new`                                                 | Create a Campaign from eligible Explorations.       |
-| `/engagements/[engagementId]`                                      | Campaign details, edit/delete, and Run history.     |
-| `/engagements/[engagementId]/runs/new`                             | Select source Run, one company, and Hypotheses.     |
-| `/engagements/[engagementId]/runs/[runId]`                         | Persisted Run status, Strategies, and Run deletion. |
-| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]` | Strategy details and lifecycle management.          |
+| Browser route | Page |
+|---|---|
+| `/` | Application home |
+| `/research` | Research Campaign list |
+| `/research/campaigns/new` | Create a Research Campaign |
+| `/research/campaigns/[campaignId]` | Campaign detail, start Research and view its Runs |
+| `/research/campaigns/[campaignId]/edit` | Edit a Research Campaign |
+| `/research/runs` | Research Run history |
+| `/research/[runId]` | Research Run status and results |
+| `/explorations` | Exploration definition list |
+| `/explorations/new` | Create an Exploration definition |
+| `/explorations/[explorationId]` | Definition, obligations and Run history |
+| `/explorations/[explorationId]/edit` | Edit an Exploration definition |
+| `/explorations/[explorationId]/runs/new` | Select a Research Run and companies |
+| `/explorations/[explorationId]/runs/[runId]` | Exploration Run status and results |
+| `/engagements` | Engagement Campaign list |
+| `/engagements/new` | Create a Campaign from an eligible Exploration |
+| `/engagements/[engagementId]` | Campaign detail, edit/delete actions and Run history |
+| `/engagements/[engagementId]/runs/new` | Select source Run, company and Hypotheses, then generate Strategies |
+| `/engagements/[engagementId]/runs/[runId]` | Persisted Run status, source context and Strategies |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]` | Strategy review, decisions and Contact Discovery history |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]/contact-discovery-runs/[discoveryRunId]` | Discovery Run status, Contacts and Outreach Draft history and generation |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]/contact-discovery-runs/[discoveryRunId]/outreach-drafts/[draftId]` | Read, edit, copy or delete one draft |
 
-Feature-owned code is in `frontend/src/features/research/` and
-`frontend/src/features/exploration/`, each with API clients, query keys, and
-components. Shared shell/providers and UI primitives are under
-`frontend/src/components/`; transport and environment parsing are under
-`frontend/src/lib/`.
-
-The Campaign list is the Research landing page at `/research`. Campaign create,
-detail, and edit routes are nested below `/research/campaigns/`. The backend
-Campaign API remains under `/api/v1/campaigns`.
-
-Engagement uses a feature-owned typed API client, page-scoped React Query keys,
-and the canonical route hierarchy under `frontend/src/app/engagements/`.
-Campaign history, creation, detail/edit/delete, Run history/creation and
-details, generated Strategy listing and details, and Strategy lifecycle and
-deletion actions are implemented. Strategy details include paginated Contact
-Discovery history. Approved Strategies can create a persisted Contact
-Discovery Run, then explicitly execute it. The nested Run details page shows
-persisted execution state and discovered contacts with source links. It also
-supports contact selection and synchronous Outreach generation, paginated Draft
-history, and persisted Draft editing and deletion.
-
-The Exploration collection client uses the backend `items/total/limit/offset`
-envelope. Its `eligible_for_engagement` option applies the backend's persisted
-completed-Run/company/Hypothesis predicate. Engagement Campaign collection
-responses include the Exploration reference and Run count, avoiding per-row
-detail requests.
-
-The typed Exploration client exposes paginated eligible Run and company
-selection methods. Engagement Campaign and Run histories use the canonical
-`items/total/limit/offset` contracts. The Run creation page selects one
-eligible source Run, one eligible company and one or more persisted Hypotheses;
-it displays their linked Facts and Evidence before submission. The
-`Generate Strategies` action sends one target and selected hypothesis IDs to
-the existing Run POST, which creates the Run and queues Strategy Generation.
-The client omits `max_strategies` so the backend setting remains authoritative.
-Run details load persisted source, target, Hypothesis, status and timestamp
-data directly from the detail endpoint, including on refresh or direct URL
-access; no browser storage or per-row follow-up request is used.
-The Run Details page loads its Strategy collection with one nested collection
-request and refreshes it when Run polling observes a terminal transition; it
-does not poll the Strategy collection. Run detail polling continues while the
-Run is nonterminal. A terminal transition invalidates only that Campaign's Run
-history. Strategy details load from the nested persisted endpoint. PROPOSED
-Strategies can be approved or discarded; discard and deletion require
-confirmation. Strategy approval does not create or execute Contact Discovery.
-Run and Strategy deletion confirmations preserve
-backend dependency guards and display HTTP 409 conflicts; successful deletes
-refresh affected Campaign, Run, and Strategy queries and navigate to the parent.
-
-Contact Discovery history is paginated using the backend's newest-first
-summaries and remains available for Strategies in every status. Creation is
-shown only for APPROVED Strategies and execution is a separate explicit action.
-The Run detail response includes the nullable persisted Workflow Execution ID;
-the Execute action is available only for an approved Strategy's queued Run with
-no registered execution. The details route loads the persisted Run, parents,
-and contacts on direct navigation or refresh; it never starts discovery as a
-side effect. It polls only registered queued or running executions and stops
-for unscheduled queued Runs, detail errors, and terminal states. After an
-ambiguous execute response, a successful manual refresh reconciles persisted
-state before another attempt can be enabled. A terminal transition refreshes
-the scoped contacts and Strategy's history queries. Discovery configuration
-is displayed from persisted Strategy target roles because the create endpoint
-has no additional configuration fields. Contact evidence uses the API's
-discovery context and source URL descriptions.
+Thin page entries delegate to
+[feature components and clients](../frontend/src/features). Research,
+Exploration and Engagement each own their API modules, query keys and
+page components. Shared layout, providers and UI primitives are under
+[frontend/src/components](../frontend/src/components). Transport and
+server environment schemas are in [frontend/src/lib](../frontend/src/lib).
+Shared timestamps use local-time formatting and an em dash for missing
+or invalid values. Duration requires usable start and completion values.
 
 ## API communication and state
 
-Browser requests go through the same-origin `/api/backend` proxy configured by
-the frontend; server-only `BACKEND_API_URL` points to FastAPI. Shared
-`apiFetch<T>` handles transport, while feature API modules map typed response
-shapes. Backend Pydantic DTO/OpenAPI contracts are the source of truth; avoid
-manually diverging large result types. TanStack Query stores result/status
-queries, polls active runs, and invalidates relevant state after mutations.
-The proxy rewrites backend-relative and backend-origin `Location` headers to
-same-origin `/api/backend` paths and omits locations on unrelated origins.
-Other response headers remain allowlisted.
-Transient form inputs remain component state where appropriate.
+Browser reads and writes use typed feature clients and shared `apiFetch<T>`
+through the Next.js `/api/backend/[...path]` route handler. The proxy uses
+the server-only `BACKEND_API_URL` and rewrites backend-origin or relative
+`Location` headers to the same-origin proxy path. It omits external
+locations. FastAPI's generated OpenAPI and
+[API response models](../src/virtual_company/api/models.py) own the HTTP
+contracts. The direct local API reference is at `http://localhost:8000/docs`.
 
-### Workflow availability and Engagement
+| Feature | Backend endpoints under `/api/v1` | Collection handling |
+|---|---|---|
+| Research | `/campaigns`, `/research-runs`, `/companies` | Campaign and Run histories and the Run's company results use arrays. |
+| Exploration | `/explorations`, with nested Runs and definition-scoped company result endpoints | Definitions, Runs and Run companies are server pages. Evidence, Facts and Hypotheses are arrays. |
+| Engagement | `/engagements`, with nested Runs, Strategies, Discovery Runs, Contacts and Drafts | Campaign, Run, Discovery Run and Draft histories are server pages. Strategies and Contacts are arrays. |
+| Availability | `/workflows/availability` | The Exploration and Engagement entry points use shared eligibility state. |
 
-The Research, Exploration, and Engagement listing pages share a consistent
-Campaign header and empty state. The sidebar links to all three workflows
-without consulting creation eligibility, so historical records remain
-navigable even when the availability API fails. The Exploration and Engagement
-listing pages read `/api/v1/workflows/availability` through the shared TanStack
-Query and disable their visible Create Campaign action while eligibility is
-loading, unavailable, or unknown after an API error. Their informational
-banners distinguish those states and allow retry after an error. The backend
-evaluates completed, qualified Research results and completed Exploration
-runs with at least one company containing a hypothesis using two `EXISTS`
-predicates in one request behind the workflow availability service. Research
-Campaign creation remains available normally. The backend remains authoritative
-for all creation validation.
+See [Research API](workflows/research.md#persistence-and-api),
+[Exploration API](workflows/exploration.md#api-and-frontend-results) and
+[Engagement API](workflows/engagement-specification.md#engagement-campaign-api)
+for exact paths and response boundaries. The proxy allowlists request and
+response headers. The feature clients maintain their typed request and
+response shapes against those backend contracts.
 
-Engagement API types mirror `src/virtual_company/api/models.py`; API methods
-preserve the nested `/api/v1/engagements/{engagement_id}/runs/...` hierarchy.
-Engagement Run creation queues strategy generation as part of the existing
-POST; Contact Discovery has separate create and execute calls. Outreach draft
-generation is synchronous and uses a 3,600-second client abort bound. This
-covers the supported maximum provider work of 10 contacts at concurrency 1
-and 300 seconds per contact (50 minutes), plus a 10-minute allowance for
-validation, persistence, and response transit. The shared API client does not
-retry; draft generation is not invoked by data fetching.
-
-Campaign and Run collections use server pagination and include the page size
-and offset in their query keys. Eligible Exploration Runs and companies use
-the same page-scoped keys as the Exploration feature. Changing a source Run
-clears the selected company, Hypotheses, and dependent company page; changing
-the company clears Hypothesis selection and support data. Supporting
-Hypotheses, Facts, and Evidence are fetched only after selecting one company.
-Campaign editing keeps the Exploration association read-only. Campaign
-deletion is confirmed and remains guarded when Runs exist.
-
-Phase 8B.3 implements Campaign and Run creation and persisted Run details.
-Phase 8C adds Strategy review, details, approval/discard/deletion, and guarded
-Run deletion. Phase 8D adds Contact Discovery history, explicit Run creation
-and execution, and persisted Run/contact details. Phase 8E adds explicit
-contact selection, synchronous Draft generation, paginated Draft history, and
-Draft viewing, editing, copying, and deletion. Generation is enabled only for
-contacts under a completed Discovery Run and approved Strategy. The existing
-API request timeout is 3,600 seconds. Generation errors refresh persisted Draft
-history because a timeout can occur after independent Drafts were committed.
-Draft CRUD never sends messages or invokes a generation provider.
-
-Shared timestamps use `formatDate` in the local timezone, preserve source
-timestamps, and show missing or invalid values as an em dash. `formatDuration`
-uses only execution start and completion timestamps and returns no duration
-when either is missing or the interval is inconsistent. Historical lists
-should order newest first with a deterministic ID tie-breaker.
+TanStack Query owns server data and scoped invalidation. Paginated
+queries include page size and offset in the key. Form inputs, active tabs
+and Contact selection have local state. The shell keeps all three
+workflow links visible. Exploration and Engagement creation actions use
+the backend availability query and can show loading, ineligible or
+unavailable states, with retry for failed availability reads. History
+remains accessible independently of creation eligibility.
 
 ## Research journey
 
-Campaign pages create/edit configuration and start a run. Campaign/run lists
-refresh while any run is nonterminal. Research result page retrieves a run's
-result response, presents qualification and criterion details with evidence
-references, and exposes status/error/empty states. See
-`frontend/src/features/research/components/campaigns/`, `runs/`, `results/`,
-`frontend/src/features/research/api/`, and backend
-`src/virtual_company/api/campaigns.py` and `research_runs.py`.
+Create the Campaign and Research Definition at `/research/campaigns/new`.
+Supply criteria and the qualified target and investigation cap. On the
+Campaign detail page, start Research. The backend seals the definition
+and accepts a queued Run. The UI navigates to that Run's results and
+polls active status. Campaign history and the Research Runs page link to
+persisted results from earlier Runs, including after a reload.
+
+The results page shows Run status and error or empty states, company
+results, counts and qualification outcomes. Expand company details to
+review criterion statuses, reasons, Evidence excerpts and source links.
+Campaign and Run pages surface errors for guarded edits and deletion.
+See [Research qualification](workflows/research.md#research-qualification).
 
 ## Exploration journey and result presentation
 
-Exploration pages create/edit named definitions and show runs. New Run UI
-selects a ResearchRun and its eligible companies, saves the run READY, and can
-call execute for Save & Execute. Run details poll status at a 2.5-second
-interval while nonterminal (see
-`exploration-run-details-page.tsx`), present Evidence/Facts/Hypotheses tabs,
-and preserve nested supporting Evidence/Facts under their parent rows.
+Create a named Exploration definition with Business Context and a
+maximum obligation count. The create request generates the shared
+obligations. Review them on the definition detail page, including a valid
+empty set. Before the first Run, changing the context or obligation limit
+regenerates obligations. The definition becomes read-only once it has a Run.
 
-The result component applies client-side pagination with a page size of 50
-top-level Evidence, Facts, or Hypotheses. Each tab has independent page state;
-company changes reset it. Nested support records remain nested and are not
-counted as independent top-level page items. Check current component tests when
-changing these behaviors. Result arrays are fetched as API responses and then
-paginated in the browser; this is not server-side pagination.
+Open the new Run page and choose one completed Research Run, then one or
+more companies with snapshots from it. All qualification outcomes can be
+selected. **Save for Later** saves a READY Run. **Save & Execute** saves it
+then submits a separate execute call. Run detail is accessible from the
+definition's Run history and polls active status. If save succeeds and
+execution is uncertain, the detail page provides a persisted status
+refresh before execution can be attempted again.
 
-Status/query loading, initial errors, execution handoff uncertainty, terminal
-status, and manual refresh are handled in the detail component. Results can be
-empty for a completed run because graph branches may skip unavailable search,
-fetch, or extraction outputs. Consult the component rather than assuming an
-empty result is necessarily a transport failure.
+Choose a company and inspect Evidence, Facts and Hypotheses. The tabs
+page the unpaginated top-level results locally at 50 rows per page, with
+independent page state reset on company change. Supporting records stay
+linked or nested with the parent result. The page distinguishes loading,
+fetch errors, terminal workflow outcomes and empty results. See
+[Exploration provenance](workflows/exploration.md#evidence-facts-hypotheses-and-traceability).
 
-## Testing
+## Engagement Strategy journey
 
-- Vitest unit/component tests live alongside source as `*.test.ts`/`*.test.tsx`
-  under `frontend/src/`.
-- Playwright E2E tests are in `frontend/tests/e2e/` and configuration is in the
-  frontend root.
-- Route tests include `frontend/src/app/routes.test.ts`.
-- `frontend/AGENTS.md` and [Development and operations](development-and-operations.md)
-  describe project-specific verification commands.
+Create an Engagement Campaign from an eligible Exploration definition.
+The Campaign detail page presents the linked Exploration, Campaign
+editing with the association read-only, guarded deletion and Run history.
+The new Run form pages eligible completed Exploration Runs and company
+observations, and requires one company and at least one of its Hypotheses.
+It displays linked Facts and Evidence. Changing the source clears
+dependent selections. **Generate Strategies** submits one Target and the
+selected Hypothesis IDs and leaves the maximum to the backend setting.
+The Run POST creates and schedules Strategy Generation.
 
+Run detail loads persisted source, target, Hypotheses and status, and
+fetches the Strategy collection separately. A terminal polling transition
+refreshes the collection and Campaign Run history. Strategy detail shows
+value proposition, Outreach angle, reasoning, linked Hypotheses and
+prioritized Target Roles. Approve or discard a single PROPOSED Strategy.
+Decisions are terminal, discard and deletion require confirmation, and
+Strategy text has no edit action. Approval does not start Contact
+Discovery. The backend also requires usable Target Roles. See
+[Strategy review and approval](workflows/engagement-specification.md#strategy-review-and-approval).
+
+## Contact Discovery journey
+
+An approved Strategy shows the **Create Contact Discovery Run** action.
+Usable Target Roles are checked by the backend on create and execute.
+A successful create opens a persisted, unscheduled QUEUED Run. Its
+**Execute** action submits registration separately. The detail page uses
+the nullable execution ID to distinguish unscheduled from scheduled
+QUEUED state. It polls registered QUEUED and RUNNING Runs and stops on a
+detail error or terminal state. The terminal transition refreshes the
+scoped Contacts and Discovery history. Revisiting a Run through its
+Strategy's paginated history reads persisted state.
+
+Contact cards follow the API's run-scoped persisted ranking order. They
+show names, company and title when available, verification status, discovery
+context and supporting source links and descriptions. Email and LinkedIn
+attribution are optional. PARTIALLY_VERIFIED indicates grounding and
+attribution checks. It does not guarantee current employment, unique
+identity or deliverability. Choose individual Contacts, **Select All**,
+or clear selection for Outreach under a completed Run and approved Strategy.
+See the [Contact Discovery contract](workflows/engagement-specification.md#contact-discovery).
+
+## Outreach journey
+
+Choose Contacts, an EMAIL or LINKEDIN format and an INITIAL or FOLLOW_UP
+type. The form offers both formats independently of attributed contact
+channels. **Generate Outreach** starts a request-scoped batch with a
+3,600-second client timeout. The backend enforces the batch size and
+saves successful drafts individually. The UI shows pending state and
+guards overlapping submissions from that form.
+
+For contextual FOLLOW_UP, the backend requires a saved INITIAL for the
+exact persisted Contact and exact channel in the same Discovery Run.
+It uses the latest-created match, with descending draft ID as the tie
+breaker, and reads its current saved subject and body. Edits leave the
+created ordering intact. The form has no INITIAL selector. A missing
+match produces `missing_initial_draft` for that Contact before generation.
+Eligible Contacts continue. The persisted INITIAL supplies draft context
+with no implication that it was sent. See
+[Initial Outreach Generation](workflows/engagement-specification.md#initial-outreach-generation)
+and [Contextual Follow-up Generation](workflows/engagement-specification.md#contextual-follow-up-generation).
+
+The generation response can succeed at HTTP level with mixed results or
+zero generated drafts. The UI displays requested, generated and failed
+counts and lists each failed Contact with its safe message and category.
+It clears Contact selection, resets draft history to the first page and
+refreshes it. Generated drafts are visible in the persisted history table.
+**Select failed contacts for another generation** selects the failed
+Contacts. Submitting again is a separate human action.
+
+Open a draft from paginated history to read or edit its body and, for
+Email, subject. Copy the subject or body through the browser clipboard,
+or confirm deletion. Saving, copying and deleting are draft interactions.
+Actual message delivery occurs outside the application.
+
+## Errors and recovery
+
+- Read errors show messages and retry controls on the relevant pages. The
+  shared query client allows one read retry by default. Mutation failures
+  can preserve form inputs and surface validation or state conflicts.
+  A scoped missing resource may return 404 and a guarded state change may
+  return 409. Workflow failures are persisted Run outcomes.
+- After an ambiguous Contact Discovery execute response, refresh persisted
+  state successfully before the UI allows another eligible attempt.
+  Exploration similarly exposes status refresh after an uncertain execute.
+  A registered or terminal Run retains its own lifecycle.
+- A rejected Outreach request (such as 409 or 422) preserves Contact
+  selection so the operator can correct it. For a transport failure or 5xx,
+  the UI invalidates draft history and advises inspecting it before
+  another submission. Individual commits may already exist even if the
+  response was lost. The user decides whether to submit again. There is
+  no automatic generation retry or deduplication across submissions.
+
+## Development and testing
+
+Use `make frontend-install` and `make frontend-dev` from the repository
+root after preparing the [native frontend environment](development-and-operations.md#development-setup).
+The Make targets invoke Corepack with the pinned pnpm. The frontend
+manifest defines lint, format, Vitest, Playwright and standalone build
+commands. Unit and component tests live under `frontend/src/`, including
+route tests. Browser tests live in [frontend/tests/e2e](../frontend/tests/e2e).
+See [testing and coverage](development-and-operations.md#testing-and-coverage)
+for Make targets and browser setup.

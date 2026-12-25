@@ -1,209 +1,151 @@
 # Architecture Decisions and Evidence
 
-This document records implementation choices and only asserts historical
-rationale where repository evidence supports it. **Inference** means the code
-shows a design choice but not why it was originally made. No prior discussion
-or decision log was found to substantiate unrecorded history.
+This record distinguishes implemented choices, approved conventions and
+historical context. Where a rationale is inferred from implementation, the
+record labels it as such. Source module paths are relative to
+`src/virtual_company/` unless otherwise specified.
 
 ## Separate Research and Exploration workflows
 
-- **Decision:** Research discovers/investigates companies and qualifies them;
-  Exploration investigates selected Research companies against a separate
-  Business Context and obligations.
-- **Context/problem:** Campaign qualification and contextual follow-on analysis
-  have different inputs, outputs, and run lifecycles.
-- **Rationale:** **Inference:** separate graphs, API modules, persistence
-  entities, and run records isolate their responsibilities and allow an
-  Exploration to reference a Research result set.
-- **Consequences/trade-offs:** A handoff and eligibility validation are needed;
-  data is not one continuous mutable workflow record.
-- **Status:** Implemented.
-- **Evidence:** `workflows/research/`, `workflows/exploration/`,
-  `api/campaigns.py`, `api/explorations.py`, `services/exploration.py`,
-  `ExplorationRun.research_run_id` in `db/models.py`.
+**Current.** Research discovers and qualifies companies against a Campaign.
+Exploration applies separate Business Context and obligations to selected
+companies. Membership in a completed Research Run's qualification snapshots
+controls company selection regardless of individual outcome. Defining an
+Exploration has a separate global qualified-company prerequisite. Separate
+graphs and persisted Runs suggest an intent to keep the lifecycles and
+inputs independent. The original motivation for the eligibility rules is
+unverified. See `services/exploration.py` and
+[Research Run selection](workflows/exploration.md#research-run-selection-and-company-snapshot).
 
-## Shared TaskIQ and LangGraph execution
+## Evidence, provenance and deterministic validation
 
-- **Decision:** Both workflow types dispatch through shared TaskIQ execution
-  infrastructure and invoke workflow-specific LangGraph adapters/graphs.
-- **Context/problem:** Long-running provider-backed work should run outside the
-  request/response path.
-- **Rationale:** **Inference:** a common worker lifecycle reduces duplicated
-  queue/ownership handling while adapters keep graph invocation workflow-aware.
-- **Consequences/trade-offs:** Redis message delivery and PostgreSQL execution
-  state must be coordinated; queue redelivery is not graph resume.
-- **Status:** Implemented for Research and Exploration.
-- **Evidence:** `task_queue/{broker,dispatcher,tasks,lifecycle,reconciliation}.py`,
-  `task_queue/adapters/`, `repositories/workflow_execution.py`.
+**Current.** Models make semantic judgments about source attribution and
+supported facts. The application validates structured output, excerpts,
+references and ownership, then evaluates Research qualification criteria
+deterministically. Evidence can exist without resolving a criterion.
+Exploration stores Evidence, Facts and Hypotheses separately with explicit
+supporting-record associations. Ordinary foreign keys are supplemented by
+application checks for same-company and same-definition provenance. The
+separation makes results inspectable while interpretation still depends on
+the underlying source and model judgment. The implementation shows the
+boundary. Its original rationale is unverified. See `services/qualification.py`,
+the Exploration persistence services,
+[Research qualification](workflows/research.md#research-qualification)
+and [Exploration provenance](workflows/exploration.md#evidence-facts-hypotheses-and-traceability).
 
-## Business Run separated from WorkflowExecution
+## LLM provider abstraction, role configuration and ranking
 
-- **Decision:** `research_run`/`exploration_run` store business-facing run data;
-  `workflow_execution` stores common worker execution ownership and status.
-- **Context/problem:** Workflow execution is shared across two run models, but
-  business fields and output relationships differ.
-- **Rationale:** **Inference:** separating these records allows shared execution
-  mechanics without merging domain-specific schemas.
-- **Consequences/trade-offs:** `workflow_execution.run_id` is polymorphic and
-  lacks a conventional FK; `(workflow_type, run_id)` uniqueness and repository
-  validation maintain the association.
-- **Status:** Implemented.
-- **Evidence:** `db/models.py`, migration `0001_initial_schema.py`,
-  `repositories/workflow_execution.py`.
+**Current.** Workloads use schema-constrained generation through
+`LLMProvider` and `LLMRegistry`. Provider-specific transport, structured
+response handling and error translation stay in the adapters. Provider and
+model selection use the existing Settings and role mapping. Sharing
+configuration and instrumentation across features is an inferred rationale.
 
-## LLM provider abstraction and role configuration
+Model ranking is explicit. Research company ranking returns a validated
+shortlist with known provenance and has no deterministic ranking fallback.
+Research and Exploration source ranking use a validated full order when
+invoked and original eligible order on their documented fallback paths.
+Contact ranking uses a validated full order or deterministic role priority,
+first-party preference and stable tie-breaks for handled failures.
+Qualification remains a separate deterministic decision. See
+`llm/`, `workflows/research/nodes.py`,
+`services/exploration_source_ranking.py`, `services/engagement_contact_ranking.py`,
+the [LLM configuration matrix](ai-and-integrations.md#llm-configuration-matrix)
+and [ranking and fallback](ai-and-integrations.md#ranking-and-fallback).
 
-- **Decision:** LLM implementations are registered behind provider interfaces
-  and selected/configured through roles/settings.
-- **Context/problem:** Workflow services require model calls but should not
-  hard-code provider clients at each call site.
-- **Rationale:** **Inference:** a registry/role boundary permits configuration
-  and instrumentation to be shared across features.
-- **Consequences/trade-offs:** Provider-specific capabilities and failure
-  behavior still need correct adapter handling; configuration must be kept in
-  environment, not documentation.
-- **Status:** Implemented; exact model/role defaults are configuration-sensitive.
-- **Evidence:** `llm/base.py`, `llm/registry.py`, `llm/roles.py`,
-  `src/virtual_company/llm/openai_provider.py`,
-  `src/virtual_company/llm/anthropic_provider.py`, `config.py`,
-  `tests/llm/`.
+## Shared execution and request-scoped operations
 
-## Deterministic qualification after semantic extraction
+**Current.** Research, Exploration, Engagement Strategy and Contact
+Discovery use the shared TaskIQ/Redis Streams delivery path and
+workflow-specific LangGraph adapters. A Business Run owns domain state and
+results. The technical `workflow_execution` row owns queue and liveness
+state. The unique workflow-type/Run pair and repository validation scope
+that polymorphic association. Reusing the lifecycle while keeping distinct
+domain models is an inferred rationale.
 
-- **Decision:** LLM-assisted extraction produces candidate semantic facts;
-  application logic evaluates criteria and aggregates qualification status.
-- **Context/problem:** Final qualification needs criterion-level reproducible
-  outcomes and must distinguish unsupported evidence from contradiction.
-- **Rationale:** **Verified in implementation behavior, historical intent
-  unverified:** qualification is calculated deterministically by
-  `services/qualification.py`; README describes this separation. No ADR states
-  the original decision history.
-- **Consequences/trade-offs:** Deterministic rules are inspectable, while source
-  interpretation and extraction can still be wrong or incomplete.
-- **Status:** Implemented.
-- **Evidence:** `services/qualification.py`,
-  `services/qualification_evidence_extractor.py`, README “Qualification”,
-  qualification tests.
+Registration commits before publication. The worker claims the record and
+uses its execution UUID for heartbeat, guarded writes and terminal updates.
+Terminal updates synchronize technical and business state. Research and
+Exploration can commit intermediate graph outputs. Strategy and Contact
+Discovery write whole validated result batches in their own transactions
+and finalize later. Kept results can therefore survive terminal failure.
+Obligation generation runs during a definition request, with different
+create and locked-update write boundaries. Outreach runs during a generation
+request, and successful drafts commit per Contact.
 
-## Evidence → Facts → Hypotheses in Exploration
+**Historical scope.** The shared execution design initially covered
+Research and Exploration. Descriptions of two worker types are superseded
+by the current four registrations. See `task_queue/`,
+`repositories/workflow_execution.py`, and
+[transaction and persistence boundaries](workflow-execution.md#transaction-and-persistence-boundaries).
 
-- **Decision:** Exploration persists source-backed Evidence, normalized Facts
-  supported by Evidence, and analytical Hypotheses supported by Facts.
-- **Context/problem:** Preserve provenance from source excerpts through
-  normalized statements to analysis.
-- **Rationale:** **Inference:** separate records and association tables provide
-  traceability and keep interpretation layers distinct. Original rationale is
-  not explicitly recorded.
-- **Consequences/trade-offs:** More relationships must be validated and returned
-  by APIs; traceability does not guarantee that a source or inference is true.
-- **Status:** Implemented.
-- **Evidence:** `db/models.py`, `exploration_fact_evidence`,
-  `exploration_hypothesis_fact`, `services/exploration_fact_*`,
-  `services/exploration_hypothesis_*`, corresponding repositories.
+## Failure isolation and recovery
 
-## Provenance and ownership validation
-
-- **Decision:** Persisted outputs refer to selected company/obligation context;
-  Facts and Hypotheses use explicit supporting-record associations.
-- **Context/problem:** Prevent cross-company or cross-Exploration contamination.
-- **Rationale:** **Verified behavior; historical motivation unverified.** Service
-  and repository validation checks ownership not fully encoded by ordinary
-  single-column foreign keys.
-- **Consequences/trade-offs:** Correctness depends on application checks as well
-  as FK integrity; the schema guide must distinguish these layers.
-- **Status:** Implemented in persistence paths.
-- **Evidence:** `services/exploration_evidence_persistence.py`,
-  `services/exploration_fact_persistence.py`,
-  `services/exploration_hypothesis_persistence.py`, repositories and
-  `tests/api/test_exploration_result_provenance.py`.
-
-## Company selection and qualification semantics
-
-- **Decision:** Exploration Run company selections must come from the chosen
-  completed ResearchRun's persisted qualification snapshot; qualification
-  status itself does not gate eligibility.
-- **Context/problem:** Tie selected companies to a reproducible Research result
-  set without silently restricting selection to only QUALIFIED companies.
-- **Rationale:** **Verified contract in code/docs; why this eligibility rule was
-  chosen historically is unverified.**
-- **Consequences/trade-offs:** An `INSUFFICIENT_EVIDENCE` or
-  `NOT_QUALIFIED` company can still be selected if present in the snapshot.
-- **Status:** Implemented.
-- **Evidence:** `services/exploration.py` (`start_run`),
-  `repositories/research_company_qualification.py`, Exploration run-start tests.
-
-## Frontend result pagination
-
-- **Decision:** Exploration result tabs fetch a company's top-level result
-  collections and paginate client-side at 50 top-level items per page; evidence,
-  facts, and hypotheses have independent page state. Supporting records remain
-  nested under their parent result.
-- **Context/problem:** Present potentially large persisted collections without
-  splitting their supporting provenance across independent API pages.
-- **Rationale:** **Inference:** current client structure retains nested support
-  records while paging top-level arrays; no recorded ADR establishes why this
-  strategy was selected.
-- **Consequences/trade-offs:** Full result arrays are retrieved before local
-  paging, which can increase response/memory size for large runs.
-- **Status:** Implemented in current Exploration result component; recheck when
-  changing response shape.
-- **Evidence:** `frontend/src/features/exploration/components/exploration-run-details-page.tsx`,
-  `frontend/src/features/exploration/api/explorations.ts`, component tests.
-- **Implementation note:** the pagination strategy is a verified fact; the
-  explanation of its original motivation above is an inference, not a recorded
-  historical decision.
-
-## Failure isolation and completion semantics
-
-- **Decision:** Workflow records and business run records transition together
-  under execution ownership; stale work is marked failed by reconciliation.
-- **Context/problem:** Guard duplicate delivery and prevent a worker that lost
-  ownership from finalizing a run.
-- **Rationale:** **Inference from implementation:** ownership-fenced updates and
-  heartbeat supervision are visible; original design history is not.
-- **Consequences/trade-offs:** Stale work becomes terminal failure; no durable
-  graph resume or automatic republish is implemented. Exploration completion
-  does not assert success for every individual search/fetch.
-- **Status:** Implemented as described; recovery behavior is a known limitation.
-- **Evidence:** `task_queue/lifecycle.py`, `reconciliation.py`,
-  `repositories/workflow_execution.py`, README worker notes, Exploration graph
-  branch/finalization logic.
+**Current limitation.** Reconciliation fails eligible stale registered
+work. Pending messages can be redelivered, but claim prevents duplicate
+provider work for already claimed or terminal executions. Stale work has
+no automatic republish or durable graph resume. Worker cancellation paths
+follow adapter-specific transitions. Exploration can complete with
+individual fetch failures. Durable result commits and terminal state convey
+different facts. See `task_queue/lifecycle.py`, `task_queue/reconciliation.py`
+and [retry, redelivery, and stale work](workflow-execution.md#retry-redelivery-and-stale-work).
 
 ## Approved Engagement workflow contract
 
-- **Decision:** Engagement belongs to one Exploration Campaign and consumes
-  selected Exploration company observations and hypotheses. Approved business
-  behavior is maintained in `docs/workflows/engagement-specification.md`; the
-  canonical database definitions are in `docs/database-schema.md`.
-- **Lifecycle:** Strategy Generation is an asynchronous Engagement Run.
-  Individual Strategy approval is a separate operation. Contact Discovery is
-  repeatable asynchronous work. Outreach Generation is synchronous and
-  persists successful drafts per contact.
-- **Constraints:** the data model contains nine Engagement tables; one target
-  per run and a strategy count from 1 through 10 are application-enforced.
-  `ENGAGEMENT_MAX_STRATEGIES` defaults to 5 and controls omitted counts.
-  The ORM and PostgreSQL have a fixed default of 5. Reparenting is allowed
-  when no Runs currently exist. Outreach has a configurable ten-contact maximum, no
-  run/job record, and no sending or delivery tracking. Engagement does not
-  mutate Exploration source records.
-- **Migration:** modify `alembic/versions/0001_initial_schema.py` for the
-  pre-production schema; do not add a new revision or compatibility migration.
-- **Execution lifecycle:** the shared `workflow_execution` record is the
-  technical authority. Contact Discovery business status and timestamps are
-  transactionally synchronized snapshots. `engagement_strategy` and
-  `engagement_contact_discovery` each map to their own business-run model.
-- **Evidence:** `docs/workflows/engagement-specification.md` (approved task
-  contract).
+**Current and approved.** One Engagement Target selects an Exploration
+company observation and its Hypotheses. Strategy Generation proposes
+opportunities. Humans approve or discard individual Strategies. Contact
+Discovery requires approval and usable Target Roles, and can be repeated
+as separate Runs. People assess partially verified Contacts and choose
+which ones to use. Outreach generates editable drafts. FOLLOW_UP uses the
+latest-created saved INITIAL for the exact Contact and channel as context.
+A saved draft establishes no communication event or parent-draft relation.
+The current MVP relies on human review and external communication.
 
-## Deferred work and unverified rationale
+**Superseded description.** Early Engagement work used staged
+implementation milestones, and earlier Follow-up analysis described a
+missing persisted INITIAL lookup. Those reports record the preceding
+implementation state. The approved current contract is in the
+[Engagement specification](workflows/engagement-specification.md), with
+[contextual Follow-up](workflows/engagement-specification.md#contextual-follow-up-generation)
+and the [Engagement schema](database-schema.md#engagement-entities-approved-schema-implemented).
 
-- Engagement approved requirements are
-  recorded in `docs/workflows/engagement-specification.md`; implementation
-  behavior must not be inferred from Exploration where the specification is
-  silent.
-- Durable graph checkpoint/resume, automatic stale-task requeue, and external
-  OTel export are not present in the inspected runtime. They are limitations,
-  not approved roadmap commitments.
-- The repository has no verified historical decision record explaining every
-  design choice above. Inferred rationale is labeled as such rather than
-  presented as prior agreement.
+## Frontend result pagination
+
+**Current.** Exploration Evidence, Fact and Hypothesis collections are
+arrays. The frontend pages each tab locally in sets of 50 top-level
+records, retaining the nested supporting records. This requires fetching
+the full result array for a company. Preserving nested provenance is a
+plausible rationale inferred from the structure. See
+[Exploration journey and result presentation](frontend.md#exploration-journey-and-result-presentation).
+
+## Migration policy
+
+**Current approved pre-release convention.** Approved schema changes may
+be incorporated into
+[the initial Alembic revision](../alembic/versions/0001_initial_schema.py).
+Keep SQLAlchemy models and the baseline consistent. A fresh database applies
+the current baseline. Databases that already recorded the revision as
+applied do not automatically receive edits to it. Compatible-archive restore
+restores the archived schema and Alembic state.
+
+**Historical application.** The Engagement schema was incorporated into
+the baseline under this convention, which remains in effect for the
+current pre-release period.
+
+**Intended after first release.** Apply future schema changes through
+incremental Alembic revisions. See
+[schema initialization](database-schema.md#standard-timestamps-and-database-initialization)
+and [migration procedures](development-and-operations.md#database-initialization-and-migrations).
+
+## Prompt versioning policy
+
+**Current approved pre-release convention.** All 20 active production
+prompt identities remain v1 until the first release. Pre-release
+corrections do not require a version increment. Preserve historical
+telemetry and reports as recorded. A v1 label in an earlier run can refer
+to different prompt text from today's v1.
+
+**After first release.** Prompt evolution must preserve appropriate
+version traceability. The [canonical prompt inventory and policy](ai-and-integrations.md#prompt-inventory-and-versioning)
+owns the identities, version references and source map.

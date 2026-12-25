@@ -1,94 +1,124 @@
 # Project instructions
 
-## Project
+Virtual Company is an AI-assisted, human-supervised business development MVP.
+The backend uses Python 3.12, FastAPI, SQLAlchemy 2.x, PostgreSQL, Alembic and
+`uv`. The Next.js frontend is in `frontend/` and follows
+[frontend/AGENTS.md](frontend/AGENTS.md).
 
-This is an AI-assisted virtual company.
+## Repository boundaries
 
-Backend:
+The backend package is [src/virtual_company](src/virtual_company).
 
-- Python 3.12
-- FastAPI
-- SQLAlchemy 2.x
-- PostgreSQL
-- Alembic
-- uv for dependency management
+- `api/` owns HTTP routes, schemas and dependency wiring. Keep business
+  logic in `services/` and domain contracts in `domain/`, independent of
+  FastAPI.
+- `repositories/` owns async SQLAlchemy database access. `db/` defines
+  declarative models and sessions.
+- `workflows/` owns LangGraph graphs, nodes and prompts. `task_queue/`
+  owns worker delivery, adapters and lifecycle. Follow the
+  [dispatch and request boundaries](docs/workflow-execution.md#components-and-dispatch)
+  and [transaction boundaries](docs/workflow-execution.md#transaction-and-persistence-boundaries).
+- The frontend uses feature clients through a server-side proxy. See
+  [Frontend](docs/frontend.md) for the route and state conventions.
 
-## Architecture
+Use Python type hints, prefer dataclasses or Pydantic models for DTOs,
+and keep functions focused.
 
-Use layered architecture:
+## Configuration, integrations and prompts
 
-src/
-api/
-domain/
-services/
-repositories/
-db/
+Use the provider-independent interfaces and existing operation-specific
+roles and Settings. `src/virtual_company/config.py` defines defaults,
+`src/virtual_company/llm/registry.py` resolves role configuration, and
+[.env.example](.env.example) provides public setup values. See
+[configuration precedence](docs/ai-and-integrations.md#configuration-precedence),
+the [LLM configuration matrix](docs/ai-and-integrations.md#llm-configuration-matrix)
+and [operational configuration](docs/development-and-operations.md#operational-configuration).
 
-Domain logic must not depend on FastAPI.
+Use the model for semantic judgments where the operation calls for them.
+Application code enforces deterministic shape, grounding checks,
+provenance and ownership and computes Research qualification.
+Preserve operation-specific ranking and fallback boundaries.
+Prompt definitions are in `src/virtual_company/workflows/*/prompts.py`.
+Keep active production prompts at v1 before the first release.
+Pre-release corrections require no version increment. Preserve historical
+reports and recorded telemetry. After release, preserve appropriate
+version traceability. See [prompt inventory and versioning](docs/ai-and-integrations.md#prompt-inventory-and-versioning).
 
-Database access must go through SQLAlchemy repositories.
+## Persistence and verification
 
-## Database
+Use SQLAlchemy declarative models and Alembic for schema changes. Use UUID
+primary keys unless the specification says otherwise and PostgreSQL
+TIMESTAMPTZ for timestamps. Use raw SQL only where necessary.
 
-Database design is documented in:
-docs/database-schema.md
+Approved pre-release schema changes may be incorporated into
+`alembic/versions/0001_initial_schema.py`. Keep the ORM and baseline
+consistent. Already initialized databases do not automatically apply
+baseline edits. The intended post-release path uses incremental revisions.
+See [Database schema](docs/database-schema.md) and
+[Migration policy](docs/architecture-decisions.md#migration-policy).
 
-When modifying persistence:
+Choose verification proportional to the change. Use relevant offline
+tests for implementation and static source, link and diff checks for
+documentation-only changes. `uv run pytest` is the backend suite entry
+point. Exclude infrastructure-backed tests unless authorized, even
+when the environment is already configured. PostgreSQL
+integration cases require `ENGAGEMENT_TEST_DATABASE_URL` for a fresh,
+empty, disposable asyncpg database. Verify migrations there only when
+explicitly authorized and in scope. Distinguish executed, skipped and
+inspected tests. See [testing and coverage](docs/development-and-operations.md#testing-and-coverage)
+and [operations](docs/development-and-operations.md).
 
-- use SQLAlchemy declarative models
-- create Alembic migrations
-- do not use raw SQL unless necessary
-- use UUID primary keys unless the specification says otherwise
-- use PostgreSQL TIMESTAMPTZ for timestamps
+## Working rules and context recovery
 
-## Coding conventions
+Before implementing a feature, inspect the existing code, tests and relevant
+documentation, explain the proposed changes, implement the smallest coherent
+change, and verify it. Keep unrelated parts of the application out of the
+change. Update canonical docs when behavior, data contracts or operational
+semantics change.
 
-- Python type hints everywhere
-- Prefer dataclasses / Pydantic models for DTOs
-- Avoid large functions
-- Keep business logic outside API handlers
-- Use async database access
+[The documentation index](docs/README.md) owns canonical paths. For
+**Full Context Recovery**, read this file, the index, every canonical guide
+including Research, Exploration and Engagement, and the frontend agent
+instructions. Verify implementation details against the source maps and
+mark unknowns as unverified.
 
-## Tests
+For **Task-Specific Context**, read this file, the index,
+[Overview](docs/overview.md) and [Architecture](docs/architecture.md), then
+follow the relevant task path and source references. Use historical reports
+as point-in-time evidence.
 
-After modifications run:
+## Scope and authorization
 
-uv run pytest
+Preserve pre-existing user changes and work only within the task's
+authorization. Approved policy and explicit task constraints govern
+changes and permissions. Verify implementation claims against current
+source and configuration, applicable agent instructions, canonical docs
+and relevant test contracts. Use historical reports as point-in-time
+evidence. Flag divergences for review.
 
-For schema changes also verify:
+Require explicit task authorization for database connections, disposable
+database setup, container startup or restart, migrations or schema
+changes applied to a database, live workflow runs, paid provider calls,
+external searches and retrieval. Use the authorized evidence read-only
+when investigating existing runs unless mutation is separately authorized.
+Do not create a new Run to investigate an existing one. Unavailable
+runtime infrastructure does not block static work that meets the task's
+acceptance criteria. A Skill or a command in a guide grants no authority.
 
-uv run alembic upgrade head
+## Repository Skills and reports
 
-## Working rules
+Repository-local procedure files are under `.agents/skills/<name>/SKILL.md`.
+Use a relevant Skill based on the requested deliverable when the client
+offers Skill discovery. A task may also name a Skill explicitly. Open
+only the canonical references needed for the task. Applicable nested
+instructions still govern their subtree, including frontend framework
+guidance. These rules apply regardless of Skill selection.
 
-Before implementing a feature:
+For implementation, audit, corrective, diagnostic, evaluation and
+documentation tasks, produce a named Markdown report when requested by
+the task. Use the specified filename at the repository root unless
+another location is explicitly provided.
 
-1. inspect the existing code
-2. inspect relevant files under docs/
-3. explain the proposed changes
-4. implement the smallest coherent change
-5. run tests
-
-Do not redesign unrelated parts of the application.
-
-## Agent Documentation and Context Recovery
-
-Canonical project documentation is indexed in `docs/README.md`. For a new
-conversation with no project context, use **Full Context Recovery**: read this
-file, `docs/README.md`, every canonical document linked there (including both
-workflow guides), and `frontend/AGENTS.md`; then verify implementation details
-against the referenced source. You should be able to explain the product,
-current status, architecture, workflows, data relationships, integrations, and
-recorded decisions without relying on prior chat history. Mark unknown or
-unverified details as such instead of guessing.
-
-For a regular task, use **Task-Specific Context**: read this file,
-`docs/README.md`, `docs/overview.md`, and `docs/architecture.md`, then follow
-the relevant path in the index. Before changing implementation, inspect its
-source and tests. Update canonical docs when behavior, data contracts, or
-operational semantics change.
-
-Task reading paths are maintained in `docs/README.md`: Research,
-Exploration, shared workflow execution, database/persistence, frontend,
-LLM/integrations, and infrastructure/operations. Frontend changes also follow
-`frontend/AGENTS.md`.
+Keep the report proportional to the task, cite the evidence, and state
+verification performed, remaining limitations and scope. Preserve
+historical reports and recorded telemetry.

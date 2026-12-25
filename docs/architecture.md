@@ -2,156 +2,219 @@
 
 ## Runtime components
 
-The application has a browser frontend, FastAPI backend, PostgreSQL database,
-Redis Streams broker, TaskIQ worker, and external model/search/fetch
-integrations. The backend's service/repository split and asynchronous SQLAlchemy
-access are described by root `AGENTS.md` and reflected in the main feature code.
+The Next.js frontend uses App Router pages and a same-origin server proxy.
+FastAPI exposes the application API. App and worker processes share the
+backend package, use async SQLAlchemy repositories, and connect to the
+same PostgreSQL database. TaskIQ transports work over Redis Streams.
+LangGraph orchestrates workflow-specific stages in the worker.
 
 ```mermaid
 flowchart LR
-  Browser[Next.js browser UI] --> Proxy[Same-origin backend proxy]
-  Proxy --> API[FastAPI app]
-  API --> Services[Application services]
-  Services --> Repos[SQLAlchemy repositories]
-  Repos --> DB[(PostgreSQL)]
-  API --> Dispatch[TaskIQ dispatcher]
-  Dispatch --> Redis[(Redis Streams)]
-  Redis --> Worker[TaskIQ worker]
-  Worker --> Adapter[Workflow adapter]
-  Adapter --> Graph[LangGraph workflow]
-  Graph --> Services
-  Graph --> LLM[LLM provider registry]
-  Graph --> Search[Web search adapters]
-  Graph --> Fetch[HTTP page fetching]
-  Worker --> DB
+  Browser["Next.js browser UI"] --> Proxy["Next.js server proxy"]
+  Proxy --> API["FastAPI app"]
+  API --> AppSvc["Request services"]
+  AppSvc --> Repo["Async SQLAlchemy repositories"]
+  Repo --> DB[("PostgreSQL")]
+  API -->|"Research and Exploration publication"| Publisher["TaskIQ publisher"]
+  AppSvc -->|"Strategy and Discovery publication"| Publisher
+  Publisher -->|"IDs after registration commit"| Redis[("Redis Streams")]
+  Redis --> Worker["TaskIQ worker"]
+  Worker --> Adapter["Dispatcher, adapters and lifecycle"]
+  Adapter -->|"Claim, heartbeat and finalize"| Repo
+  Adapter --> Graph["LangGraph"]
+  Graph --> WorkerSvc["Workflow nodes and services"]
+  WorkerSvc -->|"Guarded result writes"| Repo
+  AppSvc -->|"Obligations and Outreach"| LLM["LLM roles and provider adapters"]
+  WorkerSvc --> LLM
+  WorkerSvc --> Search["Tavily or Exa search"]
+  WorkerSvc --> Fetch["HTTPX page retrieval"]
+  API -->|"Requests, publication and reconciliation"| Telemetry["Process logs, traces and metrics"]
+  Worker -->|"Execution and graph activity"| Telemetry
+  LLM -->|"Logical calls and available provider usage"| Telemetry
+  Search --> Telemetry
+  Fetch --> Telemetry
+  Telemetry -.->|"Eligible observations when configured"| Langfuse["Langfuse"]
 ```
 
-Redis transports task messages; PostgreSQL stores business data and the
-authoritative workflow execution ownership/status row. Do not treat queue
-delivery as durable workflow state. See [Workflow execution](workflow-execution.md).
+Redis carries the task message. PostgreSQL stores business data and durable
+technical execution state. The Next.js server reads `BACKEND_API_URL` and
+proxies browser calls through `/api/backend`. TanStack Query handles result
+caches, polling and mutation invalidation. See [Frontend](frontend.md).
 
-## Backend boundaries
+## Backend boundaries and API entry points
 
-- `src/virtual_company/main.py` creates the FastAPI application, registers
-  routers, and controls lifespan startup/shutdown.
-- `src/virtual_company/api/` defines HTTP routes, request/response schemas, and
-  dependency wiring. `dependencies.py` supplies sessions and service/provider
-  dependencies. `workflows.py` exposes compact cross-workflow availability
-  through `WorkflowAvailabilityService`; its repository evaluates bounded
-  `EXISTS` predicates rather than loading workflow history.
-- `src/virtual_company/services/` coordinates business operations and
-  validation; workflow-specific orchestration is in `workflows/`.
-- `src/virtual_company/repositories/` contains SQLAlchemy persistence access.
-- `src/virtual_company/db/` defines declarative models and session/base setup.
-- `src/virtual_company/domain/` holds domain vocabulary/status concepts and
-  should not depend on FastAPI per root instructions.
-- `src/virtual_company/workflows/` contains LangGraph state, nodes, and graph
-  construction. Nodes call services/integration abstractions and persist
-  through repositories/services.
+[Application wiring](../src/virtual_company/main.py) registers six routers
+under `/api/v1` for Campaigns, Research Runs, Research Companies,
+Explorations, Engagements and workflow availability. The separate
+`/health` route reports API liveness. API modules own HTTP contracts and
+error mapping. Dependency wiring provides sessions and services.
+The availability service uses bounded existence queries for creation gates.
 
-The intended request path is API → service → repository → database. The worker
-path is TaskIQ task → workflow adapter → configured LangGraph workflow → nodes
-and services → repositories/database.
-
-Engagement Phase 4A adds a callable Strategy generation service at
-`src/virtual_company/services/engagement_strategy_generation.py`. It reads
-persisted Target and Exploration context, calls the configured structured LLM
-provider, validates output, and delegates atomic persistence to the existing
-Engagement service. The Engagement service owns Run validation and persistence,
-registers the execution in that transaction, commits, then publishes the
-identifier-only task. It classifies definitive and ambiguous publication
-failures and compensates a definitively rejected queued execution. The
-Engagement adapter invokes the generation service through a two-node LangGraph
-under the shared worker lifecycle.
-See [Engagement Strategy integration](workflow-execution.md#engagement-strategy-integration).
-Contact Discovery uses the same worker lifecycle to invoke the existing Phase
-6A engine through a small LangGraph, with no duplicate provider or persistence
-path. See [Contact Discovery execution](workflow-execution.md#engagement-contact-discovery-integration).
-
-Engagement HTTP handlers convert request DTOs, invoke application services,
-map application errors to HTTP responses, and convert typed service results
-to public response models. The handlers do not commit request sessions,
-publish tasks, validate the nested Campaign → Run → Strategy → Contact
-Discovery Run hierarchy, or assemble Run history/detail projections.
-`EngagementService` returns typed Campaign, Run history, and Run detail
-projections; its repositories own page queries, aggregate SQL, and eager
-loading scoped to those projection needs. Missing persisted source or target
-relationships raise an application integrity error rather than generating
-placeholder provenance. The small Strategy response mapper serializes an
-already loaded Strategy and its eagerly loaded, deterministically ordered
-Hypothesis associations.
-
-`EngagementContactService` performs scoped nested ownership checks, owns
-Outreach Draft update/delete transactions, and coordinates Contact Discovery
-execution registration, post-commit publication, compensation and its typed
-execution result. The HTTP route only sets the polling `Location` header and
-converts that result to the response model.
-`EngagementOutreachGenerationService`
-validates the complete batch and prepares prompt context in a short transaction,
-calls providers outside transactions, persists each successful Draft in its
-own transaction, and returns ordered typed Draft and failure results. The
-router maps that result into the HTTP response; it does not reload Drafts or
-assemble counts and partial-failure collections.
-
-## Application and API entry points
-
-`src/virtual_company/main.py` includes route modules from `src/virtual_company/api/`:
-`campaigns.py`, `engagements.py`, `explorations.py`, `research_companies.py`, and
-`research_runs.py`, plus health handling. API paths are versioned under
-`/api/v1`; inspect route decorators and API schemas for exact request/response
-contracts. No authentication/authorization dependency was identified in these
-route modules or app wiring; this observation does not cover infrastructure
-controls outside the repository.
+Business validation and orchestration live in `services/` and graph nodes
+under `workflows/`, within [the backend package](../src/virtual_company).
+`domain/` holds domain contracts independent of FastAPI. `repositories/`
+owns SQLAlchemy queries and writes, and `db/` defines declarative models,
+the base and session setup. Engagement services enforce nested ownership
+and assemble typed projections. Repositories handle scoped queries,
+ordering and eager loading. HTTP handlers serialize those projections and
+set endpoint-specific response metadata, such as Contact Discovery's
+polling `Location`. The inspected API wiring contains no route-level
+authentication dependency. Infrastructure controls are unverified here.
 
 ## Background execution
 
-`src/virtual_company/task_queue/` implements broker setup, dispatch, task entry,
-workflow adapters, heartbeats, terminal transitions, and stale-run
-reconciliation. `src/virtual_company/repositories/workflow_execution.py`
-coordinates the shared `workflow_execution` row with the corresponding
-Research, Exploration, or Engagement Run. The worker invokes the registered LangGraph
-graph. Exact claim, duplicate-delivery, and recovery behavior is documented in
-[Workflow execution](workflow-execution.md).
+| Technical workflow type | Business Run | Registration and publication |
+|---|---|---|
+| `research` | Research Run | The service seals the Campaign and commits the Run and execution. The Campaign route publishes. |
+| `exploration` | Exploration Run | A saved READY Run can be executed separately. The service commits the QUEUED transition and registration. The execute route publishes. |
+| `engagement_strategy` | Engagement Run | The Engagement service validates and commits the Run, its one Target, selected Hypothesis links and registration, then publishes. |
+| `engagement_contact_discovery` | Contact Discovery Run | Creation saves an unscheduled QUEUED business record. On explicit execute, the Contact service locks and validates it, commits the registration, then publishes. |
 
-## Research to Exploration data flow
+The shared dispatcher selects an adapter. Claim atomically changes an
+eligible execution and business Run to RUNNING. Strategy claim also updates
+the Target. The execution UUID fences heartbeat, guarded result writes and
+terminal updates. Workers that cannot claim skip provider work. Guarded
+writes hold the live execution lock through their write transaction.
+
+Publication follows the database commit. Definitive rejection can trigger
+guarded failure compensation while still queued. Ambiguous publication can
+leave a durable execution eligible for delivery or reconciliation. Terminal
+finalization writes the technical and business status together in a separate
+transaction from graph result writes. Research can commit company
+memberships, Evidence, qualification snapshots and counts during the graph.
+Exploration commits Evidence, Facts and Hypotheses in separate stages.
+Strategy Generation and Contact Discovery each commit a validated result
+batch under execution and domain locks. Earlier result commits can survive
+terminal failure.
+
+Technical `started_at` marks worker claim. Research initializes business
+start time at Run creation and Exploration at READY row creation. Claim
+replaces both pre-claim start values. Engagement Run, Target and Discovery Run
+start times are null before claim. Use technical timestamps for worker
+duration.
+
+Running-worker cancellation is adapter-specific. Research reports FAILED
+on cancellation while owned. The other three workers can record CANCELLED
+while owned. The API has no public cancel action. App-side reconciliation,
+when enabled, fails eligible stale queued or running executions and
+updates applicable nonterminal business state. Redis redelivery can
+deliver a message again. Only a still-QUEUED execution can be claimed.
+Recovery has no durable graph resume or automatic republish.
+
+See the [shared workflow lifecycle](workflow-execution.md#shared-workflow-lifecycle)
+and [transaction and persistence boundaries](workflow-execution.md#transaction-and-persistence-boundaries).
+
+## Request-scoped provider operations
+
+**Exploration obligation generation** happens in definition create or update.
+Create closes the eligibility read transaction before generation and then saves
+the definition and obligations. An update that regenerates obligations calls
+the provider while holding the definition lock in the update transaction.
+See [Exploration definitions](workflows/exploration.md#purpose-and-definition).
+
+**Outreach draft generation** handles one format and message type per HTTP
+batch. It validates nested Campaign, Engagement Run, Strategy, Discovery
+Run and Contact ownership up front. The approved Strategy and completed
+Discovery Run gate generation. Context preparation reads the current
+saved INITIAL for each exact Contact and channel when generating
+FOLLOW_UP. The newest creation time wins, with descending draft ID for
+ties. Both types use the shared Outreach prompt. Each eligible Contact
+has one logical generation call under a concurrency limit, outside write
+transactions. Successful drafts commit individually. A valid response can
+contain both drafts and per-Contact failures, or only failures.
+
+Outreach uses no TaskIQ task or technical execution row. The saved draft
+belongs to the Contact. INITIAL lookup supplies context without a persisted
+parent-draft relationship. People inspect, edit and copy drafts for external
+use. Sending, delivery/read tracking, reply processing and conversation
+synchronization are outside this architecture. See
+[Initial Outreach](workflows/engagement-specification.md#initial-outreach-generation)
+and [contextual Follow-up](workflows/engagement-specification.md#contextual-follow-up-generation).
+
+## Research, Exploration and Engagement data flow
 
 ```mermaid
 flowchart TD
-  Campaign --> ResearchRun
-  ResearchRun --> Company[ResearchCompany records]
-  ResearchRun --> Qualification[Qualification snapshot per company]
-  Qualification -. eligibility checked by application .-> Selected[ExplorationCompany snapshot]
-  Exploration --> Obligation[ExplorationObligation]
-  Selected --> Evidence[ExplorationEvidence]
-  Obligation -. application-validated association .-> Evidence
-  Evidence --> Fact[ExplorationFact]
-  Fact -. association table .-> Evidence
-  Fact --> Hypothesis[ExplorationHypothesis]
+  Campaign["Research Campaign"] -->|"Owns"| ResearchRun["Research Run"]
+  Campaign -->|"Owns"| Membership["Campaign Target"]
+  Membership -->|"References"| Company["Research Company"]
+  ResearchRun -->|"Owns per-company result"| Qualification["Qualification snapshot"]
+  Qualification -->|"References"| Company
+  Company -->|"Owns"| ResearchEvidence["Research Evidence"]
+  ResearchRun -->|"Optional Run attribution"| ResearchEvidence
+  ResearchEvidence -.->|"Supports decision"| Qualification
+  ResearchRun -->|"Source Run for"| ExplorationRun["Exploration Run"]
+  Exploration["Exploration definition"] -->|"Owns"| ExplorationRun
+  Exploration -->|"Owns"| Obligation["Research Obligation"]
+  ExplorationRun -->|"Owns"| Selected["Exploration company observation"]
+  Selected -->|"References"| Company
+  Qualification -.->|"Selection membership checked by service"| Selected
+  Selected -->|"Owns"| Evidence["Exploration Evidence"]
+  Obligation -->|"Motivates"| Evidence
+  Selected -->|"Owns"| Fact["Fact"]
+  Selected -->|"Owns"| Hypothesis["Hypothesis"]
+  Evidence -->|"Supports through association"| Fact
+  Fact -->|"Supports through association"| Hypothesis
+  Exploration -->|"Owns"| Engagement["Engagement Campaign"]
+  Engagement -->|"Owns"| EngagementRun["Engagement Run"]
+  EngagementRun -->|"Owns in MVP"| Target["One Engagement Target"]
+  Selected -->|"Referenced by"| Target
+  Hypothesis -->|"Selected through association"| Target
+  Target -->|"Owns"| Strategy["Strategy"]
+  Hypothesis -->|"Supports through association"| Strategy
+  Strategy -->|"Owns"| Discovery["Contact Discovery Run"]
+  Review["Individual human Strategy approval"] -.->|"Approval and usable roles gate creation and execute"| Discovery
+  Discovery -->|"Owns"| Contact["Contact"]
+  Contact -->|"Owns"| Draft["Outreach Draft"]
+  Selection["Human contact selection"] -.->|"Completed Discovery and approved Strategy gate generation"| Draft
 ```
 
-Solid arrows describe persisted ownership/association or derivation, while
-dotted arrows include application-level validation/eligibility. In particular,
-ResearchRun-to-qualification membership is represented by rows with foreign
-keys; selection eligibility is checked in application code. Exploration
-Evidence points to an ExplorationCompany and an ExplorationObligation, but the
-database does not encode the shared-Exploration check as a composite foreign
-key. Fact↔Evidence and Hypothesis↔Fact are many-to-many association tables.
-See [Database schema](database-schema.md).
+Solid lines show persisted ownership, references and supporting-record
+associations. Dotted lines show application-level support or eligibility
+checks. Exploration validates that the selected company and obligation
+share the intended definition. Engagement checks that selected Hypotheses
+belong to the exact company observation. A separate technical execution
+record uses the workflow type and business Run ID, with no conventional
+polymorphic foreign key. See the [database schema](database-schema.md)
+for precise relationships, constraints and indexes.
 
-## Frontend/backend communication
+## AI architecture
 
-The frontend is under `frontend/`, with App Router pages in
-`frontend/src/app/`, feature-owned APIs/components under
-`frontend/src/features/`, and shared transport in `frontend/src/lib/api/`.
-Browser calls use a same-origin `/api/backend` proxy; server-only
-`BACKEND_API_URL` points to the backend. TanStack Query handles fetch/cache,
-status polling, and invalidation. Details are in [Frontend](frontend.md).
+Services call the provider-independent structured generation interface and
+resolve operation-specific roles through the registry and Settings. Prompt
+identities identify operations for telemetry. Schema parsing and
+deterministic checks constrain output shape, allowed references, local
+excerpt grounding and record ownership. The model interprets subject
+attribution, relevance, semantic facts and commercial fit. Research then
+evaluates qualification criteria deterministically. Evidence presence
+alone may leave a criterion unresolved.
 
-## External boundaries and deployment
+Research company ranking selects a bounded shortlist. Research and
+Exploration source ranking require the candidate permutation and fall back
+to eligible input order on documented failures. Contact ranking requires
+a full permutation and can use deterministic ordering before persistence.
+Each operation builds bounded context from its inputs and relevant
+supporting records. Retrieved text and saved drafts are treated as data.
+See [LLM configuration](ai-and-integrations.md#llm-configuration-matrix),
+[prompt identities](ai-and-integrations.md#prompt-inventory-and-versioning),
+[ranking and fallback](ai-and-integrations.md#ranking-and-fallback), and
+[search and page retrieval](ai-and-integrations.md#search-and-page-retrieval).
 
-Provider interfaces and implementations are under `src/virtual_company/llm/`
-and `tools/`. Search providers include Exa and Tavily; page retrieval uses an
-HTTPX-backed fetcher with configured limits and URL/network validation. The
-Compose stack is defined in `docker-compose.yml`; see
-[AI and integrations](ai-and-integrations.md) and
-[Development and operations](development-and-operations.md).
+## Observability architecture
+
+The API emits request, publication, reconciliation and request-scoped
+operation events. The worker emits claim, lifecycle and graph events.
+Provider activity is recorded where it runs. Business Run and technical
+execution IDs correlate worker activity. Provider metadata can also
+include logical call, prompt identity/version and available usage. A logical
+LLM call can contain several provider request attempts. Diagnostics include
+ranking fallback, retrieval funnels and metadata-only INITIAL-to-FOLLOW_UP
+correlation. Both app and worker logs feed Research reports.
+
+OpenTelemetry instruments both processes. The application configures no
+general collector exporter or metric reader. Langfuse export depends on
+OTel initialization, separate enablement and configuration, successful
+export and retention. Local log retention is separate. See
+[AI usage and cost accounting](ai-and-integrations.md#ai-usage-and-cost-accounting)
+and [telemetry collection](development-and-operations.md#observability-and-telemetry-collection)
+for capture boundaries and operating procedures.

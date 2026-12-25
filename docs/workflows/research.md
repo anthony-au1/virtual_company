@@ -93,8 +93,9 @@ Investigation stops for a company when no criterion remains unresolved,
 when an alternative strategy makes no progress on the same unresolved
 criteria, or at the configured round limit. Discovery reuse precedes
 company-search rounds. `COMPANY_RESEARCH_MAX_INVESTIGATION_ROUNDS` defaults
-to 2 and accepts 0–10. The two success-target names above are the active
-settings. The public example still uses older names for these targets.
+to 2 and accepts 0–10. The public `.env.example` uses both success-target
+names above. Local environment files copied from an older template may
+still need the obsolete fetch settings renamed.
 
 ### Research qualification
 

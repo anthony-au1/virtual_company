@@ -2,96 +2,54 @@
 
 ## Purpose
 
-Virtual Company is an AI-assisted application for discovering companies and
-turning public-source research into evidence-backed qualification and
-business-context-specific analysis. It combines a browser workflow with a
-FastAPI backend, persisted research records, and background execution.
+Virtual Company helps people develop business opportunities from public-source
+company research. It progresses from Campaign qualification to contextual
+Exploration, then to a proposed commercial Strategy, Contact Discovery and
+editable outreach drafts. People choose inputs at each handoff, approve
+individual Strategies and review drafts before external use.
 
-The implemented workflows address two related tasks: identify companies that
-match a configured campaign, then investigate selected companies against
-questions derived from a business context. The application does not establish
-that public-source claims are complete or independently verified; see the
-workflow guides for validation boundaries.
+## End-to-end workflow
 
-## Product language and core concepts
+| Step | What happens |
+|---|---|
+| 1. Campaign and Research Definition | Create a Campaign with criteria such as market, industry, keywords and company size, a qualified-company target, and a cap on investigation. The first Research Run seals the definition. |
+| 2. Research execution | Start a background Research Run for the Campaign. |
+| 3. Discovery and qualification | Research ranks candidates, investigates selected companies, collects Evidence and evaluates the Campaign criteria. Run results retain company-level qualification snapshots and supporting Evidence references. Evidence can be present yet insufficient to decide a criterion. |
+| 4. Exploration Definition and company selection | Define a Business Context and review the shared obligations generated from it. Creating a definition requires at least one QUALIFIED snapshot in any completed Research Run. For a particular Exploration Run, select one completed Research Run and one or more of its companies with snapshots, of any qualification status. Save the selection and execute when ready. |
+| 5. Evidence, Facts and Hypotheses | Exploration investigates the selected company against the obligations. Evidence records sourced claims, Facts normalize supported statements, and Hypotheses are interpretations supported by Facts. The links let people inspect the supporting chain. |
+| 6. Strategy Generation | Create an Engagement Campaign linked to an eligible Exploration definition. For each Engagement Run, select one company observation from a completed Run of that Exploration and at least one Hypothesis belonging to that observation. The background task proposes Strategies for mutual value using the selected Hypotheses, their support and the Business Context. |
+| 7. Human Strategy approval | Inspect proposed Strategies, including their reasoning, support and Target Roles. Approve or discard them individually. An approved Strategy needs at least one usable Target Role before Contact Discovery can start. |
+| 8. Contact Discovery | Create a Discovery Run for the approved Strategy and execute it separately. The worker searches public sources for relevant Contacts, grounds findings and persists the ordered results. |
+| 9. Human contact selection | Review the sources and select Contacts from a completed Discovery Run. Partial verification describes source grounding. Current employment, identity and channel deliverability still require judgment. |
+| 10. Initial Outreach Generation | Generate editable INITIAL Email or LinkedIn drafts for selected Contacts under the approved Strategy. The format can be chosen when the corresponding address or profile is unavailable. |
+| 11. Contextual Follow-up Generation | Choose FOLLOW_UP to generate a continuation using the current saved content of the latest-created INITIAL for each exact Contact and channel. Contacts without a matching INITIAL fail individually. Eligible Contacts can still produce drafts. |
+| 12. Human review and external use | Inspect, edit and copy drafts as needed. Actual communication takes place outside the application. Saved drafts establish generation context only. |
 
-- **Campaign:** reusable Research configuration: company discovery criteria,
-  target count, and research cap.
-- **Research Run:** one execution of a Campaign, with discovered companies,
-  source-backed Research Evidence, and qualification snapshots.
-- **Research Company:** persisted company profile that can be selected by later
-  Exploration runs.
-- **Exploration:** named definition with Business Context and a generated set
-  of Research Obligations.
-- **Research Obligation:** a shared question/condition to investigate for each
-  selected company in an Exploration Run.
-- **Exploration Run:** one execution tied to one completed Research Run and a
-  snapshot of selected companies.
-- **Exploration Evidence:** source-backed claim associated with a selected
-  company and obligation.
-- **Fact:** normalized company statement linked to supporting Exploration
-  Evidence.
-- **Hypothesis:** analytical statement linked to supporting Facts; it is not a
-  verified fact.
+## Progression and evidence boundaries
 
-The product name used in current documentation is **Virtual Company**.
+Each workflow retains its own Runs and outputs. Exploration uses the selected
+Research result set and retains its own company observations. Engagement
+uses those observations and their Hypotheses as source records. Its Run ends
+with Strategy Generation. Approval, Discovery and Outreach are subsequent
+actions. A valid empty result, such as no eligible Hypotheses, no Strategies
+or no Contacts, can stop progression without a workflow failure.
 
-## Conceptual sequence and implementation status
+The current functionality is a human-supervised MVP. Sending, delivery and
+read tracking, reply processing, and conversation synchronization are
+outside the implemented application. Operational preparation, deployment
+readiness and commercial validation remain separate from functional acceptance.
+See [Project status](project-status.md).
 
-```text
-Research → Exploration → Engagement
-```
+## Workflow references
 
-| Workflow    | Status                                               | Implemented boundary                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-|-------------|------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
-| Research    | Implemented                                          | Campaign discovery and investigation, Evidence persistence, qualification evidence extraction, deterministic qualification, run results.                                                                                                                                                                                                                                                                                                                                  |
-| Exploration | Implemented                                          | Business Context and obligation generation, selected-company runs, company-by-obligation research, Evidence, Facts, Hypotheses, and results. A terminal completed status does not certify that every external fetch succeeded or that every generated claim was independently verified.                                                                                                                                                                                   |
-| Engagement  | Implemented MVP                                      | Campaign and Run management, asynchronous Strategy generation and review, explicit Contact Discovery, and synchronous Outreach Draft generation and editing are available through the API and frontend. See the [Engagement Workflow Specification](workflows/engagement-specification.md) and [Database schema](database-schema.md#engagement-entities-approved-schema-implemented). |
-
-Research feeds Exploration through persisted ResearchRun and qualification
-results. Exploration creates its own run-scoped company associations and
-derived records; it does not revise Research output. The approved Engagement
-contract extends the conceptual sequence by consuming selected Exploration
-company observations and hypotheses without changing them. Engagement
-generation uses those persisted observations, selected hypotheses, and their
-supporting Exploration context to create proposed Strategies in a background
-Run.
-
-## Main user journeys
-
-### Research
-
-1. Create or edit a Campaign with company criteria and research limits.
-2. Start a Research Run; it is queued for background work.
-3. The workflow discovers and investigates companies, persists source-backed
-   Evidence, and computes qualification snapshots.
-4. View run status and result summaries, including each company's qualification
-   and criterion-level reasoning/evidence references.
-
-See [Research Workflow](workflows/research.md) and
-[Frontend](frontend.md) for verified API and UI routes.
-
-### Exploration
-
-1. Create an Exploration with a name and Business Context; obligations are
-   generated and saved with the definition.
-2. Start a Run by selecting a completed Research Run and companies belonging
-   to its persisted qualification snapshot.
-3. Save the run in READY state, then either leave it for later or use Save &
-   Execute to queue it.
-4. The workflow investigates each selected company against each obligation and
-   persists Evidence, Facts, and Hypotheses.
-5. View run status and the per-company result tabs.
-
-The actual distinction between saving and execution, eligible statuses, and
-failure outcomes is described in [Exploration](workflows/exploration.md).
-
-## Inputs and outputs at a glance
-
-| Workflow    | Principal input                                                                               | Principal persisted output                                                                                                       |
-|-------------|-----------------------------------------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
-| Research    | Campaign criteria and limits                                                                  | ResearchRun, ResearchCompany, ResearchEvidence, and per-run/company qualification snapshots.                                     |
-| Exploration | Exploration Business Context/obligations plus selected companies from a completed ResearchRun | ExplorationRun and selected-company associations, Exploration Evidence, Facts, Hypotheses, and explicit supporting-record links. |
-
-For schema details, see [Database schema](database-schema.md). For background
-execution, see [Workflow execution](workflow-execution.md).
+- [Research](workflows/research.md) covers investigation,
+  [qualification](workflows/research.md#research-qualification) and Run results.
+- [Exploration](workflows/exploration.md) covers selection and
+  [Evidence, Facts and Hypotheses](workflows/exploration.md#evidence-facts-hypotheses-and-traceability).
+- [Engagement](workflows/engagement-specification.md) covers
+  [Strategy approval](workflows/engagement-specification.md#strategy-review-and-approval),
+  [Contact Discovery](workflows/engagement-specification.md#contact-discovery),
+  [INITIAL](workflows/engagement-specification.md#initial-outreach-generation) and
+  [contextual FOLLOW_UP](workflows/engagement-specification.md#contextual-follow-up-generation).
+- [Frontend journeys](frontend.md) and [architecture](architecture.md) explain
+  the interface and runtime boundaries.
