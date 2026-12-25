@@ -2,176 +2,362 @@
 
 ## LLM abstraction and configuration
 
-Provider interfaces and implementations are under `src/virtual_company/llm/`.
-The repository includes OpenAI and Anthropic providers, provider registry,
-role configuration, prompt utilities, instrumentation, and usage accounting.
-`src/virtual_company/config.py` defines configuration; model and role defaults
-can vary by environment. Never copy `.env` contents or credentials into docs,
-logs, examples, or generated reports.
+Workflows and services request schema-constrained output through
+`LLMProvider.generate_structured`. The inputs are a system prompt, a user
+prompt and a Pydantic response model. `LLMRegistry.for_role` selects and
+constructs the OpenAI or Anthropic implementation for an `LLMRole`.
+`InstrumentedLLMProvider` adds correlation, operation timing and optional
+capture at the call boundary. Application services validate the result
+before using it. Provider code, role definitions and usage reporting live
+in `src/virtual_company/llm/`.
 
-Workflow prompt definitions are in `workflows/research/prompts.py` and
-`workflows/exploration/prompts.py`; reusable/specialized prompts also live near
-service functions. Structured output models constrain parsing/shape, but do not
-guarantee factual correctness.
+### Configuration precedence
+
+- **Code defaults** come from `src/virtual_company/config.py`. The public
+  `.env.example` is a setup template. Once copied and loaded, its values
+  are environment overrides, even when they equal the defaults. Historical
+  observed model settings describe those runs. See
+  [Operational configuration](development-and-operations.md#operational-configuration)
+  for process environment and Compose precedence.
+- **Provider selection** uses the first nonempty provider in the role's
+  documented chain. `LLM_PROVIDER` defaults to `openai`. Overrides choose
+  a provider for a role, without automatic failover on provider errors.
+  Provider names are case-insensitive. A selected provider needs its own
+  `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` and usable model configuration.
+  Keys are optional in Settings and required when the corresponding adapter
+  is constructed.
+- **Model selection** follows the resolved provider, then the field in the
+  matrix. OpenAI has a dedicated field for every role and no shared global
+  model field. Anthropic shares `ANTHROPIC_MODEL` for Research, Extraction
+  and Qualification. Other Anthropic roles have dedicated fields. Dedicated
+  model fields use their own defaults and do not fall back on blank.
+- **OpenAI effort** uses the dedicated field where shown. For `research`,
+  a nonempty `OPENAI_RESEARCH_REASONING_EFFORT` takes precedence over
+  `OPENAI_REASONING_EFFORT`. Other roles without a dedicated effort field
+  use the global setting. Both optional fields default to unset and
+  normalize blank to unset. When the resolved value is unset, the adapter
+  omits the reasoning parameter. Supported Settings literals are `none`,
+  `minimal`, `low`, `medium`, `high`, `xhigh` and `max`. The selected
+  model must also support the value. Anthropic receives no OpenAI effort
+  setting.
+- **Settings propagation** uses the instance supplied to `LLMRegistry`
+  or the cached `get_settings()` instance when omitted. The registry
+  passes its resolved model, key, role, token limit, reasoning effort and
+  the same Settings instance on the OpenAI path. `OpenAIProvider` uses
+  that instance to initialize transport when it constructs its SDK client.
+  An injected SDK client retains its own transport. Anthropic receives its
+  model, key and role and constructs its client with SDK defaults.
+
+### LLM configuration matrix
+
+Each row corresponds to a registry role. Some roles serve several prompt
+operations. Unless a chain is shown, a blank or omitted role provider
+override inherits `LLM_PROVIDER`. All Anthropic model fields in the
+table default to `claude-sonnet-5`. “Global” in the effort column means
+`OPENAI_REASONING_EFFORT`, default unset. A dash in the deadline column
+means the operation relies on the provider transport without a dedicated
+service deadline. The listed deadlines cover the logical provider call.
+The fixed service deadlines have no environment variable.
+
+| Role and purpose | Provider override | OpenAI model field and code default | OpenAI reasoning effort | Anthropic model field | Operation deadline |
+|---|---|---|---|---|---|
+| `research` · discovery, company and follow-up queries, company candidate ranking | `LLM_RESEARCH_PROVIDER` | `OPENAI_RESEARCH_MODEL` · `gpt-6.1-terra` | `OPENAI_RESEARCH_REASONING_EFFORT` → global | `ANTHROPIC_MODEL` | — |
+| `research_source_ranking` · order eligible company sources | `LLM_RESEARCH_SOURCE_RANKING_PROVIDER` → `LLM_RESEARCH_PROVIDER` → global | `OPENAI_RESEARCH_SOURCE_RANKING_MODEL` · `gpt-6-luna` | `OPENAI_RESEARCH_SOURCE_RANKING_REASONING_EFFORT` · low | `ANTHROPIC_RESEARCH_SOURCE_RANKING_MODEL` | — |
+| `extraction` · candidate mentions, Research page attribution and Evidence | `LLM_EXTRACTION_PROVIDER` | `OPENAI_EXTRACTION_MODEL` · `gpt-6-luna` | Global | `ANTHROPIC_MODEL` | — |
+| `qualification_fact_extraction` · facts for deterministic Research qualification | Uses `LLM_EXTRACTION_PROVIDER` → global | `OPENAI_QUALIFICATION_FACT_EXTRACTION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_MODEL` | 30 s |
+| `obligation_generation` · shared questions from Business Context | `LLM_OBLIGATION_GENERATION_PROVIDER` | `OPENAI_OBLIGATION_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_OBLIGATION_GENERATION_MODEL` | 30 s |
+| `exploration_query_generation` · company-and-obligation search plan | `LLM_EXPLORATION_QUERY_GENERATION_PROVIDER` | `OPENAI_EXPLORATION_QUERY_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_EXPLORATION_QUERY_GENERATION_MODEL` | 30 s |
+| `exploration_source_ranking` · order the over-limit source pool | `LLM_EXPLORATION_SOURCE_RANKING_PROVIDER` | `OPENAI_EXPLORATION_SOURCE_RANKING_MODEL` · `gpt-6-luna` | `OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT` · low | `ANTHROPIC_EXPLORATION_SOURCE_RANKING_MODEL` | `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS` · 60 s |
+| `exploration_evidence_extraction` · ground claims in fetched page text | `LLM_EXPLORATION_EVIDENCE_EXTRACTION_PROVIDER` | `OPENAI_EXPLORATION_EVIDENCE_EXTRACTION_MODEL` · `gpt-6-luna` | Global | `ANTHROPIC_EXPLORATION_EVIDENCE_EXTRACTION_MODEL` | — |
+| `exploration_fact_extraction` · normalize Evidence into supported Facts | `LLM_EXPLORATION_FACT_EXTRACTION_PROVIDER` | `OPENAI_EXPLORATION_FACT_EXTRACTION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_EXPLORATION_FACT_EXTRACTION_MODEL` | `EXPLORATION_FACT_EXTRACTION_TIMEOUT_SECONDS` · 60 s per chunk |
+| `exploration_hypothesis_generation` · propose interpretations of company Facts | `LLM_EXPLORATION_HYPOTHESIS_GENERATION_PROVIDER` | `OPENAI_EXPLORATION_HYPOTHESIS_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_EXPLORATION_HYPOTHESIS_GENERATION_MODEL` | `EXPLORATION_HYPOTHESIS_GENERATION_TIMEOUT_SECONDS` · 60 s |
+| `engagement_strategy_generation` · propose mutual-value Strategies and Target Roles | `LLM_ENGAGEMENT_STRATEGY_GENERATION_PROVIDER` | `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL` · `gpt-6.1-terra` | `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT` · medium | `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` | 60 s |
+| `engagement_contact_query_generation` · plan prioritized contact searches | `LLM_CONTACT_DISCOVERY_QUERY_GENERATION_PROVIDER` | `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` · `gpt-6-luna` | `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT` · low | `ANTHROPIC_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` | 30 s |
+| `engagement_contact_discovery` · extract Contact candidates and match roles | `LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER` → `LLM_EXTRACTION_PROVIDER` → global | `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` · `gpt-6-luna` | `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_REASONING_EFFORT` · medium | `ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` | 60 s per source |
+| `engagement_contact_ranking` · order grounded Contacts | `LLM_CONTACT_DISCOVERY_RANKING_PROVIDER` | `OPENAI_CONTACT_DISCOVERY_RANKING_MODEL` · `gpt-6-luna` | `OPENAI_CONTACT_DISCOVERY_RANKING_REASONING_EFFORT` · low | `ANTHROPIC_CONTACT_DISCOVERY_RANKING_MODEL` | 60 s |
+| `engagement_outreach_generation` · INITIAL and contextual FOLLOW_UP drafts | `LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER` | `OPENAI_ENGAGEMENT_OUTREACH_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_ENGAGEMENT_OUTREACH_GENERATION_MODEL` | `ENGAGEMENT_OUTREACH_GENERATION_TIMEOUT_SECONDS` · 60 s per Contact |
+
+The public example keeps OpenAI as the global provider, leaves the role
+provider overrides blank, and repeats the table's model and effort defaults
+except for two explicit overrides. It sets
+`OPENAI_QUALIFICATION_FACT_EXTRACTION_MODEL=gpt-6-luna` instead of the
+Settings default `gpt-6.1-terra`, and
+`OPENAI_RESEARCH_REASONING_EFFORT=low` instead of unset. Qualification
+inherits Extraction's **provider selection** and selects its **own OpenAI
+model**. Outreach uses its own model fields and inherits global OpenAI
+effort. There is no Outreach-specific effort variable.
+
+## Provider reliability
+
+### OpenAI Responses API
+
+OpenAI uses the SDK's Responses structured parser with the response model
+as `text_format`. The raw response wrapper's second parse step is local
+and makes no additional request. The adapter rejects any present response
+status other than `completed`, including `incomplete`, and rejects
+missing parsed output. An absent status can pass if parsed output is
+present. Response usage is reported before completion checks where
+available. Local parse errors can emit metadata-only diagnostics, with
+validation, content-filter and length parse failures translated into
+structured-output errors. The operation may apply further semantic,
+ownership or format checks.
+
+| Settings field | Default | Constraint and effect |
+|---|---:|---|
+| `OPENAI_CONNECT_TIMEOUT_SECONDS` | 5 | Positive seconds, HTTPX connect timeout |
+| `OPENAI_READ_TIMEOUT_SECONDS` | 120 | Positive seconds, HTTPX read, write and pool timeouts |
+| `OPENAI_MAX_RETRIES` | 1 | Nonnegative integer, SDK retry budget |
+| `OPENAI_MAX_OUTPUT_TOKENS` | 32,768 | Positive integer, shared request output limit |
+| `OPENAI_RESEARCH_MAX_OUTPUT_TOKENS` | 4,096 | Positive integer or blank, for the `research` role only. Blank resolves to the shared limit |
+
+The transport values apply across OpenAI roles and use the supplied
+Settings instance. The read timeout limits socket inactivity. Total
+duration can include SDK retries, backoff and other transport phases.
+With one retry, a retryable SDK request may make up to two attempts.
+Output limits include reasoning tokens counted by the provider and
+depend on the model's supported capacity.
+
+### Anthropic Messages API
+
+Anthropic uses `messages.parse` with the response model as `output_format`
+and a fixed `max_tokens` of 4,096. The adapter accepts only `end_turn`
+and `stop_sequence` as successful stop reasons, and still requires
+`parsed_output`. It identifies `max_tokens` and
+`model_context_window_exceeded` as incomplete and rejects all other
+stop reasons, including `tool_use`, an unknown reason or an absent
+reason. A parsed object alone is insufficient. The adapter uses SDK
+timeout and retry defaults and has no application-level Anthropic
+transport variables corresponding to the OpenAI fields.
+
+### Error and retry boundaries
+
+Both adapters translate SDK authentication and rate-limit failures to
+`LLMAuthenticationError` and `LLMRateLimitError`, SDK timeouts to
+`TimeoutError`, SDK response-validation failures to
+`LLMStructuredOutputError`, and other SDK API errors to `LLMError`.
+Unsupported provider names and missing required configuration produce
+`LLMConfigurationError`. Unexpected exceptions can propagate. A service
+deadline can end a logical call before the SDK exhausts its retries.
+Ranking fallback, any application-level reattempt, and worker lifecycle
+recovery are distinct from SDK retries.
+
+## Prompt inventory and versioning
+
+The workflow prompt modules declare 20 active identities. Each remains
+`v1` during the current pre-release period. Pre-release prompt corrections
+do not require a version increment. Preserve recorded prompt identity,
+version and other telemetry for historical runs as emitted. A historical
+`v1` identifies the pre-release contract and may refer to different text
+than today's `v1`. After the first release, preserve appropriate version
+traceability when prompts evolve. Treat fetched pages, snippets, evidence,
+prior drafts and other contextual content as data. The prompts define how
+to use that data, and the application validates the resulting shape and
+supported references.
+
+### Research prompts
+
+Source: [Research prompts](../src/virtual_company/workflows/research/prompts.py).
+
+| Identity | Version | Role | Inputs → output |
+|---|---|---|---|
+| `generate_search_queries` | v1 | `research` | Campaign definition → discovery queries |
+| `extract_company_candidates` | v1 | `extraction` | Search result metadata → candidate mentions and identity hints |
+| `rank_company_candidates` | v1 | `research` | Aggregated candidates, source provenance and Campaign criteria → bounded ranked selection |
+| `rank_company_sources` | v1 | `research_source_ranking` | Company, criteria, retrieval target and source metadata → ordered source references and reasons |
+| `generate_company_queries` | v1 | `research` | Selected company and criteria → company-specific queries |
+| `generate_followup_company_queries` | v1 | `research` | Company, unresolved criteria, Evidence and query history → targeted follow-up queries |
+| `validate_company_page_attribution` | v1 | `extraction` | Company identity and fetched page → page attribution decision |
+| `extract_company_evidence` | v1 | `extraction` | Attributed page and target criteria → claims with literal excerpts |
+| `extract_qualification_facts` | v1 | `qualification_fact_extraction` | Criteria and referenced Evidence → supported categorical facts and employee-count facts |
+
+### Exploration prompts
+
+Source: [Exploration prompts](../src/virtual_company/workflows/exploration/prompts.py).
+
+| Identity | Version | Role | Inputs → output |
+|---|---|---|---|
+| `generate_exploration_obligations` | v1 | `obligation_generation` | Business Context and obligation limit → shared research questions |
+| `generate_exploration_queries` | v1 | `exploration_query_generation` | Selected company, Business Context and obligation → search queries |
+| `rank_exploration_sources` | v1 | `exploration_source_ranking` | Company, context, obligation, limit and source metadata → ordered source references and reasons |
+| `extract_exploration_evidence` | v1 | `exploration_evidence_extraction` | Company, obligation and fetched page → company-specific claims with excerpts |
+| `extract_exploration_facts` | v1 | `exploration_fact_extraction` | Company Evidence chunk → Facts linked to supplied Evidence references |
+| `generate_exploration_hypotheses` | v1 | `exploration_hypothesis_generation` | Company, Business Context and Facts → Hypotheses linked to supplied Fact references |
+
+### Engagement prompts
+
+Source: [Engagement prompts](../src/virtual_company/workflows/engagement/prompts.py).
+
+| Identity | Version | Role | Inputs → output |
+|---|---|---|---|
+| `generate_engagement_strategies` | v1 | `engagement_strategy_generation` | Campaign, company, Business Context and selected Hypotheses with support → Strategies, Target Roles and Hypothesis references |
+| `engagement_contact_query_generation` | v1 | `engagement_contact_query_generation` | Company, approved Strategy, roles and budget → prioritized plan with role references and reasons |
+| `engagement_contact_extraction` | v1 | `engagement_contact_discovery` | Strategy and role context, fetched page and limits → candidate roles, titles, excerpts and optional channel details |
+| `engagement_contact_ranking` | v1 | `engagement_contact_ranking` | Strategy, Target Roles and grounded candidate summaries → ordered Contact references with reasons |
+| `generate_engagement_outreach_draft` | v1 | `engagement_outreach_generation` | Request format/type, Strategy, Contact, Business Context, support and prior INITIAL for FOLLOW_UP → subject and body |
 
 ## Where model reasoning is used
 
-- Research uses models for query/candidate/source interpretation and
-  Evidence/qualification fact extraction. Final qualification status is
-  calculated by deterministic application logic in
-  `services/qualification.py`.
-- The `research_source_ranking` role uses
-  `LLM_RESEARCH_SOURCE_RANKING_PROVIDER`, which falls back to
-  `LLM_RESEARCH_PROVIDER` and then `LLM_PROVIDER`.
-  `OPENAI_RESEARCH_SOURCE_RANKING_MODEL` defaults to `gpt-6-luna`, and
-  `OPENAI_RESEARCH_SOURCE_RANKING_REASONING_EFFORT` defaults to `low`.
-  `ANTHROPIC_RESEARCH_SOURCE_RANKING_MODEL` defaults to `claude-sonnet-5`.
-  The Anthropic adapter uses provider default reasoning behavior. The ranking
-  request records its model, effective reasoning setting and prompt version
-  in existing LLM telemetry.
-- Exploration uses models for obligation generation, query generation, source
-  ranking, Evidence extraction, Fact extraction, and Hypothesis generation.
-  The `exploration_source_ranking` role uses
-  `LLM_EXPLORATION_SOURCE_RANKING_PROVIDER` or inherits `LLM_PROVIDER`.
-  `OPENAI_EXPLORATION_SOURCE_RANKING_MODEL` defaults to `gpt-6-luna`,
-  `OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT` to `low`, and
-  `ANTHROPIC_EXPLORATION_SOURCE_RANKING_MODEL` to `claude-sonnet-5`.
-  `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS` defaults to 60. Ranking and
-  LLM usage logs carry company and obligation IDs. Graph routing,
-  persistence, ownership validation, and lifecycle status are application
-  logic.
-- Engagement Strategy generation uses the dedicated
-  `engagement_strategy_generation` role with the existing structured provider
-  abstraction. It receives persisted Campaign/Exploration context, the selected
-  company profile, and the Target's selected Hypotheses with linked Facts and
-  Evidence; the Facts and Evidence support those Hypotheses and are not
-  independent Strategy sources. OpenAI uses the dedicated
-  `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT` setting, defaulting
-  to `medium`; Anthropic requests do not receive this OpenAI-specific setting.
-  Its service validates output shape and
-  Hypothesis references before delegating transactional persistence. It does
-  not search the web or start a background workflow; see the [Engagement
-  specification](workflows/engagement-specification.md).
-- The `engagement_contact_query_generation` role plans prioritized searches
-  in one structured request per eligible Contact Discovery Run. Existing
-  diagnostics record the prompt identity, effective settings, LLM usage,
-  plan validation and query execution counts. The redacted validated plan is
-  available in optional trace metadata when `LANGFUSE_CAPTURE_IO` is enabled
-  and trace export is configured. The provider wrapper suppresses raw prompt
-  and response capture. See the [configuration guide](development-and-operations.md#configuration-and-migrations).
-- Engagement Contact Discovery extraction uses the dedicated
-  `engagement_contact_discovery` role. Its optional provider override falls
-  back to the Extraction provider and then the global LLM provider. Its
-  dedicated model settings default to OpenAI `gpt-6-luna` or Anthropic
-  `claude-sonnet-5`, depending on the resolved provider. OpenAI Contact
-  Extraction reasoning effort is independently configurable and defaults to
-  `medium`. The extraction operation interprets appointment, departure, and
-  conflicting employment statements using the supplied page text, fetched title,
-  and source URL. Its response includes a request-local Target Role reference.
-  Application checks resolve that reference, validate the excerpt against the
-  supplied page text, check local name and title anchors and the company anchor
-  for third-party sources, and validate optional contact details. Current
-  employment and the relationship between those anchors remain model judgments.
-- The dedicated `engagement_contact_ranking` role takes the complete grounded,
-  deduplicated collection when at least two contacts qualify. It returns an
-  ordered permutation with a short business justification per reference.
-  The service validates the entire response and falls back to the established
-  deterministic ordering on provider failure, timeout, or invalid output.
-  Provider telemetry records prompt identity, effective settings and usage.
-  The ranking event adds counts, validation and fallback metadata, and ordered
-  local references. Validated ranking reasons are available in opt-in trace
-  metadata via `LANGFUSE_CAPTURE_IO`. Raw provider input and output capture is
-  disabled for this operation.
-  Contact Discovery also emits a terminal aggregate summary correlated by
-  Strategy, Discovery Run, and Workflow Execution IDs. It summarizes
-  query/source/fetch/extraction/grounding/deduplication/ranking and committed
-  persistence outcomes; LLM and web wrappers continue to report provider-level
-  timing and available usage separately.
+The [Research guide](workflows/research.md#graph-execution) separates
+semantic ranking and Evidence interpretation from deterministic candidate
+validation, literal excerpt checks and qualification. In
+[Exploration](workflows/exploration.md#evidence-facts-hypotheses-and-traceability),
+the selected company is the subject and the obligation and Business Context
+shape the research objective. The model judges whether a third-party page
+supports a claim about that subject. The application checks the literal
+excerpt and enforces same-company ownership across Evidence, Facts and
+Hypotheses. It does not independently verify semantic attribution.
 
-### Contact Discovery diagnostic traces
+[Strategy Generation](workflows/engagement-specification.md#strategy-generation-and-persistence)
+uses selected Hypotheses with linked support to propose feasible mutual
+value. Runtime validates shape, count and selected references. Approval is
+an individual human decision. In
+[Contact Discovery](workflows/engagement-specification.md#contact-discovery),
+the model proposes searches, interprets employment and matches supplied
+Target Roles semantically. The application checks query plan constraints,
+literal and local source anchors, role references and optional channel
+attribution. PARTIALLY_VERIFIED describes grounding. Current employment,
+identity, deliverability and commercial fit require review.
 
-With `LANGFUSE_CAPTURE_IO` enabled and trace export configured, Contact
-Discovery adds two spans under the existing Strategy, Discovery Run, and
-Workflow Execution correlation context.
+### Ranking and fallback
 
-- `engagement.contact_search_query` records each attempted query, its outcome,
-  and up to 12 returned results in provider order. Each preview includes its
-  URL, title, snippet, and selection or exclusion outcome. The returned and
-  omitted counts account for results beyond the preview. Selected and
-  duplicate results reference the same run-local source index.
-- `engagement.contact_discovery_source` records each attempted fetch by source
-  index, including the redacted request and final locator, fetch and processing
-  outcomes, and extraction, acceptance, and rejection counts. Acceptance here
-  means grounding succeeded before deduplication and ranking. Input-presence
-  flags identify address and LinkedIn profile patterns in the extraction input.
-  The per-channel counts distinguish absent values, attributed values, omitted
-  values, and supplied values on rejected candidates that did not reach
-  attribution. They also include fetched and extraction-input character counts,
-  source-level rejection reasons, candidate rejection reason counts, and the
-  matched target-role reference distribution.
+| Operation | Invocation and validation | Failure behavior |
+|---|---|---|
+| Research company ranking | One Research-role call on the grouped pool. Returns a bounded selection rather than an exact permutation. App matches candidate identities and filters supporting URLs to supplied provenance | No deterministic company-ranking fallback. Invalid identities or references are excluded. A provider error can fail the Run |
+| Research source ranking | Two or more eligible results per company and stage. Requires a reason and complete permutation of local `s1`, `s2`, … references | Invalid output or call failure uses original eligible order. The provider transport governs timeout |
+| Exploration source ranking | Pool strictly exceeds the successful fetch limit. Requires a reason and complete permutation of local source references | Missing configured ranking provider, timeout, call failure or invalid permutation uses original deduplicated order |
+| Contact ranking | At least two grounded deduplicated Contacts. Requires reasons and complete permutation of local `c1`, `c2`, … references | Timeout, response validation, invalid permutation and handled LLM errors use deterministic incoming order (role priority, first-party preference and stable tie-breaks). Configuration errors, unexpected exceptions and cancellation propagate |
 
-Query, title, and snippet previews are limited to 500, 160, and 320 characters
-respectively. URL previews are limited to 500 characters and strip user info,
-queries, and fragments. The trace redactor suppresses recognizable email,
-LinkedIn profile, phone, and credential patterns in free text. These previews
-can still include public names and other text from search results. Page bodies,
-contact records, and raw provider prompts and responses stay out of these spans.
-
-The above is a high-level map; inspect each workflow graph and service before
-changing call counts or semantics.
+Ranked orders guide retrieval in Research and Exploration. Contact ranking
+guides selection before run-scoped Contact ranks are persisted. Reasons and
+fallback information may be available in diagnostics, depending on stage
+and capture. They are separate from persisted rank or Evidence.
+See [Research source ranking](workflows/research.md#research-source-ranking)
+and [Exploration source ranking](workflows/exploration.md#exploration-source-ranking).
 
 ## Search and page retrieval
 
-`src/virtual_company/tools/web_search.py` defines the search contract;
-`exa_web_search.py` and `tavily_web_search.py` provide adapters, selected via
-configuration/registry. Search results are candidate sources and do not by
-themselves constitute persisted Evidence.
+`src/virtual_company/tools/registry.py` selects Tavily (default) or Exa
+through `WEB_SEARCH_PROVIDER` and builds the HTTPX page fetcher. The
+application chooses queries, per-query limits and workflow-specific pool
+limits. The adapters return candidate URLs and metadata.
 
-Fetching is defined by `tools/web_fetch.py` and implemented through
-`httpx_web_fetch.py`; instrumentation wrappers record activity. Fetch limits
-include timeout, response-byte/content-character bounds, and concurrency
-settings. URL normalization is in `utils/url_normalization.py`. Inspect the
-current implementation/tests for redirect, scheme, address/range, and response
-handling before making security claims or changing fetch behavior.
+- **Tavily** uses general search at basic or advanced depth. It requests
+  usage and omits generated answers, raw content and images. Reported
+  numeric credits produce an actual usage event. The adapter translates
+  invalid credentials, quota/rate limits, HTTPX timeout and other search
+  errors. It adds no application retry loop.
+- **Exa** uses instant search with highlights capped at 500 characters per
+  result request. Its adapter can attempt up to three calls for HTTP
+  502/503/504 and HTTPX timeout or transport errors, with bounded
+  exponential backoff and jitter. Authentication (401/403) and rate
+  limits (429) are translated directly. The adapter returns no search
+  usage amount. In Contact Discovery, each logical search has a
+  30-second service deadline, including retry time.
+- **HTTPX fetch** accepts absolute HTTP(S) URLs without user credentials,
+  checks public destinations and revalidates each redirect up to five
+  hops. The client disables environment proxy trust. The adapter enforces
+  transport timeout, response byte and extracted character limits,
+  accepts HTML/plain text and preserves requested versus final URL. It
+  may try another approved address after connection failure. Workflow
+  retry and backfill rules remain separate. Research may revisit eligible
+  transient failures once. Exploration backfills within its requested-URL
+  pool. Contact Discovery proceeds through selected sources after typed
+  unavailable errors or fetch timeouts. Unexpected fetch and invalid
+  search/extraction failures can fail its Run.
 
-`HttpxWebFetchTool` in `tools/httpx_web_fetch.py` accepts only absolute HTTP (S)
-URLs without embedded credentials, resolves the host, rejects non-public/special
-IP destinations, and connects to an already approved numeric address. Redirects
-are not followed automatically: each hop is validated and limited to five
-redirects. The client disables environment proxy trust, accepts HTML/plain text,
-and bounds timeout, response bytes, and extracted text length. URL normalization
-and telemetry sanitization are in `utils/url_normalization.py`. These are
-concrete SSRF/resource controls, not a guarantee against every deployment-level
-network policy issue. Test coverage is in `tests/tools/` and
-`tests/services/test_exploration_fetch.py`; tests should use mocked providers
-and local fixtures, not live company pages.
+Interpret counters in stage order. Search returns rows, often with
+duplicates. Source selection uses distinct eligible candidates. Fetch
+attempts and successful slots are separate. A successful fetch can still
+fail attribution or yield no accepted Evidence. One accepted page can
+support multiple persisted Evidence records. Requested URL and final URL
+grouping also differ by workflow.
 
-Contact Discovery treats a typed `WebFetchTimeoutError` as a recoverable
-individual-source failure. The source diagnostic records the timeout and the
-run continues within its existing selected-source limit; the HTTPX fetch
-contract and other workflows are unchanged.
+## Outreach integration
+
+INITIAL and contextual FOLLOW_UP use the shared
+`generate_engagement_outreach_draft` v1 system prompt and Outreach role.
+The service validates a nonempty body and an Email subject or a null
+LinkedIn subject. It bounds serialized input to 24,000 characters.
+FOLLOW_UP treats the selected saved INITIAL as untrusted continuity data
+and preserves it during context reduction. A database read supplies that
+context, leaving one logical generation call per eligible Contact with
+any transport retries handled by the provider. Draft content is for human
+review. The configured service disables raw prompt and response capture.
+See the [canonical FOLLOW_UP contract](workflows/engagement-specification.md#contextual-follow-up-generation)
+for selection, failures and persistence.
 
 ## Observability and usage
 
-`src/virtual_company/observability/` provides structured logs and workflow/node,
-HTTP, and LLM instrumentation. LLM usage accounting is under `llm/usage.py` and
-instrumented provider modules. Web tools have instrumented search/fetch
-wrappers. Optional OpenTelemetry and Langfuse behavior is configured in the
-runtime/configuration. README states the current OpenTelemetry provider setup
-does not include a configured span exporter or metric reader; therefore
-`OTEL_ENABLED=true` alone does not export data. Langfuse is optional and
-requires explicit configuration. Review current config and runtime before
-relying on this operational limitation.
+Application context can bind business Run, execution, node, capability,
+prompt identity and version to provider events. A wrapped LLM operation has
+a `logical_llm_call_id` for correlating its start, completion, failure
+and available provider usage. Provider request or response IDs are useful
+when supplied. These events provide operational correlation. Historical
+availability depends on emission, export and retention. See
+[Observability and telemetry collection](development-and-operations.md#observability-and-telemetry-collection).
 
-Research-oriented observability scripts/Make targets summarize retained logs;
-they are not proof of provider billing. Token counts/costs may be unavailable
-when providers do not report usage. See README “Observability.”
+### AI usage and cost accounting
+
+| Layer | Available telemetry |
+|---|---|
+| LLM wrapper | Logical request outcomes and duration. A single call may produce several transport attempts. Configured retry count is a budget, not an observed attempt count |
+| OpenAI | Reported input, output, total, reasoning and cached input tokens, cache-write metadata where present, IDs, status, incomplete reason and service tier. Local parse-failure diagnostics may contain a subset of usage and metadata |
+| Anthropic | Reported input/output tokens, cache-read and cache-creation input tokens, IDs and stop reason. This adapter does not emit separate reasoning or total-token fields |
+| Search | Logical adapter timing, result counts and failures. Tavily can emit actual provider-reported credits. Exa may emit retry warnings but supplies no usage total |
+| Fetch | Attempt outcomes and durations, failure category, applicable HTTP status, content type/length and truncation. These are resource metrics, without a provider charge field |
+
+`llm_usage_reported` records response usage when available, including
+some incomplete responses. Missing usage, SDK retries, transport failure
+and unretained logs can leave gaps. The Research summary groups available
+LLM tokens by provider/model/role and reports search usage. The Research
+cost view renders reported search credits and displays estimated credits
+separately if such usage events exist. Current adapters emit actual
+numeric Tavily credits and no Exa credits. Missing usage is unavailable,
+not zero. No runtime model-specific price configuration or monetary LLM
+charge calculation is implemented in this report path. A monetary
+estimate would need a separate pricing schedule and the relevant model,
+service tier and cache/token categories. Provider-reported credits and
+local estimates cannot establish actual billing. The Research summary
+labels its retry count as fact-extraction retries. It does not enumerate
+SDK transport attempts.
+
+### Contact Discovery diagnostic traces
+
+The Contact Discovery summary reports aggregate stage outcomes, counters
+and durations. With `LANGFUSE_CAPTURE_IO=true` and working trace export,
+`engagement.contact_search_query` can report prioritized queries and up
+to 12 result previews per query, including selection dispositions and a
+run-local source index. Query, title and snippet previews are capped at
+500, 160 and 320 characters respectively.
+`engagement.contact_discovery_source` can report
+requested/final URL previews, failure classification, extraction size,
+grounding and optional channel-attribution counts. Validated plan and
+ranking reasons can appear in opt-in observations. Ranking reasons are
+not business records.
+
+The configured Contact Discovery wrappers suppress raw provider I/O and
+ordinary search-result and fetch-URL capture. Opt-in previews are bounded
+and redact recognizable address, profile, phone and credential patterns,
+but may still contain public names or contextual content. The global
+capture flag also does not govern every ordinary metadata span. For
+example, a search wrapper configured to capture results includes query,
+title and sanitized URL data independently. Treat exported diagnostics
+and logs as potentially sensitive.
+
+### Outreach diagnostic correlation
+
+For FOLLOW_UP, provider metadata correlates the Contact, format, type and
+selected INITIAL ID. After a successful write,
+`engagement_outreach_follow_up_draft_generated` links the INITIAL and
+new draft IDs with Contact and channel.
+`engagement_outreach_generation_completed` reports batch counts, Discovery
+Run and prompt identity/version. Batch responses provide the per-Contact
+failure categories. Raw Outreach input and output remain disabled even
+with global capture enabled. No draft proves prior sending or receipt.
 
 ## Offline verification
 
-Use unit tests with mocked provider clients, deterministic fixtures, and local
-fetch fixtures. Examples include `tests/llm/`, `tests/tools/`,
-`tests/services/test_exploration_search.py`, and
-`tests/services/test_exploration_fetch.py`. Do not run provider-backed tests or
-real web searches as a routine documentation or code check unless explicitly
-requested and safely configured.
+Use the source and test assertions in `tests/llm/`, `tests/tools/` and
+workflow-specific service tests to check integration contracts. Mock
+provider clients or use local fixture pages for offline tests. See
+[Testing and coverage](development-and-operations.md#testing-and-coverage).
