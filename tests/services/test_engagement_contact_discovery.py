@@ -41,6 +41,7 @@ from virtual_company.services.engagement_contact_matching import (
 )
 from virtual_company.tools.web_fetch import (
     WebFetchHttpError,
+    WebFetchNetworkError,
     WebFetchTimeoutError,
     WebPage,
 )
@@ -2151,6 +2152,121 @@ async def test_multiple_timeouts_count_once_and_obey_source_limit(
     assert completed == []
     service._persist.assert_awaited_once()
     assert service._persist.await_args.args[2] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("network_error_count", [1, 2])
+async def test_network_errors_are_recoverable_and_preserve_grounded_candidates(
+    network_error_count: int,
+    monkeypatch: pytest.MonkeyPatch,
+    discovery_traces: dict[str, list[dict[str, object]]],
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    sources = [f"https://acme.example/team-{index}" for index in range(network_error_count + 2)]
+    search.return_value = SearchResponse(
+        results=[SearchResult(url=url, title="Team") for url in sources]
+    )
+    fetch.side_effect = [
+        WebPage(url=sources[0], content="First team page."),
+        *[WebFetchNetworkError("page request failed") for _ in range(network_error_count)],
+        WebPage(url=sources[-1], content="Final team page."),
+    ]
+    extraction.return_value = {"contacts": [{"full_name":"Alex Chen","job_title":"CTO","matched_target_role_ref":"r1","reason":"Relevant to the proposed engagement.","excerpt":"Alex Chen CTO"}]}
+    candidates = {
+        sources[0]: grounded("Alex Chen CTO at Acme.", name="Alex Chen", source=sources[0]),
+        sources[-1]: grounded("Casey Lee CTO at Acme.", name="Casey Lee", source=sources[-1]),
+    }
+    assert all(candidates.values())
+
+    def ground_from_source(_finding: object, _context: object, _stats: object, source_url: str, *_args: object):
+        return candidates[source_url], None
+
+    async def select_all(contacts: list[GroundedContactCandidate], *_args: object, **_kwargs: object):
+        return [candidate.contact for candidate in contacts]
+
+    monkeypatch.setattr(service, "_ground_finding", ground_from_source)
+    monkeypatch.setattr(module, "select_ranked_contacts", select_all)
+    service._persist = AsyncMock(side_effect=lambda _s, _r, batch, _e: batch)
+
+    persisted = await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    assert fetch.await_count == network_error_count + 2
+    assert extraction.await_count == 2
+    assert [contact.full_name for contact in persisted] == ["Alex Chen", "Casey Lee"]
+    service._persist.assert_awaited_once()
+    spans = discovery_traces["engagement.contact_discovery_source"]
+    failures = [span for span in spans if span["error_type"] == "WebFetchNetworkError"]
+    assert len(failures) == network_error_count
+    assert all(span["fetch_outcome"] == "unavailable" for span in failures)
+    assert all(span["source_rejection_reason"] == "network_error" for span in failures)
+
+
+@pytest.mark.asyncio
+async def test_all_network_failures_complete_empty_with_failure_counters(
+    discovery_traces: dict[str, list[dict[str, object]]],
+) -> None:
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    sources = ["https://acme.example/team-a", "https://acme.example/team-b"]
+    search.return_value = SearchResponse(
+        results=[SearchResult(url=url, title="Team") for url in sources]
+    )
+    fetch.side_effect = [
+        WebFetchNetworkError("first failed"),
+        WebFetchNetworkError("second failed"),
+    ]
+    service._persist = AsyncMock(return_value=[])
+
+    assert await service.discover_contacts_for_strategy(uuid4(), uuid4()) == []
+
+    extraction.assert_not_awaited()
+    service._persist.assert_awaited_once()
+    assert service._persist.await_args.args[2] == []
+
+
+@pytest.mark.asyncio
+async def test_network_error_as_final_source_persists_prior_grounded_candidate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    sources = ["https://acme.example/team", "https://acme.example/final"]
+    search.return_value = SearchResponse(
+        results=[SearchResult(url=url, title="Team") for url in sources]
+    )
+    fetch.side_effect = [
+        WebPage(url=sources[0], content="Team page."),
+        WebFetchNetworkError("final source failed"),
+    ]
+    extraction.return_value = {"contacts": [{"full_name":"Alex Chen","job_title":"CTO","matched_target_role_ref":"r1","reason":"Relevant to the proposed engagement.","excerpt":"Alex Chen CTO"}]}
+    candidate = grounded("Alex Chen CTO at Acme.", name="Alex Chen", source=sources[0])
+    assert candidate is not None
+    monkeypatch.setattr(service, "_ground_finding", lambda *_args: (candidate, None))
+    monkeypatch.setattr(module, "select_ranked_contacts", AsyncMock(return_value=[candidate.contact]))
+    service._persist = AsyncMock(return_value=[candidate.contact])
+
+    assert await service.discover_contacts_for_strategy(uuid4(), uuid4()) == [candidate.contact]
+
+    assert fetch.await_count == 2
+    assert extraction.await_count == 1
+    service._persist.assert_awaited_once()
+    assert [item.full_name for item in service._persist.await_args.args[2]] == [
+        candidate.contact.full_name
+    ]
 
 
 @pytest.mark.asyncio

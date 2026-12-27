@@ -67,6 +67,7 @@ from virtual_company.tools.web_fetch import (
     WebFetchEmptyContentError,
     WebFetchHttpError,
     WebFetchInvalidUrlError,
+    WebFetchNetworkError,
     WebFetchResponseTooLargeError,
     WebFetchSsrfError,
     WebFetchTimeoutError,
@@ -584,7 +585,7 @@ class EngagementContactDiscoveryService:
                 diagnostic.error_type = type(error).__name__
                 diagnostic.source_rejection_reason = type(error).__name__
             return
-        except WebFetchTimeoutError as error:
+        except (WebFetchTimeoutError, WebFetchNetworkError) as error:
             stats.failed_fetch_count += 1
             stats.unavailable_source_count += 1
             if diagnostic is not None:
