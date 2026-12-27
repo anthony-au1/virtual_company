@@ -12,6 +12,7 @@ import {
   getExploration,
   listExplorationObligations,
   listExplorationRuns,
+  type ExplorationRunSummary,
 } from "@/features/exploration/api/explorations";
 import {
   explorationObligationsQueryKey,
@@ -22,6 +23,17 @@ import { cn } from "@/lib/utils";
 import { formatDate } from "@/lib/format-date";
 
 const RUN_PAGE_SIZE = 50;
+const RUNS_POLL_INTERVAL_MS = 2_500;
+
+export function explorationRunsPollingInterval(
+  runs: ExplorationRunSummary[] | undefined,
+): number | false {
+  return runs?.some(
+    (run) => run.status === "QUEUED" || run.status === "RUNNING",
+  )
+    ? RUNS_POLL_INTERVAL_MS
+    : false;
+}
 
 export function ExplorationDetailsPage({
   explorationId,
@@ -44,6 +56,8 @@ export function ExplorationDetailsPage({
         limit: RUN_PAGE_SIZE,
         offset: runOffset,
       }),
+    refetchInterval: (query) =>
+      explorationRunsPollingInterval(query.state.data?.items),
   });
 
   if (explorationQuery.isPending) {

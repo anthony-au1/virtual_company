@@ -1,4 +1,8 @@
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  QueryClient,
+  QueryClientProvider,
+  QueryObserver,
+} from "@tanstack/react-query";
 import {
   cleanup,
   fireEvent,
@@ -9,7 +13,10 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { ExplorationDetailsPage } from "@/features/exploration/components/exploration-details-page";
+import {
+  ExplorationDetailsPage,
+  explorationRunsPollingInterval,
+} from "@/features/exploration/components/exploration-details-page";
 import { ExplorationFormPage } from "@/features/exploration/components/exploration-form-page";
 import { ExplorationsPage } from "@/features/exploration/components/explorations-page";
 import type {
@@ -116,6 +123,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -645,6 +653,145 @@ describe("ExplorationDetailsPage", () => {
     expect(
       screen.getByRole("link", { name: "New Exploration Run" }),
     ).toBeInTheDocument();
+  });
+
+  it("polls only while a displayed run is queued or running", () => {
+    const run = (
+      status: ExplorationRunSummary["status"],
+    ): ExplorationRunSummary => ({
+      id: `run-${status}`,
+      exploration_id: "exploration-1",
+      research_run_id: "research-run-1",
+      status,
+      created_at: "2026-10-10T09:00:00Z",
+      started_at: "2026-10-10T10:00:00Z",
+      completed_at: null,
+      campaign_name: "Payments research",
+      selected_company_count: 1,
+    });
+
+    expect(explorationRunsPollingInterval(undefined)).toBe(false);
+    expect(explorationRunsPollingInterval([run("READY")])).toBe(false);
+    expect(explorationRunsPollingInterval([run("QUEUED")])).toBe(2_500);
+    expect(explorationRunsPollingInterval([run("RUNNING")])).toBe(2_500);
+    expect(explorationRunsPollingInterval([run("COMPLETED")])).toBe(false);
+    expect(explorationRunsPollingInterval([run("PARTIAL")])).toBe(false);
+    expect(explorationRunsPollingInterval([run("FAILED")])).toBe(false);
+    expect(explorationRunsPollingInterval([run("CANCELLED")])).toBe(false);
+    expect(
+      explorationRunsPollingInterval([run("COMPLETED"), run("RUNNING")]),
+    ).toBe(2_500);
+  });
+
+  it("updates an active Run status in the Definition list without a manual refresh", async () => {
+    const run = (
+      status: ExplorationRunSummary["status"],
+    ): ExplorationRunSummary => ({
+      id: "exploration-run-1",
+      exploration_id: "exploration-1",
+      research_run_id: "research-run-1",
+      status,
+      created_at: "2026-10-10T09:00:00Z",
+      started_at: "2026-10-10T10:00:00Z",
+      completed_at: status === "COMPLETED" ? "2026-10-10T10:10:00Z" : null,
+      campaign_name: "Payments research",
+      selected_company_count: 1,
+    });
+    mockGet.mockResolvedValue(exploration());
+    mockObligations.mockResolvedValue([]);
+    mockRuns
+      .mockResolvedValueOnce(runPage([run("RUNNING")]))
+      .mockResolvedValue(runPage([run("COMPLETED")]));
+
+    renderWithQuery(<ExplorationDetailsPage explorationId="exploration-1" />);
+
+    expect(await screen.findByText("RUNNING")).toBeInTheDocument();
+    expect(
+      await screen.findByText("COMPLETED", {}, { timeout: 5_000 }),
+    ).toBeInTheDocument();
+    expect(mockRuns).toHaveBeenCalledTimes(2);
+  });
+
+  it("continues polling after a transient failure, then stops at a terminal state", async () => {
+    vi.useFakeTimers();
+    const run = (
+      status: ExplorationRunSummary["status"],
+    ): ExplorationRunSummary => ({
+      id: "exploration-run-1",
+      exploration_id: "exploration-1",
+      research_run_id: "research-run-1",
+      status,
+      created_at: "2026-10-10T09:00:00Z",
+      started_at: "2026-10-10T10:00:00Z",
+      completed_at: status === "COMPLETED" ? "2026-10-10T10:10:00Z" : null,
+      campaign_name: "Payments research",
+      selected_company_count: 1,
+    });
+    mockRuns
+      .mockResolvedValueOnce(runPage([run("RUNNING")]))
+      .mockRejectedValueOnce(new Error("Temporary list failure"))
+      .mockResolvedValue(runPage([run("COMPLETED")]));
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: explorationRunsQueryKey("exploration-1", 0),
+      queryFn: () => mockRuns("exploration-1", { limit: 50, offset: 0 }),
+      refetchInterval: (query) =>
+        explorationRunsPollingInterval(query.state.data?.items),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    expect(mockRuns).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(mockRuns).toHaveBeenCalledTimes(2);
+    expect(observer.getCurrentResult().data?.items[0].status).toBe("RUNNING");
+
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(mockRuns).toHaveBeenCalledTimes(3);
+    expect(observer.getCurrentResult().data?.items[0].status).toBe("COMPLETED");
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mockRuns).toHaveBeenCalledTimes(3);
+    unsubscribe();
+    client.clear();
+  });
+
+  it("stops the active list timer when the Definition page unmounts", async () => {
+    vi.useFakeTimers();
+    mockRuns.mockResolvedValue(
+      runPage([
+        {
+          id: "exploration-run-1",
+          exploration_id: "exploration-1",
+          research_run_id: "research-run-1",
+          status: "RUNNING",
+          created_at: "2026-10-10T09:00:00Z",
+          started_at: "2026-10-10T10:00:00Z",
+          completed_at: null,
+          campaign_name: "Payments research",
+          selected_company_count: 1,
+        },
+      ]),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const observer = new QueryObserver(client, {
+      queryKey: explorationRunsQueryKey("exploration-1", 0),
+      queryFn: () => mockRuns("exploration-1", { limit: 50, offset: 0 }),
+      refetchInterval: (query) =>
+        explorationRunsPollingInterval(query.state.data?.items),
+    });
+    const unsubscribe = observer.subscribe(() => undefined);
+    await observer.refetch();
+    expect(mockRuns).toHaveBeenCalledTimes(1);
+
+    unsubscribe();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(mockRuns).toHaveBeenCalledTimes(1);
+    client.clear();
   });
 
   it("numbers the full chronological history while displaying newest first", async () => {
