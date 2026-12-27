@@ -14,6 +14,7 @@ from urllib.parse import unquote, urlsplit
 from virtual_company.observability import Observability
 from virtual_company.services.engagement_contact_matching import (
     GroundedContactCandidate,
+    GroundingDiagnostic,
     compact,
     public_source_url,
     source_url_key,
@@ -132,13 +133,21 @@ class SearchDiagnostic:
                 disposition = "invalid_url"
             elif selection := selected.get(source_url_key(url)):
                 priority, selected_rank, source_index = selection
-                disposition = "selected" if (priority, selected_rank) == (self.priority, rank) else "duplicate"
+                disposition = (
+                    "selected"
+                    if (priority, selected_rank) == (self.priority, rank)
+                    else "duplicate"
+                )
             else:
                 key = source_url_key(url)
                 if key in prior_seen or key in local_seen:
                     disposition = "duplicate"
                 else:
-                    disposition = "source_limit" if selection_completed else "selection_not_reached"
+                    disposition = (
+                        "source_limit"
+                        if selection_completed
+                        else "selection_not_reached"
+                    )
             if url is not None:
                 local_seen.add(source_url_key(url))
             rows.append(
@@ -196,6 +205,7 @@ class SourceDiagnostic:
     linkedin_outcomes: Counter[str] = field(default_factory=Counter)
     rejection_reasons: Counter[str] = field(default_factory=Counter)
     matched_target_roles: Counter[str] = field(default_factory=Counter)
+    grounding_checks: list[dict[str, object]] = field(default_factory=list)
 
     def record_extraction_input(
         self, content: str, source_url: str, page_title: str | None
@@ -211,8 +221,11 @@ class SourceDiagnostic:
         self.input_linkedin_profile_present = bool(_LINKEDIN_PROFILE.search(preview))
 
     def record_contact(
-        self, finding: ContactFinding, candidate: GroundedContactCandidate | None,
+        self,
+        finding: ContactFinding,
+        candidate: GroundedContactCandidate | None,
         rejection_reason: str | None,
+        grounding: GroundingDiagnostic | None = None,
     ) -> None:
         contact = candidate.contact if candidate else None
         self.accepted_count += int(contact is not None)
@@ -221,6 +234,17 @@ class SourceDiagnostic:
             self.rejection_reasons[rejection_reason] += 1
         role_ref = finding.matched_target_role_ref or "unmatched"
         self.matched_target_roles[trace_text(role_ref, 100)] += 1
+        if grounding is not None or rejection_reason:
+            self.grounding_checks.append(
+                {
+                    "target_role_ref": trace_text(role_ref, 100),
+                    "reason_code": (
+                        grounding.reason_code
+                        if grounding is not None
+                        else rejection_reason
+                    ),
+                }
+            )
         self.email_outcomes[
             _channel_outcome(
                 finding.email, contact.email if contact else None, contact is not None
@@ -276,5 +300,6 @@ def observe_source(
             linkedin_outcomes=json.dumps(diagnostic.linkedin_outcomes),
             rejection_reasons=json.dumps(diagnostic.rejection_reasons),
             matched_target_roles=json.dumps(diagnostic.matched_target_roles),
+            grounding_checks=json.dumps(diagnostic.grounding_checks),
         ):
             pass

@@ -34,6 +34,7 @@ from virtual_company.services.engagement_contact_discovery_stats import (
 )
 from virtual_company.services.engagement_contact_matching import (
     GroundedContactCandidate,
+    GroundingDiagnostic,
     deduplicate_contacts,
     ground_contact,
     public_source_url,
@@ -236,6 +237,7 @@ def grounded(
     page_title: str | None = None,
     content_truncated: bool = False,
     roles: list[TargetRoleInput] | None = None,
+    diagnostics: GroundingDiagnostic | None = None,
     **fields: str | None,
 ) -> GroundedContactCandidate | None:
     return ground_contact(
@@ -254,6 +256,7 @@ def grounded(
         content=content if content is not None else excerpt,
         page_title=page_title,
         content_truncated=content_truncated,
+        diagnostics=diagnostics,
     )
 
 
@@ -277,6 +280,162 @@ def test_grounding_rejects_unsupported_or_separated_anchors(
     excerpt: str, title: str, content: str | None
 ) -> None:
     assert grounded(excerpt, title=title, content=content) is None
+
+
+@pytest.mark.parametrize(
+    ("excerpt", "title", "source", "content", "reason_code"),
+    [
+        (
+            "Different record",
+            "CTO",
+            "https://acme.example/team",
+            "Alex Chen is CTO at Acme.",
+            "literal_excerpt_mismatch",
+        ),
+        (
+            "Morgan Lee is CTO at Acme.",
+            "CTO",
+            "https://acme.example/team",
+            "Morgan Lee is CTO at Acme.",
+            "missing_name_anchor",
+        ),
+        (
+            "Alex Chen is CTO at Acme.",
+            "CEO",
+            "https://acme.example/team",
+            "Alex Chen is CTO at Acme.",
+            "missing_job_title_anchor",
+        ),
+        (
+            "Alex Chen is CTO.",
+            "CTO",
+            "https://directory.example/people",
+            "Alex Chen is CTO.",
+            "missing_company_affiliation_anchor",
+        ),
+        (
+            "Alex Chen CTO",
+            "CTO",
+            "https://acme.example/team",
+            "Alex Chen\n\nCTO",
+            "local_anchor_proximity_failed",
+        ),
+    ],
+)
+def test_grounding_diagnostics_identify_failed_checks_without_changing_decisions(
+    excerpt: str,
+    title: str,
+    source: str,
+    content: str,
+    reason_code: str,
+) -> None:
+    finding_without_diagnostics = grounded(
+        excerpt, title=title, source=source, content=content
+    )
+    diagnostic = GroundingDiagnostic()
+    finding_with_diagnostics = grounded(
+        excerpt, title=title, source=source, content=content, diagnostics=diagnostic
+    )
+
+    assert finding_without_diagnostics is None
+    assert finding_with_diagnostics is None
+    assert diagnostic.reason_code == reason_code
+
+
+def test_grounding_diagnostics_preserve_first_party_affiliation_semantics() -> None:
+    excerpt = "Alex Chen is CTO."
+    first_party = GroundingDiagnostic()
+    third_party = GroundingDiagnostic()
+
+    first_party_without_diagnostics = grounded(excerpt)
+    first_party_with_diagnostics = grounded(excerpt, diagnostics=first_party)
+    third_party_without_diagnostics = grounded(
+        excerpt, source="https://directory.example/people"
+    )
+    third_party_with_diagnostics = grounded(
+        excerpt, source="https://directory.example/people", diagnostics=third_party
+    )
+    assert first_party_without_diagnostics == first_party_with_diagnostics
+    assert first_party_with_diagnostics is not None
+    assert third_party_without_diagnostics == third_party_with_diagnostics is None
+    assert third_party.reason_code == "missing_company_affiliation_anchor"
+
+    supported_third_party_excerpt = "Alex Chen is CTO at Acme."
+    supported_third_party = GroundingDiagnostic()
+    supported_without_diagnostics = grounded(
+        supported_third_party_excerpt, source="https://directory.example/people"
+    )
+    supported_with_diagnostics = grounded(
+        supported_third_party_excerpt,
+        source="https://directory.example/people",
+        diagnostics=supported_third_party,
+    )
+    assert supported_without_diagnostics == supported_with_diagnostics
+    assert supported_with_diagnostics is not None
+    assert supported_third_party.reason_code == "accepted"
+
+
+def test_grounding_diagnostics_preserve_existing_chronology_boundary() -> None:
+    excerpt = "Alex Chen is CTO at Acme."
+    content = f"{excerpt} Alex Chen later left Acme and joined Beta."
+    without_diagnostics = grounded(
+        excerpt, source="https://directory.example/people", content=content
+    )
+    diagnostic = GroundingDiagnostic()
+    with_diagnostics = grounded(
+        excerpt,
+        source="https://directory.example/people",
+        content=content,
+        diagnostics=diagnostic,
+    )
+
+    assert without_diagnostics is not None
+    assert with_diagnostics is not None
+    assert diagnostic.reason_code == "accepted"
+
+
+def test_grounding_diagnostics_mark_invalid_required_fields() -> None:
+    diagnostic = GroundingDiagnostic()
+    without_diagnostics = grounded("Alex Chen CTO", name=" ")
+    with_diagnostics = grounded("Alex Chen CTO", name=" ", diagnostics=diagnostic)
+    assert without_diagnostics == with_diagnostics is None
+    assert diagnostic.reason_code == "invalid_required_fields"
+
+
+@pytest.mark.parametrize(
+    ("role_ref", "reason", "expected"),
+    [
+        ("unknown", "Relevant to the evaluation.", "invalid_target_role_reference"),
+        ("r1", " ", "invalid_discovery_reason"),
+    ],
+)
+def test_grounding_diagnostics_include_existing_pre_grounding_rejections(
+    role_ref: str, reason: str, expected: str
+) -> None:
+    service, *_ = engine()
+    finding = ContactFinding(
+        full_name="Alex Chen",
+        job_title="CTO",
+        matched_target_role_ref=role_ref,
+        reason=reason,
+        excerpt="Alex Chen is CTO at Acme.",
+    )
+    diagnostic = GroundingDiagnostic()
+
+    candidate, rejection = service._ground_finding(
+        finding,
+        CONTEXT,
+        ContactDiscoveryStats(),
+        "https://acme.example/team",
+        finding.excerpt,
+        None,
+        False,
+        diagnostic,
+    )
+
+    assert candidate is None
+    assert rejection == expected
+    assert diagnostic.reason_code == expected
 
 
 def test_grounded_fields_only_allow_explicit_business_emails_and_profiles() -> None:
@@ -2542,7 +2701,10 @@ async def test_discovery_diagnostics_capture_redacted_queries_and_source_outcome
     ]
     assert rows[0]["url"] == "https://acme.example/team"
     assert rows[0]["title"].startswith("Technical team") and len(rows[0]["title"]) == 160
-    assert rows[0]["snippet"].startswith("Architecture group") and len(rows[0]["snippet"]) == 320
+    assert (
+        rows[0]["snippet"].startswith("Architecture group")
+        and len(rows[0]["snippet"]) == 320
+    )
     duplicate, linked_in = json.loads(searches[1]["results_json"])
     assert duplicate["disposition"] == "duplicate"
     assert duplicate["source_index"] == rows[0]["source_index"] == 1
@@ -2559,16 +2721,48 @@ async def test_discovery_diagnostics_capture_redacted_queries_and_source_outcome
     assert fetched["extraction_input_chars"] == len(content)
     assert fetched["input_email_present"] is True
     assert fetched["input_linkedin_profile_present"] is True
-    assert (fetched["extracted_count"], fetched["accepted_count"], fetched["rejected_count"]) == (4, 3, 1)
-    expected_channels = {"attributed": 1, "not_attributed": 1, "absent": 1, "not_evaluated": 1}
+    assert (
+        fetched["extracted_count"],
+        fetched["accepted_count"],
+        fetched["rejected_count"],
+    ) == (4, 3, 1)
+    expected_channels = {
+        "attributed": 1,
+        "not_attributed": 1,
+        "absent": 1,
+        "not_evaluated": 1,
+    }
     assert json.loads(fetched["email_outcomes"]) == expected_channels
     assert json.loads(fetched["linkedin_outcomes"]) == expected_channels
-    assert json.loads(fetched["rejection_reasons"]) == {"invalid_target_role_reference": 1}
+    assert json.loads(fetched["rejection_reasons"]) == {
+        "invalid_target_role_reference": 1
+    }
+    grounding_checks = json.loads(fetched["grounding_checks"])
+    assert [item["reason_code"] for item in grounding_checks] == [
+        "accepted",
+        "accepted",
+        "accepted",
+        "invalid_target_role_reference",
+    ]
+    assert all(set(item) == {"target_role_ref", "reason_code"} for item in grounding_checks)
     assert json.loads(fetched["matched_target_roles"]) == {"r1": 3, "unknown": 1}
-    assert (skipped["source_index"], skipped["fetch_outcome"], skipped["http_status"]) == (2, "unavailable", 429)
+    assert (
+        skipped["source_index"],
+        skipped["fetch_outcome"],
+        skipped["http_status"],
+    ) == (2, "unavailable", 429)
     assert skipped["source_rejection_reason"] == "http_429"
-    assert skipped["extracted_count"] == skipped["accepted_count"] == skipped["rejected_count"] == 0
-    assert skipped["input_email_present"] is skipped["input_linkedin_profile_present"] is None
+    assert (
+        skipped["extracted_count"]
+        == skipped["accepted_count"]
+        == skipped["rejected_count"]
+        == 0
+    )
+    assert (
+        skipped["input_email_present"]
+        is skipped["input_linkedin_profile_present"]
+        is None
+    )
 
     for spans in discovery_traces.values():
         for span in spans:
@@ -2576,15 +2770,25 @@ async def test_discovery_diagnostics_capture_redacted_queries_and_source_outcome
             assert span["engagement_contact_discovery_run_id"] == str(run_id)
             assert span["workflow_execution_id"] == str(execution_id)
     captured = json.dumps(discovery_traces)
-    for sensitive in (address, profile, "private-profile", "hidden-", "+61 412",
-                      "alex@acme.example", PROFILE, "Alex Chen", "private%40"):
+    for sensitive in (
+        address,
+        profile,
+        "private-profile",
+        "hidden-",
+        "+61 412",
+        "alex@acme.example",
+        PROFILE,
+        "Alex Chen",
+        "private%40",
+    ):
         assert sensitive not in captured
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stage", ["search", "fetch", "extraction", "cancelled"])
 async def test_discovery_diagnostics_preserve_partial_outcomes(
-    stage: str, discovery_traces: dict[str, list[dict[str, object]]],
+    stage: str,
+    discovery_traces: dict[str, list[dict[str, object]]],
 ) -> None:
     service, search, fetch, extraction = engine()
     source = "https://acme.example/team"
@@ -2593,10 +2797,13 @@ async def test_discovery_diagnostics_preserve_partial_outcomes(
     fetch.return_value = WebPage(url=source, content="Company team.")
     extraction.side_effect = LLMRateLimitError("private@example.test")
     if stage == "search":
-        service._query_generation.generate_structured.return_value = {"queries": [
-            planned_query(), planned_query("Acme second search", priority=2),
-            planned_query("Acme never searched", priority=3),
-        ]}
+        service._query_generation.generate_structured.return_value = {
+            "queries": [
+                planned_query(),
+                planned_query("Acme second search", priority=2),
+                planned_query("Acme never searched", priority=3),
+            ]
+        }
         search.side_effect = [response, WebSearchTimeoutError("private@example.test")]
         expected_error = WebSearchTimeoutError
     elif stage == "fetch":

@@ -145,20 +145,33 @@ def _literal_text(value: str, *, separator: str) -> str:
     return rf"(?<!\w){words}(?!\w)"
 
 
-def _has_grounded_anchors(evidence: _Evidence, anchors: tuple[str, ...]) -> bool:
-    # Source lines are already compacted. A field can wrap, but cannot skip a line.
+def _grounding_rejection_reason(
+    evidence: _Evidence, anchors: tuple[str, ...]
+) -> str | None:
+    """Apply excerpt and local-anchor checks once and return the rejection reason."""
+    excerpt = _literal_text(evidence.excerpt, separator=r"\s+")
+    occurrences = list(re.finditer(excerpt, evidence.text))
+    if not occurrences:
+        return "literal_excerpt_mismatch"
+
+    anchor_patterns = [
+        re.compile(_literal_text(anchor, separator=r"[ \n]"), re.IGNORECASE)
+        for anchor in anchors
+    ]
     fields = [_literal_text(value, separator=r"[ \n]") for value in anchors]
     pattern = re.compile("|".join(f"({field})" for field in fields), re.IGNORECASE)
-    excerpt = _literal_text(evidence.excerpt, separator=r"\s+")
-    for occurrence in re.finditer(excerpt, evidence.text):
+    anchor_present = [False] * len(anchors)
+    for occurrence in occurrences:
+        passage = occurrence[0]
+        for index, anchor_pattern in enumerate(anchor_patterns):
+            anchor_present[index] |= bool(anchor_pattern.search(passage))
         if evidence.truncated and occurrence.end() == len(evidence.text):
             continue
         # Use the fetched layout even when the model flattens line breaks.
-        passage = occurrence[0]
         seen: set[int | None] = set()
         end = 0
         for match in pattern.finditer(passage):
-            gap = passage[end:match.start()]
+            gap = passage[end : match.start()]
             before_break, _, after_break = gap.partition("\n")
             # Do not link across sentences, skipped lines, or populated lines on both sides.
             if (
@@ -169,9 +182,15 @@ def _has_grounded_anchors(evidence: _Evidence, anchors: tuple[str, ...]) -> bool
                 seen.clear()
             seen.add(match.lastindex)
             if len(seen) == len(anchors):
-                return True
+                return None
             end = match.end()
-    return False
+    if not anchor_present[0]:
+        return "missing_name_anchor"
+    if not anchor_present[1]:
+        return "missing_job_title_anchor"
+    if len(anchors) > 2 and not anchor_present[2]:
+        return "missing_company_affiliation_anchor"
+    return "local_anchor_proximity_failed"
 
 
 def _attributed_email(
@@ -240,6 +259,13 @@ class GroundedContactCandidate:
         return self.source_key[3]
 
 
+@dataclass
+class GroundingDiagnostic:
+    """Opt-in, content-free explanation of the deterministic grounding decision."""
+
+    reason_code: str | None = None
+
+
 def ground_contact(
     finding: ContactFinding,
     *,
@@ -250,6 +276,7 @@ def ground_contact(
     content: str,
     page_title: str | None = None,
     content_truncated: bool = False,
+    diagnostics: GroundingDiagnostic | None = None,
 ) -> GroundedContactCandidate | None:
     name, title, excerpt = map(
         compact, (finding.full_name, finding.job_title, finding.excerpt)
@@ -266,9 +293,19 @@ def ground_contact(
     anchors = (comparison_name, comparison_title)
     if not first_party:
         anchors += (comparison_company,)
-    if not all(value and "\x00" not in value for value in (*anchors, excerpt, comparison_company)):
+    fields_valid = all(
+        value and "\x00" not in value
+        for value in (*anchors, excerpt, comparison_company)
+    )
+    if not fields_valid:
+        if diagnostics is not None:
+            diagnostics.reason_code = "invalid_required_fields"
         return None
-    if not _has_grounded_anchors(evidence, anchors):
+
+    rejection_reason = _grounding_rejection_reason(evidence, anchors)
+    if diagnostics is not None:
+        diagnostics.reason_code = rejection_reason or "accepted"
+    if rejection_reason:
         return None
     contact = ContactCreate(
         full_name=name,

@@ -52,6 +52,7 @@ from virtual_company.services.engagement_contact_discovery_stats import (
 )
 from virtual_company.services.engagement_contact_matching import (
     GroundedContactCandidate,
+    GroundingDiagnostic,
     compact,
     deduplicate_contacts,
     ground_contact,
@@ -656,11 +657,21 @@ class EngagementContactDiscoveryService:
             diagnostic.processing_outcome = "grounding"
             diagnostic.extracted_count = len(findings.contacts)
         for finding in findings.contacts:
+            grounding = GroundingDiagnostic() if diagnostic is not None else None
             candidate, rejection_reason = self._ground_finding(
-                finding, context, stats, final_url, content, page.title, content_truncated
+                finding,
+                context,
+                stats,
+                final_url,
+                content,
+                page.title,
+                content_truncated,
+                grounding,
             )
             if diagnostic is not None:
-                diagnostic.record_contact(finding, candidate, rejection_reason)
+                diagnostic.record_contact(
+                    finding, candidate, rejection_reason, grounding
+                )
             if candidate:
                 accepted.append(candidate)
                 stats.grounded_candidate_count += 1
@@ -676,20 +687,27 @@ class EngagementContactDiscoveryService:
         content: str,
         page_title: str | None,
         content_truncated: bool,
+        grounding: GroundingDiagnostic | None = None,
     ) -> tuple[GroundedContactCandidate | None, str | None]:
         stats.evaluated_candidate_count += 1
         role = context.roles_by_ref.get(finding.matched_target_role_ref or "")
         if role is None:
             stats.invalid_role_reference_count += 1
+            if grounding is not None:
+                grounding.reason_code = "invalid_target_role_reference"
             get_observability().event(
-                "engagement_contact_candidate_rejected", rejection_stage="target_role_reference"
+                "engagement_contact_candidate_rejected",
+                rejection_stage="target_role_reference",
             )
             return None, "invalid_target_role_reference"
         reason = finding.reason or ""
         if not reason.strip() or "\x00" in reason:
             stats.invalid_discovery_reason_count += 1
+            if grounding is not None:
+                grounding.reason_code = "invalid_discovery_reason"
             get_observability().event(
-                "engagement_contact_candidate_rejected", rejection_stage="discovery_reason"
+                "engagement_contact_candidate_rejected",
+                rejection_stage="discovery_reason",
             )
             return None, "invalid_discovery_reason"
         grounding_started = perf_counter()
@@ -703,9 +721,12 @@ class EngagementContactDiscoveryService:
                 content=content,
                 page_title=page_title,
                 content_truncated=content_truncated,
+                diagnostics=grounding,
             )
         finally:
-            stats.grounding_duration_ms += int((perf_counter() - grounding_started) * 1000)
+            stats.grounding_duration_ms += int(
+                (perf_counter() - grounding_started) * 1000
+            )
         if not candidate:
             stats.factual_grounding_rejection_count += 1
             get_observability().event(
