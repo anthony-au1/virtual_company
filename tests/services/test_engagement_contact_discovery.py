@@ -40,6 +40,7 @@ from virtual_company.services.engagement_contact_matching import (
     public_source_url,
     source_url_key,
 )
+from virtual_company.tools.html_to_text import html_to_text
 from virtual_company.tools.web_fetch import (
     WebFetchHttpError,
     WebFetchNetworkError,
@@ -79,9 +80,8 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     monkeypatch.setattr(
         module, "create_web_search_tool", lambda settings, *, capture_results: object()
     )
-    monkeypatch.setattr(
-        module, "create_web_fetch_tool", lambda settings, *, capture_urls: object()
-    )
+    fetch_factory = MagicMock()
+    monkeypatch.setattr(module, "create_web_fetch_tool", fetch_factory)
 
     configured = module.create_configured_engagement_contact_discovery_service(
         MagicMock(), Settings()
@@ -99,6 +99,9 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     assert configured._query_generation._capture_io_override is False
     assert isinstance(configured._ranking, InstrumentedLLMProvider)
     assert configured._ranking._capture_io_override is False
+    fetch_factory.assert_called_once_with(
+        configured._settings, capture_urls=False, preserve_html_text=True
+    )
 
 
 def test_configured_contact_discovery_propagates_ranking_configuration_error(
@@ -120,9 +123,7 @@ def test_configured_contact_discovery_propagates_ranking_configuration_error(
     monkeypatch.setattr(
         module, "create_web_search_tool", lambda settings, *, capture_results: object()
     )
-    monkeypatch.setattr(
-        module, "create_web_fetch_tool", lambda settings, *, capture_urls: object()
-    )
+    monkeypatch.setattr(module, "create_web_fetch_tool", MagicMock())
 
     with pytest.raises(LLMConfigurationError, match="ranking provider"):
         module.create_configured_engagement_contact_discovery_service(
@@ -258,6 +259,21 @@ def grounded(
         content_truncated=content_truncated,
         diagnostics=diagnostics,
     )
+
+
+def test_converted_contact_links_are_usable_by_existing_grounding() -> None:
+    content = html_to_text("""
+        <p>Alex Chen is CTO at Acme.</p>
+        <p><a href="mailto:alex%40acme.example?subject=Hello">Alex Chen’s email</a></p>
+        <p><a href="//www.linkedin.com/in/alex-chen">Alex Chen’s LinkedIn profile</a></p>
+    """)
+    profile_url = "https://www.linkedin.com/in/alex-chen"
+
+    candidate = grounded(content, email="alex@acme.example", linkedin_url=profile_url)
+
+    assert candidate is not None
+    assert candidate.contact.email == "alex@acme.example"
+    assert candidate.contact.linkedin_url == profile_url
 
 
 @pytest.mark.parametrize(
@@ -2456,19 +2472,34 @@ async def test_unexpected_fetch_errors_and_cancellation_still_propagate(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fetch_truncated", [False, True])
+@pytest.mark.parametrize(
+    ("length", "fetch_truncated", "expected_truncated"),
+    [
+        (29_999, False, False),
+        (30_000, False, False),
+        (30_001, False, True),
+        (29_999, True, True),
+        (50_000, True, True),
+    ],
+)
 async def test_truncation_summary_counts_fetch_and_application_truncation_once(
     monkeypatch: pytest.MonkeyPatch,
+    length: int,
     fetch_truncated: bool,
+    expected_truncated: bool,
 ) -> None:
     from virtual_company.services import engagement_contact_discovery as module
 
     events: list[tuple[str, dict[str, object]]] = []
 
     class Telemetry:
-        capture_io = False
+        capture_io = True
 
         def context(self, **_: object):
+            return nullcontext()
+
+        def span(self, name: str, **fields: object):
+            events.append((name, fields))
             return nullcontext()
 
         def event(self, name: str, **fields: object) -> None:
@@ -2495,7 +2526,9 @@ async def test_truncation_summary_counts_fetch_and_application_truncation_once(
     search.return_value = SearchResponse(
         results=[SearchResult(url="https://acme.example/team", title="Team")]
     )
-    page_text = "Alex Chen is CTO at Acme." + (" x" * 7_600)
+    excerpt = "Alex Chen is CTO at Acme."
+    page_text = html_to_text(f"<p>{excerpt}</p><p>{'&#233;' * (length - len(excerpt) - 1)}</p>")
+    assert len(page_text) == length
     fetch.return_value = WebPage(
         url="https://acme.example/team", content=page_text, truncated=fetch_truncated
     )
@@ -2517,8 +2550,17 @@ async def test_truncation_summary_counts_fetch_and_application_truncation_once(
         fields for name, fields in events
         if name == "engagement_contact_discovery_summary"
     )
-    assert summary["truncated_page_count"] == 1
-    assert observed_truncation == [True]
+    source_diagnostic = next(
+        fields for name, fields in events
+        if name == "engagement.contact_discovery_source"
+    )
+    expected_input = page_text[:30_000]
+    assert json.loads(extraction.await_args.kwargs["user_prompt"])["public_page"] == expected_input
+    assert source_diagnostic["fetched_content_chars"] == length
+    assert source_diagnostic["extraction_input_chars"] == len(expected_input)
+    assert source_diagnostic["content_truncated"] is expected_truncated
+    assert summary["truncated_page_count"] == int(expected_truncated)
+    assert observed_truncation == [expected_truncated]
 
 
 @pytest.mark.asyncio

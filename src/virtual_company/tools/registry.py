@@ -33,7 +33,10 @@ def create_web_search_tool(
 
 
 def create_web_fetch_tool(
-    settings: Settings | None = None, *, capture_urls: bool = True
+    settings: Settings | None = None,
+    *,
+    capture_urls: bool = True,
+    preserve_html_text: bool = False,
 ) -> WebFetchTool:
     """Build the instrumented direct-HTTP fetch implementation."""
     from virtual_company.tools.httpx_web_fetch import HttpxWebFetchTool
@@ -45,6 +48,7 @@ def create_web_fetch_tool(
             timeout_seconds=resolved_settings.web_fetch_timeout_seconds,
             max_response_bytes=resolved_settings.web_fetch_max_response_bytes,
             max_content_chars=resolved_settings.web_fetch_max_content_chars,
+            preserve_html_text=preserve_html_text,
         ),
         capture_urls=capture_urls,
     )

@@ -76,10 +76,10 @@ requires the exact candidate permutation and uses original eligible order if
 the response is invalid or the ranking call fails. Discovery reuse, initial
 investigation and follow-up use the same ranking prompt.
 
-| Settings variable | Default | Range | Successful fetches targeted per company and stage |
-|---|---:|---:|---|
-| `COMPANY_RESEARCH_SUCCESSFUL_FETCH_TARGET_PER_COMPANY` | 5 | 1–20 | Discovery reuse and initial company search |
-| `COMPANY_RESEARCH_FOLLOWUP_SUCCESSFUL_FETCH_TARGET_PER_COMPANY` | 3 | 1–20 | Follow-up search |
+| Settings variable                                               | Default | Range | Successful fetches targeted per company and stage |
+|-----------------------------------------------------------------|--------:|------:|---------------------------------------------------|
+| `COMPANY_RESEARCH_SUCCESSFUL_FETCH_TARGET_PER_COMPANY`          |       5 |  1–20 | Discovery reuse and initial company search        |
+| `COMPANY_RESEARCH_FOLLOWUP_SUCCESSFUL_FETCH_TARGET_PER_COMPANY` |       3 |  1–20 | Follow-up search                                  |
 
 The target determines the preferred prefix. Fetches run in bounded waves and
 draw from the remaining eligible pool to replace failures. Attempts can
@@ -139,10 +139,10 @@ without establishing a company-wide upper bound. If decisive size facts
 disagree, the evaluator prefers a proven minimum MATCH or maximum MISMATCH
 where available. An unresolved size criterion yields UNKNOWN.
 
-| Criterion outcomes | Aggregate status |
-|---|---|
-| All MATCH | `QUALIFIED` |
-| At least one MISMATCH | `NOT_QUALIFIED` |
+| Criterion outcomes                   | Aggregate status        |
+|--------------------------------------|-------------------------|
+| All MATCH                            | `QUALIFIED`             |
+| At least one MISMATCH                | `NOT_QUALIFIED`         |
 | No MISMATCH and at least one UNKNOWN | `INSUFFICIENT_EVIDENCE` |
 
 For example, eight matches and two unknowns yield INSUFFICIENT_EVIDENCE.
@@ -172,16 +172,16 @@ and [Final qualification snapshots](../database-schema.md#final-qualification-sn
 
 Paths below are relative to `/api/v1`.
 
-| Operation | Path | Response |
-|---|---|---|
-| Create, list, read or edit Campaigns | `/campaigns`, `/campaigns/{campaign_id}` | 201 on create, 200 on read or edit, with an unpaginated list. Sealed definition edits return 409 |
-| Delete an unused Campaign | `DELETE /campaigns/{campaign_id}` | 204 when allowed. Research execution history conflicts |
-| Schedule Research | `POST /campaigns/{campaign_id}/research` | 202 with Run ID and status |
-| Read Campaign membership | `GET /campaigns/{campaign_id}/companies` | Unpaginated company array |
-| Read history | `GET /research-runs` | Unpaginated Run summary array |
-| Read Run results | `GET /research-runs/{run_id}/results` | Run and Campaign summaries and an unpaginated companies array |
-| Read company profile or Evidence | `GET /companies/{company_id}`, `GET /companies/{company_id}/evidence` | Company profile or unpaginated Evidence array |
-| Delete a Run | `DELETE /research-runs/{run_id}` | 204 when allowed. Active or referenced Runs conflict |
+| Operation                            | Path                                                                  | Response                                                                                         |
+|--------------------------------------|-----------------------------------------------------------------------|--------------------------------------------------------------------------------------------------|
+| Create, list, read or edit Campaigns | `/campaigns`, `/campaigns/{campaign_id}`                              | 201 on create, 200 on read or edit, with an unpaginated list. Sealed definition edits return 409 |
+| Delete an unused Campaign            | `DELETE /campaigns/{campaign_id}`                                     | 204 when allowed. Research execution history conflicts                                           |
+| Schedule Research                    | `POST /campaigns/{campaign_id}/research`                              | 202 with Run ID and status                                                                       |
+| Read Campaign membership             | `GET /campaigns/{campaign_id}/companies`                              | Unpaginated company array                                                                        |
+| Read history                         | `GET /research-runs`                                                  | Unpaginated Run summary array                                                                    |
+| Read Run results                     | `GET /research-runs/{run_id}/results`                                 | Run and Campaign summaries and an unpaginated companies array                                    |
+| Read company profile or Evidence     | `GET /companies/{company_id}`, `GET /companies/{company_id}/evidence` | Company profile or unpaginated Evidence array                                                    |
+| Delete a Run                         | `DELETE /research-runs/{run_id}`                                      | 204 when allowed. Active or referenced Runs conflict                                             |
 
 Results include qualification counts and company status, each criterion's
 subject, result and reason, and response Evidence resolved from the stored
@@ -220,7 +220,8 @@ Research emits candidate, ranking/fallback, retrieval, Evidence and
 qualification activity with Run correlation. Research reports read retained
 JSON from both app and worker logs, distinguish reported and estimated
 search credits, and include available model usage. Missing retained events
-limit historical reconstruction. See [Operational diagnostics](../workflow-execution.md#operational-diagnostics-and-tests).
+limit historical reconstruction.
+See [Operational diagnostics](../workflow-execution.md#operational-diagnostics-and-tests).
 
 ## Source map and tests
 

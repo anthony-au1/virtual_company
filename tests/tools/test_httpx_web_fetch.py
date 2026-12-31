@@ -20,6 +20,7 @@ from virtual_company.tools.web_fetch import (
     WebFetchSsrfError,
     WebFetchTimeoutError,
     WebFetchUnsupportedContentError,
+    WebPage,
 )
 
 
@@ -65,6 +66,102 @@ async def test_fetch_extracts_readable_html_content() -> None:
     assert "Java and Spring Boot" in page.content
     assert "<main>" not in page.content
     assert page.content_type == "text/html"
+
+
+async def fetch_html(body: bytes, **kwargs: object) -> WebPage:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=body)
+
+    return await make_tool(
+        handler, max_response_bytes=len(body), max_content_chars=50_000, **kwargs
+    ).fetch("https://example.com/team")
+
+
+@pytest.mark.asyncio
+async def test_fetch_preserves_highland_team_cards_only_when_enabled() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "highland_about_team_cards.html"
+    body = fixture.read_bytes()
+    default = await fetch_html(body)
+    contact = await fetch_html(body, preserve_html_text=True)
+
+    expected_pairs = (
+        ("Michael Bashant", "Engagement Manager"),
+        ("Thomas Polutchko", "Engagement Manager"),
+        ("Jack Guardiola", "Senior Associate"),
+    )
+    positions = []
+    for name, title in expected_pairs:
+        assert name not in default.content
+        positions.append(contact.content.index(f"{name}\n{title}"))
+    assert positions == sorted(positions)
+
+    assert default.title == contact.title == "About Highland Strategy Group"
+    assert len(default.content) == 666
+    retained_lines = iter(contact.content.splitlines())
+    assert all(line in retained_lines for line in default.content.splitlines())
+    assert not contact.truncated
+    assert "Navigation home" in contact.content
+    assert "Footer cookie preferences" in contact.content
+    assert "script sentinel" not in contact.content
+    assert "style sentinel" not in contact.content
+
+
+@pytest.mark.asyncio
+async def test_fetch_preserves_document_order_and_contact_links_across_html_structures() -> None:
+    fixture = Path(__file__).parent / "fixtures" / "contact_discovery_people.html"
+
+    page = await fetch_html(fixture.read_bytes(), preserve_html_text=True)
+
+    assert page.content.splitlines() == [
+        "Acme home Careers",
+        "Acme leadership",
+        "Our team leads applied research & product development.",
+        "Avery Park",
+        "Operations Director",
+        "Sam Rivera",
+        "Research Director",
+        "Riley Patel",
+        "Engineering Lead",
+        "Taylor Kim Product Lead",
+        "Name Title",
+        "Alex Chen CTO",
+        "Morgan Lee CFO",
+        "Jordan Ellis Design Lead",
+        "Jordan's biography covers operations and building teams.",
+        "Jordan mentors new managers.",
+        "Alex Chen’s email: alex@acme.example",
+        "Alex Chen’s LinkedIn profile: https://www.linkedin.com/in/alex-chen",
+        "Show more",
+        "We build tools for clients.",
+        "Acme footer",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_contact_fetch_keeps_http_decoding_with_a_markup_encoding_declaration() -> None:
+    async def handler(_: httpx.Request) -> httpx.Response:
+        source = '<?xml version="1.0" encoding="UTF-8"?><p>Renée Martin</p>'
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html; charset=windows-1252"},
+            content=source.encode("windows-1252"),
+        )
+
+    page = await make_tool(handler, preserve_html_text=True).fetch("https://example.com/team")
+
+    assert page.content == "Renée Martin"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [49_999, 50_000, 50_001])
+async def test_contact_fetch_limits_converted_characters(length: int) -> None:
+    content = ("é" * (length - 1)) + "Z"
+    body = f"<h1>{'&#233;' * (length - 1)}Z</h1>".encode()
+
+    page = await fetch_html(body, preserve_html_text=True)
+
+    assert page.content == content[:50_000]
+    assert page.truncated is (length > 50_000)
 
 
 @pytest.mark.asyncio

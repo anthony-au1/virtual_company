@@ -15,16 +15,16 @@ and commercial effectiveness remain unvalidated.
 
 ## Current limitations
 
-| Area | Current boundary |
-|---|---|
-| Public-source research | Coverage, accessibility and freshness vary. A completed Run can have a qualification shortfall or empty results. Exploration may also record PARTIAL under its pair-completion and error rules. |
-| Contact verification | PARTIALLY_VERIFIED indicates limited source grounding. It leaves current employment, unique identity and deliverability unconfirmed. Identity matching is scoped to a Discovery Run. Separate Runs and ambiguous within-Run evidence can leave duplicate person records. |
-| Communication channels | Email and LinkedIn attribution are optional and evidence-dependent. Both draft formats remain available without an attributed address or profile. |
-| Ranking | Research and Exploration source ranking can fall back to eligible input order. Contact ranking has a deterministic fallback for handled ranking errors. Research company ranking has no equivalent fallback. |
-| Retrieval and generation | Search pools, fetch slots, page text and generation context are bounded. Workflow-specific limits can exclude material. Valid empty Strategies or Contacts can leave no next action. |
-| Draft-only outreach | People review and use drafts externally. The application has no verified communication history, sending, delivery state or replies. A stored INITIAL supplies FOLLOW_UP context only. |
-| Worker recovery | Reconciliation can fail stale registered work. Recovery has no durable graph resume or automatic requeue. Earlier committed results can survive terminal failure. |
-| Telemetry | API and worker processes emit events. Diagnostic capture, available provider usage, Langfuse export and historical retention depend on configuration and event path. |
+| Area                     | Current boundary                                                                                                                                                                                                                                                         |
+|--------------------------|--------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Public-source research   | Coverage, accessibility and freshness vary. A completed Run can have a qualification shortfall or empty results. Exploration may also record PARTIAL under its pair-completion and error rules.                                                                          |
+| Contact verification     | PARTIALLY_VERIFIED indicates limited source grounding. It leaves current employment, unique identity and deliverability unconfirmed. Identity matching is scoped to a Discovery Run. Separate Runs and ambiguous within-Run evidence can leave duplicate person records. |
+| Communication channels   | Email and LinkedIn attribution are optional and evidence-dependent. Both draft formats remain available without an attributed address or profile.                                                                                                                        |
+| Ranking                  | Research and Exploration source ranking can fall back to eligible input order. Contact ranking has a deterministic fallback for handled ranking errors. Research company ranking has no equivalent fallback.                                                             |
+| Retrieval and generation | Search pools, fetch slots, page text and generation context are bounded. Workflow-specific limits can exclude material. Valid empty Strategies or Contacts can leave no next action.                                                                                     |
+| Draft-only outreach      | People review and use drafts externally. The application has no verified communication history, sending, delivery state or replies. A stored INITIAL supplies FOLLOW_UP context only.                                                                                    |
+| Worker recovery          | Reconciliation can fail stale registered work. Recovery has no durable graph resume or automatic requeue. Earlier committed results can survive terminal failure.                                                                                                        |
+| Telemetry                | API and worker processes emit events. Diagnostic capture, available provider usage, Langfuse export and historical retention depend on configuration and event path.                                                                                                     |
 
 See [workflow execution](workflow-execution.md),
 [ranking and fallback](ai-and-integrations.md#ranking-and-fallback),

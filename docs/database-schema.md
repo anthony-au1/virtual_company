@@ -116,17 +116,17 @@ Indexes:
 
 Table: research_run
 
-| Column            | PostgreSQL type | Nullable | Description                                 |
-|-------------------|-----------------|---------:|---------------------------------------------|
-| `id`              | UUID            |       NO | ID execution                                |
-| `campaign_id`     | UUID            |       NO | campaign                                    |
-| `status`          | VARCHAR(30)     |       NO | Application lifecycle string                |
+| Column            | PostgreSQL type | Nullable | Description                                  |
+|-------------------|-----------------|---------:|----------------------------------------------|
+| `id`              | UUID            |       NO | ID execution                                 |
+| `campaign_id`     | UUID            |       NO | campaign                                     |
+| `status`          | VARCHAR(30)     |       NO | Application lifecycle string                 |
 | `started_at`      | TIMESTAMPTZ     |       NO | creation time until worker claim replaces it |
-| `completed_at`    | TIMESTAMPTZ     |      YES | terminal completion time, including failure |
-| `error`           | TEXT            |      YES | error text                                  |
-| `companies_found` | INTEGER         |       NO | new Campaign Target memberships             |
-| `created_at`      | TIMESTAMPTZ     |       NO | Run record creation time                    |
-| `updated_at`      | TIMESTAMPTZ     |       NO | Last update time                            |
+| `completed_at`    | TIMESTAMPTZ     |      YES | terminal completion time, including failure  |
+| `error`           | TEXT            |      YES | error text                                   |
+| `companies_found` | INTEGER         |       NO | new Campaign Target memberships              |
+| `created_at`      | TIMESTAMPTZ     |       NO | Run record creation time                     |
+| `updated_at`      | TIMESTAMPTZ     |       NO | Last update time                             |
 
 Current code uses these business-run values:
 
@@ -396,18 +396,18 @@ question/condition it addresses. Persistence validates that both belong to
 the same Exploration. Run ownership is derived through `exploration_company`.
 Evidence is an immutable derived artifact for MVP.
 
-| Column                      | PostgreSQL type | Nullable | Description                       |
-|-----------------------------|-----------------|---------:|-----------------------------------|
-| `id`                        | UUID            |       NO | Evidence ID                       |
-| `exploration_company_id`    | UUID            |       NO | Company context for this evidence |
-| `exploration_obligation_id` | UUID            |       NO | Obligation motivating collection  |
-| `claim`                     | TEXT            |       NO | Concise factual assertion         |
-| `supporting_excerpt`        | TEXT            |       NO | Exact grounded source excerpt     |
+| Column                      | PostgreSQL type | Nullable | Description                                       |
+|-----------------------------|-----------------|---------:|---------------------------------------------------|
+| `id`                        | UUID            |       NO | Evidence ID                                       |
+| `exploration_company_id`    | UUID            |       NO | Company context for this evidence                 |
+| `exploration_obligation_id` | UUID            |       NO | Obligation motivating collection                  |
+| `claim`                     | TEXT            |       NO | Concise factual assertion                         |
+| `supporting_excerpt`        | TEXT            |       NO | Exact grounded source excerpt                     |
 | `source_url`                | TEXT            |       NO | Final URL when available, otherwise requested URL |
-| `requested_url`             | TEXT            |      YES | Original URL when redirected      |
-| `source_title`              | TEXT            |      YES | Title from fetched page           |
-| `created_at`                | TIMESTAMPTZ     |       NO | When evidence was saved           |
-| `updated_at`                | TIMESTAMPTZ     |       NO | Last update time                  |
+| `requested_url`             | TEXT            |      YES | Original URL when redirected                      |
+| `source_title`              | TEXT            |      YES | Title from fetched page                           |
+| `created_at`                | TIMESTAMPTZ     |       NO | When evidence was saved                           |
+| `updated_at`                | TIMESTAMPTZ     |       NO | Last update time                                  |
 
 Constraints:
 
@@ -424,7 +424,8 @@ Indexes:
 
 Search query, search-result title/snippet, provider metadata, and fetched page
 body are transient. The writer prefers the final URL for `source_url` and
-stores the requested URL separately only when different. Fetch and extraction grouping use requested locators. Redirect aliases can
+stores the requested URL separately only when different. Fetch and extraction grouping use requested locators. Redirect
+aliases can
 therefore be fetched and extracted separately. See
 [Source selection and backfill](workflows/exploration.md#source-selection-and-backfill).
 
@@ -891,16 +892,16 @@ different discovery runs. Indexes: primary-key index on (`id`) and
 
 An editable generated outreach message owned by one discovered contact.
 
-| Column                  | PostgreSQL type | Nullable / default               | Description                 |
-|-------------------------|-----------------|----------------------------------|-----------------------------|
-| `id`                    | UUID            | NO; PK                           | Draft identifier            |
-| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact owning the draft    |
-| `message_type`          | VARCHAR(32)     | NO                               | `INITIAL`, `FOLLOW_UP`      |
-| `channel`               | VARCHAR(32)     | NO                               | `EMAIL`, `LINKEDIN`         |
-| `subject`               | TEXT            | YES                              | Optional subject            |
-| `body`                  | TEXT            | NO                               | Message body                |
-| `created_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Creation time               |
-| `updated_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Last update time            |
+| Column                  | PostgreSQL type | Nullable / default               | Description              |
+|-------------------------|-----------------|----------------------------------|--------------------------|
+| `id`                    | UUID            | NO; PK                           | Draft identifier         |
+| `engagement_contact_id` | UUID            | NO; FK → `engagement_contact.id` | Contact owning the draft |
+| `message_type`          | VARCHAR(32)     | NO                               | `INITIAL`, `FOLLOW_UP`   |
+| `channel`               | VARCHAR(32)     | NO                               | `EMAIL`, `LINKEDIN`      |
+| `subject`               | TEXT            | YES                              | Optional subject         |
+| `body`                  | TEXT            | NO                               | Message body             |
+| `created_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Creation time            |
+| `updated_at`            | TIMESTAMPTZ     | NO; DEFAULT `now()`              | Last update time         |
 
 One Contact can own multiple drafts. The Contact FK scopes each draft to its
 Discovery Run indirectly. Channel and message type are strings validated

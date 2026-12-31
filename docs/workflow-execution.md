@@ -11,12 +11,12 @@ row stores execution status, queue time, ownership and liveness. The unique
 `(workflow_type, run_id)` pair refers to a business Run through the
 repository's type mapping. See [Database schema](database-schema.md#shared-workflow-execution-infrastructure).
 
-| Workflow type | Business record | Scheduling owner |
-|---|---|---|
-| `research` | Research Run | The Campaign route asks the service to seal the definition and commit the Run and queued execution, then publishes |
-| `exploration` | Exploration Run | A separate execute route asks the service to switch the saved READY Run to QUEUED and commit the execution, then publishes |
-| `engagement_strategy` | Engagement Run | The Engagement service validates, registers and saves the Run and Target, then publishes |
-| `engagement_contact_discovery` | Contact Discovery Run | The Contact service locks and validates the existing Run, registers the execution and commits, then publishes |
+| Workflow type                  | Business record       | Scheduling owner                                                                                                           |
+|--------------------------------|-----------------------|----------------------------------------------------------------------------------------------------------------------------|
+| `research`                     | Research Run          | The Campaign route asks the service to seal the definition and commit the Run and queued execution, then publishes         |
+| `exploration`                  | Exploration Run       | A separate execute route asks the service to switch the saved READY Run to QUEUED and commit the execution, then publishes |
+| `engagement_strategy`          | Engagement Run        | The Engagement service validates, registers and saves the Run and Target, then publishes                                   |
+| `engagement_contact_discovery` | Contact Discovery Run | The Contact service locks and validates the existing Run, registers the execution and commits, then publishes              |
 
 An unscheduled Discovery Run is QUEUED at the business level and has no
 shared execution until a separate execute action. Read the nullable
@@ -70,12 +70,12 @@ The shared database constraint accepts QUEUED, RUNNING, COMPLETED,
 PARTIAL, FAILED and CANCELLED. Each adapter emits the outcomes relevant
 to its workflow.
 
-| Workflow | Normal graph outcome | Execution error or cancellation while owned |
-|---|---|---|
-| Research | COMPLETED, including qualification shortfalls | FAILED on exception or cancellation |
-| Exploration | COMPLETED or PARTIAL according to processing failures and pair completion | FAILED on fatal error, CANCELLED on cancellation |
-| Strategy Generation | COMPLETED for a valid single-Target batch, including zero Strategies | FAILED or CANCELLED |
-| Contact Discovery | COMPLETED, including zero Contacts | FAILED or CANCELLED |
+| Workflow            | Normal graph outcome                                                      | Execution error or cancellation while owned      |
+|---------------------|---------------------------------------------------------------------------|--------------------------------------------------|
+| Research            | COMPLETED, including qualification shortfalls                             | FAILED on exception or cancellation              |
+| Exploration         | COMPLETED or PARTIAL according to processing failures and pair completion | FAILED on fatal error, CANCELLED on cancellation |
+| Strategy Generation | COMPLETED for a valid single-Target batch, including zero Strategies      | FAILED or CANCELLED                              |
+| Contact Discovery   | COMPLETED, including zero Contacts                                        | FAILED or CANCELLED                              |
 
 Exploration's READY selection and Contact Discovery's unregistered QUEUED
 record precede shared execution. The Strategy business vocabulary includes

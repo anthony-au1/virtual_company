@@ -92,12 +92,12 @@ its own results. A Strategy can be valid and approved without usable roles,
 in which case Discovery creation or scheduling returns 422 with
 `detail.code=CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED`.
 
-| Setting | Default | Range | Scope |
-|---|---:|---:|---|
-| `CONTACT_DISCOVERY_MAX_QUERIES` | 5 | 1–6 | Queries per plan |
-| `CONTACT_DISCOVERY_RESULTS_PER_QUERY` | 10 | 1–10 | Results per query, also capped by `WEB_SEARCH_MAX_RESULTS` |
-| `CONTACT_DISCOVERY_MAX_CANDIDATES` | 20 | 1–60 | Selected source requests, also capped by `WEB_SEARCH_MAX_TOTAL_RESULTS` |
-| `CONTACT_DISCOVERY_MAX_CONTACTS` | 10 | 1–30 | Contacts persisted after grounding, deduplication and ordering |
+| Setting                               | Default | Range | Scope                                                                   |
+|---------------------------------------|--------:|------:|-------------------------------------------------------------------------|
+| `CONTACT_DISCOVERY_MAX_QUERIES`       |       5 |   1–6 | Queries per plan                                                        |
+| `CONTACT_DISCOVERY_RESULTS_PER_QUERY` |      10 |  1–10 | Results per query, also capped by `WEB_SEARCH_MAX_RESULTS`              |
+| `CONTACT_DISCOVERY_MAX_CANDIDATES`    |      20 |  1–60 | Selected source requests, also capped by `WEB_SEARCH_MAX_TOTAL_RESULTS` |
+| `CONTACT_DISCOVERY_MAX_CONTACTS`      |      10 |  1–30 | Contacts persisted after grounding, deduplication and ordering          |
 
 1. **Plan searches.** A structured query-generation call uses the Target
    company, approved Strategy and prioritized Target Roles. The application
@@ -113,8 +113,12 @@ in which case Discovery creation or scheduling returns 422 with
 3. **Fetch and extract.** Process the selected sources sequentially. Check
    the final URL and skip a repeated eligible final locator. One extraction
    call per eligible final locator gets the source title, URL and up to
-   15,000 characters of page text. The output is capped at the smaller of
-   the configured candidate limit and 10 rows per page. Query generation
+   30,000 characters of converted page text. For Contact Discovery, HTML
+   conversion removes scripts, styles, comments and markup while preserving
+   body text in document order, logical boundaries and explicit email and
+   LinkedIn profile link destinations. The extraction model determines
+   relevance from this untrusted source text. The output is capped at the
+   smaller of the configured candidate limit and 10 rows per page. Query generation
    and each search have 30-second deadlines. Each extraction has a
    60-second deadline.
 4. **Ground and attribute.** The model selects a supplied Target Role by
@@ -305,13 +309,13 @@ detail path returns 204 when allowed.
 
 Under a Strategy detail path, use the following operations.
 
-| Method | Suffix | Response |
-|---|---|---|
-| POST | `/contact-discovery-runs` | 201 unscheduled Discovery Run |
-| GET | `/contact-discovery-runs` | 200 Discovery Run history page |
-| GET | `/contact-discovery-runs/{discovery_run_id}` | 200 persisted Run detail |
-| POST | `/contact-discovery-runs/{discovery_run_id}/execute` | 202 registered execution, with a Run-detail `Location` |
-| GET | `/contact-discovery-runs/{discovery_run_id}/contacts` | 200 unpaginated Contact array |
+| Method | Suffix                                                | Response                                               |
+|--------|-------------------------------------------------------|--------------------------------------------------------|
+| POST   | `/contact-discovery-runs`                             | 201 unscheduled Discovery Run                          |
+| GET    | `/contact-discovery-runs`                             | 200 Discovery Run history page                         |
+| GET    | `/contact-discovery-runs/{discovery_run_id}`          | 200 persisted Run detail                               |
+| POST   | `/contact-discovery-runs/{discovery_run_id}/execute`  | 202 registered execution, with a Run-detail `Location` |
+| GET    | `/contact-discovery-runs/{discovery_run_id}/contacts` | 200 unpaginated Contact array                          |
 
 Create and execute need no request body. Create and detail expose a nullable
 `workflow_execution_id`, which is null before registration. Execute

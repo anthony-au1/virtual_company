@@ -110,38 +110,38 @@ environment settings.
 
 ### Application and queue settings
 
-| Variable | Default | Allowed values or effect |
-|---|---|---|
-| `ENVIRONMENT` | `local` | Deployment label used by telemetry |
-| `DATABASE_URL` | Local asyncpg connection to `virtual_company` on port 5432 | Supply a reachable PostgreSQL asyncpg URL for native alternatives. Compose supplies its own URL |
-| `TASKIQ_REDIS_URL` | `redis://localhost:6379/0` | Redis broker URL. Compose app and worker use `redis://redis:6379/0` |
-| `TASKIQ_STREAM_NAME` | `virtual-company-tasks` | Redis Streams key |
-| `TASKIQ_CONSUMER_GROUP` | `virtual-company-workers` | Redis consumer group |
-| `TASKIQ_IDLE_TIMEOUT_MS` | 86,400,000 | ≥1 ms before a pending message is eligible for reclaim |
-| `TASKIQ_RECLAIM_LOCK_TIMEOUT_SECONDS` | 30 | >0 seconds for the Redis reclaim lock |
-| `TASKIQ_WORKER_CONCURRENCY` | 1 | 1–100 asynchronous tasks in the one-process Compose worker |
-| `TASKIQ_WORKER_SHUTDOWN_GRACE_SECONDS` | 3,600 | ≥1 second, used in worker shutdown, task wait and Compose stop grace |
-| `TASKIQ_HEARTBEAT_INTERVAL_SECONDS` | 30 | ≥1 second between worker ownership updates |
-| `TASKIQ_RUNNING_STALE_AFTER_SECONDS` | 300 | ≥1 second and at least three heartbeat intervals |
-| `TASKIQ_QUEUED_STALE_AFTER_SECONDS` | 86,400 | ≥1 second and greater than the reconciliation interval |
-| `TASKIQ_RECONCILIATION_INTERVAL_SECONDS` | 30 | ≥1 second between app reconciliation scans |
-| `TASKIQ_RECONCILIATION_ENABLED` | true | Enable stale-run scanning in the application lifespan |
-| `BACKEND_API_URL` | No code default | Required server-only URL for the frontend proxy. The native example uses `http://localhost:8000`. Compose uses `http://app:8000` |
+| Variable                                 | Default                                                    | Allowed values or effect                                                                                                         |
+|------------------------------------------|------------------------------------------------------------|----------------------------------------------------------------------------------------------------------------------------------|
+| `ENVIRONMENT`                            | `local`                                                    | Deployment label used by telemetry                                                                                               |
+| `DATABASE_URL`                           | Local asyncpg connection to `virtual_company` on port 5432 | Supply a reachable PostgreSQL asyncpg URL for native alternatives. Compose supplies its own URL                                  |
+| `TASKIQ_REDIS_URL`                       | `redis://localhost:6379/0`                                 | Redis broker URL. Compose app and worker use `redis://redis:6379/0`                                                              |
+| `TASKIQ_STREAM_NAME`                     | `virtual-company-tasks`                                    | Redis Streams key                                                                                                                |
+| `TASKIQ_CONSUMER_GROUP`                  | `virtual-company-workers`                                  | Redis consumer group                                                                                                             |
+| `TASKIQ_IDLE_TIMEOUT_MS`                 | 86,400,000                                                 | ≥1 ms before a pending message is eligible for reclaim                                                                           |
+| `TASKIQ_RECLAIM_LOCK_TIMEOUT_SECONDS`    | 30                                                         | >0 seconds for the Redis reclaim lock                                                                                            |
+| `TASKIQ_WORKER_CONCURRENCY`              | 1                                                          | 1–100 asynchronous tasks in the one-process Compose worker                                                                       |
+| `TASKIQ_WORKER_SHUTDOWN_GRACE_SECONDS`   | 3,600                                                      | ≥1 second, used in worker shutdown, task wait and Compose stop grace                                                             |
+| `TASKIQ_HEARTBEAT_INTERVAL_SECONDS`      | 30                                                         | ≥1 second between worker ownership updates                                                                                       |
+| `TASKIQ_RUNNING_STALE_AFTER_SECONDS`     | 300                                                        | ≥1 second and at least three heartbeat intervals                                                                                 |
+| `TASKIQ_QUEUED_STALE_AFTER_SECONDS`      | 86,400                                                     | ≥1 second and greater than the reconciliation interval                                                                           |
+| `TASKIQ_RECONCILIATION_INTERVAL_SECONDS` | 30                                                         | ≥1 second between app reconciliation scans                                                                                       |
+| `TASKIQ_RECONCILIATION_ENABLED`          | true                                                       | Enable stale-run scanning in the application lifespan                                                                            |
+| `BACKEND_API_URL`                        | No code default                                            | Required server-only URL for the frontend proxy. The native example uses `http://localhost:8000`. Compose uses `http://app:8000` |
 
 ### Search and fetch settings
 
-| Variable | Default | Allowed values or effect |
-|---|---|---|
-| `WEB_SEARCH_PROVIDER` | `tavily` | `tavily` or `exa` |
-| `TAVILY_API_KEY`, `EXA_API_KEY` | Unset | Required for the corresponding selected provider |
-| `TAVILY_SEARCH_DEPTH` | `basic` | `basic` or `advanced` |
-| `WEB_SEARCH_MAX_RESULTS` | 10 | 1–10, shared per-query cap where applied |
-| `WEB_SEARCH_MAX_TOTAL_RESULTS` | 30 | ≥1, initial Research pool cap and upper bound for Contact Discovery selected sources |
-| `WEB_SEARCH_CONCURRENCY` | 3 | 1–10, used by Research and Exploration search stages. Contact Discovery executes searches sequentially |
-| `WEB_FETCH_TIMEOUT_SECONDS` | 15 | >0 through 60 seconds, HTTPX transport timeout |
-| `WEB_FETCH_MAX_RESPONSE_BYTES` | 2,000,000 | 1–10,000,000 bytes |
-| `WEB_FETCH_MAX_CONTENT_CHARS` | 50,000 | 1–200,000 readable characters |
-| `WEB_FETCH_CONCURRENCY` | 5 | 1–20, used for Research and Exploration fetch scheduling. Contact Discovery fetches sequentially |
+| Variable                        | Default   | Allowed values or effect                                                                               |
+|---------------------------------|-----------|--------------------------------------------------------------------------------------------------------|
+| `WEB_SEARCH_PROVIDER`           | `tavily`  | `tavily` or `exa`                                                                                      |
+| `TAVILY_API_KEY`, `EXA_API_KEY` | Unset     | Required for the corresponding selected provider                                                       |
+| `TAVILY_SEARCH_DEPTH`           | `basic`   | `basic` or `advanced`                                                                                  |
+| `WEB_SEARCH_MAX_RESULTS`        | 10        | 1–10, shared per-query cap where applied                                                               |
+| `WEB_SEARCH_MAX_TOTAL_RESULTS`  | 30        | ≥1, initial Research pool cap and upper bound for Contact Discovery selected sources                   |
+| `WEB_SEARCH_CONCURRENCY`        | 3         | 1–10, used by Research and Exploration search stages. Contact Discovery executes searches sequentially |
+| `WEB_FETCH_TIMEOUT_SECONDS`     | 15        | >0 through 60 seconds, HTTPX transport timeout                                                         |
+| `WEB_FETCH_MAX_RESPONSE_BYTES`  | 2,000,000 | 1–10,000,000 bytes                                                                                     |
+| `WEB_FETCH_MAX_CONTENT_CHARS`   | 50,000    | 1–200,000 readable characters                                                                          |
+| `WEB_FETCH_CONCURRENCY`         | 5         | 1–20, used for Research and Exploration fetch scheduling. Contact Discovery fetches sequentially       |
 
 Search results are candidate metadata. The HTTPX fetcher is the separate
 retrieval step. See [Search and page retrieval](ai-and-integrations.md#search-and-page-retrieval)
@@ -149,28 +149,28 @@ for provider retry and usage differences.
 
 ### Research and Exploration limits
 
-| Variable | Default | Allowed range and effect |
-|---|---|---|
-| `COMPANY_RESEARCH_QUERY_COUNT` | 5 | 1–6 initial company-investigation queries |
-| `COMPANY_RESEARCH_MAX_RESULTS_PER_QUERY` | 5 | 1–10 results per company-investigation query |
-| `COMPANY_RESEARCH_MAX_RESULTS_PER_COMPANY` | 15 | ≥1 combined search candidates per company |
-| `COMPANY_RESEARCH_SUCCESSFUL_FETCH_TARGET_PER_COMPANY` | 5 | 1–20 successful fetches per company in a discovery-reuse or initial investigation stage |
-| `COMPANY_RESEARCH_FOLLOWUP_SEARCH_QUERIES_PER_COMPANY` | 3 | 1–6 follow-up queries per company |
-| `COMPANY_RESEARCH_FOLLOWUP_SUCCESSFUL_FETCH_TARGET_PER_COMPANY` | 3 | 1–20 successful fetches per company in a follow-up stage |
-| `COMPANY_RESEARCH_MAX_INVESTIGATION_ROUNDS` | 2 | 0–10 company investigation rounds |
-| `EVIDENCE_EXTRACTION_CONCURRENCY` | 3 | 1–10 concurrent Research Evidence operations |
-| `EVIDENCE_MAX_EXCERPT_CHARS` | 1,000 | 1–10,000 characters per Research Evidence excerpt |
-| `EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION` | 15 | Positive integer, successful requested-source slots per company and obligation |
-| `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS` | 60 | >0 through 300 seconds, above-limit ranking deadline |
-| `EXPLORATION_EVIDENCE_EXTRACTION_CONCURRENCY` | 3 | 1–10 concurrent Evidence calls |
-| `EXPLORATION_EVIDENCE_MAX_EXCERPT_CHARS` | 1,000 | 1–10,000 characters per Exploration Evidence excerpt |
-| `EXPLORATION_FACT_EXTRACTION_CONCURRENCY` | 3 | 1–10 parallel Fact extraction chunks |
-| `EXPLORATION_FACT_EXTRACTION_TIMEOUT_SECONDS` | 60 | >0 through 300 seconds per Fact chunk |
-| `EXPLORATION_FACT_EXTRACTION_MAX_EVIDENCE_PER_CHUNK` | 20 | 1–100 Evidence records per chunk |
-| `EXPLORATION_FACT_EXTRACTION_MAX_CHARS_PER_CHUNK` | 30,000 | 1–200,000 combined claim and excerpt characters per Fact chunk |
-| `EXPLORATION_HYPOTHESIS_GENERATION_TIMEOUT_SECONDS` | 60 | >0 through 300 seconds per hypothesis operation |
-| `EXPLORATION_HYPOTHESIS_GENERATION_MAX_INPUT_CHARS` | 100,000 | 1–1,000,000 characters of serialized input |
-| `EXPLORATION_HYPOTHESIS_MAX_HYPOTHESES` | 10 | 1–20 hypotheses per company generation result |
+| Variable                                                        | Default | Allowed range and effect                                                                |
+|-----------------------------------------------------------------|---------|-----------------------------------------------------------------------------------------|
+| `COMPANY_RESEARCH_QUERY_COUNT`                                  | 5       | 1–6 initial company-investigation queries                                               |
+| `COMPANY_RESEARCH_MAX_RESULTS_PER_QUERY`                        | 5       | 1–10 results per company-investigation query                                            |
+| `COMPANY_RESEARCH_MAX_RESULTS_PER_COMPANY`                      | 15      | ≥1 combined search candidates per company                                               |
+| `COMPANY_RESEARCH_SUCCESSFUL_FETCH_TARGET_PER_COMPANY`          | 5       | 1–20 successful fetches per company in a discovery-reuse or initial investigation stage |
+| `COMPANY_RESEARCH_FOLLOWUP_SEARCH_QUERIES_PER_COMPANY`          | 3       | 1–6 follow-up queries per company                                                       |
+| `COMPANY_RESEARCH_FOLLOWUP_SUCCESSFUL_FETCH_TARGET_PER_COMPANY` | 3       | 1–20 successful fetches per company in a follow-up stage                                |
+| `COMPANY_RESEARCH_MAX_INVESTIGATION_ROUNDS`                     | 2       | 0–10 company investigation rounds                                                       |
+| `EVIDENCE_EXTRACTION_CONCURRENCY`                               | 3       | 1–10 concurrent Research Evidence operations                                            |
+| `EVIDENCE_MAX_EXCERPT_CHARS`                                    | 1,000   | 1–10,000 characters per Research Evidence excerpt                                       |
+| `EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION`               | 15      | Positive integer, successful requested-source slots per company and obligation          |
+| `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS`                    | 60      | >0 through 300 seconds, above-limit ranking deadline                                    |
+| `EXPLORATION_EVIDENCE_EXTRACTION_CONCURRENCY`                   | 3       | 1–10 concurrent Evidence calls                                                          |
+| `EXPLORATION_EVIDENCE_MAX_EXCERPT_CHARS`                        | 1,000   | 1–10,000 characters per Exploration Evidence excerpt                                    |
+| `EXPLORATION_FACT_EXTRACTION_CONCURRENCY`                       | 3       | 1–10 parallel Fact extraction chunks                                                    |
+| `EXPLORATION_FACT_EXTRACTION_TIMEOUT_SECONDS`                   | 60      | >0 through 300 seconds per Fact chunk                                                   |
+| `EXPLORATION_FACT_EXTRACTION_MAX_EVIDENCE_PER_CHUNK`            | 20      | 1–100 Evidence records per chunk                                                        |
+| `EXPLORATION_FACT_EXTRACTION_MAX_CHARS_PER_CHUNK`               | 30,000  | 1–200,000 combined claim and excerpt characters per Fact chunk                          |
+| `EXPLORATION_HYPOTHESIS_GENERATION_TIMEOUT_SECONDS`             | 60      | >0 through 300 seconds per hypothesis operation                                         |
+| `EXPLORATION_HYPOTHESIS_GENERATION_MAX_INPUT_CHARS`             | 100,000 | 1–1,000,000 characters of serialized input                                              |
+| `EXPLORATION_HYPOTHESIS_MAX_HYPOTHESES`                         | 10      | 1–20 hypotheses per company generation result                                           |
 
 Research fetch targets count successful requests. Backfill can increase
 attempts within the eligible pool. The current public example uses the
@@ -184,22 +184,24 @@ contracts.
 
 ### Engagement limits
 
-| Variable | Default | Allowed range and effect |
-|---|---|---|
-| `ENGAGEMENT_MAX_STRATEGIES` | 5 | Integer 1–10, supplies omitted Run inputs. The resolved cap is stored per Run. The ORM/DDL default is separately 5 |
-| `CONTACT_DISCOVERY_MAX_QUERIES` | 5 | 1–6 planned queries per Discovery Run |
-| `CONTACT_DISCOVERY_RESULTS_PER_QUERY` | 10 | 1–10, also bounded by `WEB_SEARCH_MAX_RESULTS` |
-| `CONTACT_DISCOVERY_MAX_CANDIDATES` | 20 | 1–60 selected fetch attempts, also bounded by `WEB_SEARCH_MAX_TOTAL_RESULTS`. Extraction rows per page use the lesser of this setting and 10 |
-| `CONTACT_DISCOVERY_MAX_CONTACTS` | 10 | 1–30 Contacts selected after grounding, merging and ranking |
-| `ENGAGEMENT_OUTREACH_GENERATION_MAX_CONTACTS` | 10 | 1–10 unique Contacts per synchronous request |
-| `ENGAGEMENT_OUTREACH_GENERATION_CONCURRENCY` | 3 | 1–10 concurrent per-Contact generation calls |
-| `ENGAGEMENT_OUTREACH_GENERATION_TIMEOUT_SECONDS` | 60 | >0 through 300 seconds per Contact |
+| Variable                                         | Default | Allowed range and effect                                                                                                                     |
+|--------------------------------------------------|---------|----------------------------------------------------------------------------------------------------------------------------------------------|
+| `ENGAGEMENT_MAX_STRATEGIES`                      | 5       | Integer 1–10, supplies omitted Run inputs. The resolved cap is stored per Run. The ORM/DDL default is separately 5                           |
+| `CONTACT_DISCOVERY_MAX_QUERIES`                  | 5       | 1–6 planned queries per Discovery Run                                                                                                        |
+| `CONTACT_DISCOVERY_RESULTS_PER_QUERY`            | 10      | 1–10, also bounded by `WEB_SEARCH_MAX_RESULTS`                                                                                               |
+| `CONTACT_DISCOVERY_MAX_CANDIDATES`               | 20      | 1–60 selected fetch attempts, also bounded by `WEB_SEARCH_MAX_TOTAL_RESULTS`. Extraction rows per page use the lesser of this setting and 10 |
+| `CONTACT_DISCOVERY_MAX_CONTACTS`                 | 10      | 1–30 Contacts selected after grounding, merging and ranking                                                                                  |
+| `ENGAGEMENT_OUTREACH_GENERATION_MAX_CONTACTS`    | 10      | 1–10 unique Contacts per synchronous request                                                                                                 |
+| `ENGAGEMENT_OUTREACH_GENERATION_CONCURRENCY`     | 3       | 1–10 concurrent per-Contact generation calls                                                                                                 |
+| `ENGAGEMENT_OUTREACH_GENERATION_TIMEOUT_SECONDS` | 60      | >0 through 300 seconds per Contact                                                                                                           |
 
 Strategy generation, Contact query generation, extraction and ranking use
 the fixed service deadlines in the
 [LLM configuration matrix](ai-and-integrations.md#llm-configuration-matrix).
 Contact search also has a fixed 30-second deadline per query and extraction
-sees at most 15,000 characters per source. The Contact Discovery guide
+sees at most 30,000 characters of converted text per source. The shared
+fetch character limit applies first and defaults to 50,000. The Contact
+Discovery guide
 defines [unavailable sources, ranking fallback and fatal failures](workflows/engagement-specification.md#contact-discovery).
 Grounding and persisted rank support human review. They do not certify
 current employment or channel deliverability. Outreach is request-scoped;
@@ -208,16 +210,16 @@ shorter limits. Check persisted Draft history after a lost response.
 
 ### Logging and telemetry settings
 
-| Variable | Default | Operational effect |
-|---|---|---|
-| `LOG_LEVEL` | `INFO` | Standard Python logging level, uppercased. Routine structured events use INFO |
-| `LOG_FORMAT` | `json` | `json` selects the JSON formatter. Other values use console format. The public example uses `console` |
-| `OTEL_ENABLED` | true | Initialize app/worker OpenTelemetry providers |
-| `OTEL_SERVICE_NAME` | `virtual-company` | Service resource label |
-| `LANGFUSE_ENABLED` | false | Opt in to Langfuse under the OTel-enabled initialization path |
-| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Unset | Supply valid credentials when enabling Langfuse |
-| `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | Langfuse endpoint |
-| `LANGFUSE_CAPTURE_IO` | false | Enables eligible raw I/O capture or bounded stage diagnostics, subject to operation-level restrictions |
+| Variable                                     | Default                      | Operational effect                                                                                     |
+|----------------------------------------------|------------------------------|--------------------------------------------------------------------------------------------------------|
+| `LOG_LEVEL`                                  | `INFO`                       | Standard Python logging level, uppercased. Routine structured events use INFO                          |
+| `LOG_FORMAT`                                 | `json`                       | `json` selects the JSON formatter. Other values use console format. The public example uses `console`  |
+| `OTEL_ENABLED`                               | true                         | Initialize app/worker OpenTelemetry providers                                                          |
+| `OTEL_SERVICE_NAME`                          | `virtual-company`            | Service resource label                                                                                 |
+| `LANGFUSE_ENABLED`                           | false                        | Opt in to Langfuse under the OTel-enabled initialization path                                          |
+| `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | Unset                        | Supply valid credentials when enabling Langfuse                                                        |
+| `LANGFUSE_BASE_URL`                          | `https://cloud.langfuse.com` | Langfuse endpoint                                                                                      |
+| `LANGFUSE_CAPTURE_IO`                        | false                        | Enables eligible raw I/O capture or bounded stage diagnostics, subject to operation-level restrictions |
 
 ## Testing and coverage
 
@@ -225,22 +227,22 @@ Most Python tests use unit fixtures, mocks, SQL compilation or local
 test services rather than a configured application stack. Provider and
 workflow tests use mocked responses. The HTTPX transport suite includes
 local server fixtures. Frontend Vitest runs unit and component tests.
-Playwright runs Chromium against a test-managed Next.js development server
-(default loopback port 3001 via `PLAYWRIGHT_PORT`), with mocked API routes
+Playwright runs Chromium against a test-managed Next.js development server (default loopback port 3001 via
+`PLAYWRIGHT_PORT`), with mocked API routes
 in the workflow UI tests. Install Chromium through the existing target.
 
-| Command | Behavior |
-|---|---|
-| `uv run pytest`, `make backend-test` | Direct backend suite. PostgreSQL integration module skips if its dedicated URL is absent |
-| `make frontend-test` | Frontend `vitest run` |
-| `make test` | Backend and frontend checks above |
-| `make test-coverage` | Disposable PostgreSQL 16 container, backend tests with branch coverage, terminal missing-lines report and combined coverage gate ≥85% |
-| `make up-checked` | Run that coverage target and start the stack only on success |
-| `make backend-lint`, `make frontend-lint`, `make lint` | Ruff check, ESLint, or both |
-| `make frontend-format-check`, `make frontend-format` | Prettier check or apply formatting |
-| `make frontend-build` | Next build, including its TypeScript compile-time checks, plus standalone output assets |
-| `make check` | Lint, frontend formatting check, tests and frontend build |
-| `make frontend-e2e-install`, `make frontend-e2e` | Install Playwright Chromium, then run the browser suite as a separate command |
+| Command                                                | Behavior                                                                                                                              |
+|--------------------------------------------------------|---------------------------------------------------------------------------------------------------------------------------------------|
+| `uv run pytest`, `make backend-test`                   | Direct backend suite. PostgreSQL integration module skips if its dedicated URL is absent                                              |
+| `make frontend-test`                                   | Frontend `vitest run`                                                                                                                 |
+| `make test`                                            | Backend and frontend checks above                                                                                                     |
+| `make test-coverage`                                   | Disposable PostgreSQL 16 container, backend tests with branch coverage, terminal missing-lines report and combined coverage gate ≥85% |
+| `make up-checked`                                      | Run that coverage target and start the stack only on success                                                                          |
+| `make backend-lint`, `make frontend-lint`, `make lint` | Ruff check, ESLint, or both                                                                                                           |
+| `make frontend-format-check`, `make frontend-format`   | Prettier check or apply formatting                                                                                                    |
+| `make frontend-build`                                  | Next build, including its TypeScript compile-time checks, plus standalone output assets                                               |
+| `make check`                                           | Lint, frontend formatting check, tests and frontend build                                                                             |
+| `make frontend-e2e-install`, `make frontend-e2e`       | Install Playwright Chromium, then run the browser suite as a separate command                                                         |
 
 Repository integration module `tests/db/test_engagement_services_postgres.py`
 requires `ENGAGEMENT_TEST_DATABASE_URL` with a `postgresql+asyncpg://` URL
@@ -250,8 +252,8 @@ fails the fixture. The fixture applies `alembic upgrade head` to that
 database before testing. Use the isolated Make target for an
 infrastructure-backed coverage run. It publishes a loopback-only ephemeral
 port, supplies the test URL and removes the temporary container on exit.
-Direct backend coverage can use the same pytest-cov arguments
-(`--cov --cov-report=term-missing --cov-fail-under=85`) against an explicitly
+Direct backend coverage can use the same pytest-cov arguments (`--cov --cov-report=term-missing --cov-fail-under=85`)
+against an explicitly
 configured test database. A direct run without that URL can still skip the
 integration cases. Select verification proportional to the change.
 
@@ -557,7 +559,8 @@ Use this after primary data volume loss when Compose creates a fresh
 `virtual_company` database. It accepts only a backup identified as that
 primary database in the `postgres` service. It validates the local
 Docker context and `virtual_company` Compose project with PostgreSQL 16
-and its `postgres_data` volume, rejects a running app or worker, checks PostgreSQL major version and archive, and requires an
+and its `postgres_data` volume, rejects a running app or worker, checks PostgreSQL major version and archive, and
+requires an
 uninitialized primary with no user objects or Alembic state. A schema
 with empty tables is already initialized and is refused. Recovery into
 the verified-empty target is single-transaction. Read-only catalog

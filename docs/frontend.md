@@ -13,29 +13,29 @@ Next.js guide before changing frontend code.
 
 These are browser pages defined by `page.tsx` under [frontend/src/app](../frontend/src/app).
 
-| Browser route | Page |
-|---|---|
-| `/` | Application home |
-| `/research` | Research Campaign list |
-| `/research/campaigns/new` | Create a Research Campaign |
-| `/research/campaigns/[campaignId]` | Campaign detail, start Research and view its Runs |
-| `/research/campaigns/[campaignId]/edit` | Edit a Research Campaign |
-| `/research/runs` | Research Run history |
-| `/research/[runId]` | Research Run status and results |
-| `/explorations` | Exploration definition list |
-| `/explorations/new` | Create an Exploration definition |
-| `/explorations/[explorationId]` | Definition, obligations and Run history |
-| `/explorations/[explorationId]/edit` | Edit an Exploration definition |
-| `/explorations/[explorationId]/runs/new` | Select a Research Run and companies |
-| `/explorations/[explorationId]/runs/[runId]` | Exploration Run status and results |
-| `/engagements` | Engagement Campaign list |
-| `/engagements/new` | Create a Campaign from an eligible Exploration |
-| `/engagements/[engagementId]` | Campaign detail, edit/delete actions and Run history |
-| `/engagements/[engagementId]/runs/new` | Select source Run, company and Hypotheses, then generate Strategies |
-| `/engagements/[engagementId]/runs/[runId]` | Persisted Run status, source context and Strategies |
-| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]` | Strategy review, decisions and Contact Discovery history |
-| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]/contact-discovery-runs/[discoveryRunId]` | Discovery Run status, Contacts and Outreach Draft history and generation |
-| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]/contact-discovery-runs/[discoveryRunId]/outreach-drafts/[draftId]` | Read, edit, copy or delete one draft |
+| Browser route                                                                                                                        | Page                                                                     |
+|--------------------------------------------------------------------------------------------------------------------------------------|--------------------------------------------------------------------------|
+| `/`                                                                                                                                  | Application home                                                         |
+| `/research`                                                                                                                          | Research Campaign list                                                   |
+| `/research/campaigns/new`                                                                                                            | Create a Research Campaign                                               |
+| `/research/campaigns/[campaignId]`                                                                                                   | Campaign detail, start Research and view its Runs                        |
+| `/research/campaigns/[campaignId]/edit`                                                                                              | Edit a Research Campaign                                                 |
+| `/research/runs`                                                                                                                     | Research Run history                                                     |
+| `/research/[runId]`                                                                                                                  | Research Run status and results                                          |
+| `/explorations`                                                                                                                      | Exploration definition list                                              |
+| `/explorations/new`                                                                                                                  | Create an Exploration definition                                         |
+| `/explorations/[explorationId]`                                                                                                      | Definition, obligations and Run history                                  |
+| `/explorations/[explorationId]/edit`                                                                                                 | Edit an Exploration definition                                           |
+| `/explorations/[explorationId]/runs/new`                                                                                             | Select a Research Run and companies                                      |
+| `/explorations/[explorationId]/runs/[runId]`                                                                                         | Exploration Run status and results                                       |
+| `/engagements`                                                                                                                       | Engagement Campaign list                                                 |
+| `/engagements/new`                                                                                                                   | Create a Campaign from an eligible Exploration                           |
+| `/engagements/[engagementId]`                                                                                                        | Campaign detail, edit/delete actions and Run history                     |
+| `/engagements/[engagementId]/runs/new`                                                                                               | Select source Run, company and Hypotheses, then generate Strategies      |
+| `/engagements/[engagementId]/runs/[runId]`                                                                                           | Persisted Run status, source context and Strategies                      |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]`                                                                   | Strategy review, decisions and Contact Discovery history                 |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]/contact-discovery-runs/[discoveryRunId]`                           | Discovery Run status, Contacts and Outreach Draft history and generation |
+| `/engagements/[engagementId]/runs/[runId]/strategies/[strategyId]/contact-discovery-runs/[discoveryRunId]/outreach-drafts/[draftId]` | Read, edit, copy or delete one draft                                     |
 
 Thin page entries delegate to
 [feature components and clients](../frontend/src/features). Research,
@@ -56,12 +56,12 @@ locations. FastAPI's generated OpenAPI and
 [API response models](../src/virtual_company/api/models.py) own the HTTP
 contracts. The direct local API reference is at `http://localhost:8000/docs`.
 
-| Feature | Backend endpoints under `/api/v1` | Collection handling |
-|---|---|---|
-| Research | `/campaigns`, `/research-runs`, `/companies` | Campaign and Run histories and the Run's company results use arrays. |
-| Exploration | `/explorations`, with nested Runs and definition-scoped company result endpoints | Definitions, Runs and Run companies are server pages. Evidence, Facts and Hypotheses are arrays. |
-| Engagement | `/engagements`, with nested Runs, Strategies, Discovery Runs, Contacts and Drafts | Campaign, Run, Discovery Run and Draft histories are server pages. Strategies and Contacts are arrays. |
-| Availability | `/workflows/availability` | The Exploration and Engagement entry points use shared eligibility state. |
+| Feature      | Backend endpoints under `/api/v1`                                                 | Collection handling                                                                                    |
+|--------------|-----------------------------------------------------------------------------------|--------------------------------------------------------------------------------------------------------|
+| Research     | `/campaigns`, `/research-runs`, `/companies`                                      | Campaign and Run histories and the Run's company results use arrays.                                   |
+| Exploration  | `/explorations`, with nested Runs and definition-scoped company result endpoints  | Definitions, Runs and Run companies are server pages. Evidence, Facts and Hypotheses are arrays.       |
+| Engagement   | `/engagements`, with nested Runs, Strategies, Discovery Runs, Contacts and Drafts | Campaign, Run, Discovery Run and Draft histories are server pages. Strategies and Contacts are arrays. |
+| Availability | `/workflows/availability`                                                         | The Exploration and Engagement entry points use shared eligibility state.                              |
 
 See [Research API](workflows/research.md#persistence-and-api),
 [Exploration API](workflows/exploration.md#api-and-frontend-results) and
@@ -142,8 +142,8 @@ Discovery. The backend also requires usable Target Roles. See
 
 An approved Strategy shows the **Create Contact Discovery Run** action.
 Usable Target Roles are checked by the backend on create and execute.
-A successful create opens a persisted, unscheduled QUEUED Run. Its
-**Execute** action submits registration separately. The detail page uses
+A successful create opens a persisted, unscheduled QUEUED Run. Its **Execute** action submits registration separately.
+The detail page uses
 the nullable execution ID to distinguish unscheduled from scheduled
 QUEUED state. It polls registered QUEUED and RUNNING Runs and stops on a
 detail error or terminal state. The terminal transition refreshes the
@@ -183,8 +183,8 @@ The generation response can succeed at HTTP level with mixed results or
 zero generated drafts. The UI displays requested, generated and failed
 counts and lists each failed Contact with its safe message and category.
 It clears Contact selection, resets draft history to the first page and
-refreshes it. Generated drafts are visible in the persisted history table.
-**Select failed contacts for another generation** selects the failed
+refreshes it. Generated drafts are visible in the persisted history table. **Select failed contacts for another
+generation** selects the failed
 Contacts. Submitting again is a separate human action.
 
 Open a draft from paginated history to read or edit its body and, for

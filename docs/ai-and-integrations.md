@@ -59,23 +59,23 @@ means the operation relies on the provider transport without a dedicated
 service deadline. The listed deadlines cover the logical provider call.
 The fixed service deadlines have no environment variable.
 
-| Role and purpose | Provider override | OpenAI model field and code default | OpenAI reasoning effort | Anthropic model field | Operation deadline |
-|---|---|---|---|---|---|
-| `research` · discovery, company and follow-up queries, company candidate ranking | `LLM_RESEARCH_PROVIDER` | `OPENAI_RESEARCH_MODEL` · `gpt-6.1-terra` | `OPENAI_RESEARCH_REASONING_EFFORT` → global | `ANTHROPIC_MODEL` | — |
-| `research_source_ranking` · order eligible company sources | `LLM_RESEARCH_SOURCE_RANKING_PROVIDER` → `LLM_RESEARCH_PROVIDER` → global | `OPENAI_RESEARCH_SOURCE_RANKING_MODEL` · `gpt-6-luna` | `OPENAI_RESEARCH_SOURCE_RANKING_REASONING_EFFORT` · low | `ANTHROPIC_RESEARCH_SOURCE_RANKING_MODEL` | — |
-| `extraction` · candidate mentions, Research page attribution and Evidence | `LLM_EXTRACTION_PROVIDER` | `OPENAI_EXTRACTION_MODEL` · `gpt-6-luna` | Global | `ANTHROPIC_MODEL` | — |
-| `qualification_fact_extraction` · facts for deterministic Research qualification | Uses `LLM_EXTRACTION_PROVIDER` → global | `OPENAI_QUALIFICATION_FACT_EXTRACTION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_MODEL` | 30 s |
-| `obligation_generation` · shared questions from Business Context | `LLM_OBLIGATION_GENERATION_PROVIDER` | `OPENAI_OBLIGATION_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_OBLIGATION_GENERATION_MODEL` | 30 s |
-| `exploration_query_generation` · company-and-obligation search plan | `LLM_EXPLORATION_QUERY_GENERATION_PROVIDER` | `OPENAI_EXPLORATION_QUERY_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_EXPLORATION_QUERY_GENERATION_MODEL` | 30 s |
-| `exploration_source_ranking` · order the over-limit source pool | `LLM_EXPLORATION_SOURCE_RANKING_PROVIDER` | `OPENAI_EXPLORATION_SOURCE_RANKING_MODEL` · `gpt-6-luna` | `OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT` · low | `ANTHROPIC_EXPLORATION_SOURCE_RANKING_MODEL` | `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS` · 60 s |
-| `exploration_evidence_extraction` · ground claims in fetched page text | `LLM_EXPLORATION_EVIDENCE_EXTRACTION_PROVIDER` | `OPENAI_EXPLORATION_EVIDENCE_EXTRACTION_MODEL` · `gpt-6-luna` | Global | `ANTHROPIC_EXPLORATION_EVIDENCE_EXTRACTION_MODEL` | — |
-| `exploration_fact_extraction` · normalize Evidence into supported Facts | `LLM_EXPLORATION_FACT_EXTRACTION_PROVIDER` | `OPENAI_EXPLORATION_FACT_EXTRACTION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_EXPLORATION_FACT_EXTRACTION_MODEL` | `EXPLORATION_FACT_EXTRACTION_TIMEOUT_SECONDS` · 60 s per chunk |
-| `exploration_hypothesis_generation` · propose interpretations of company Facts | `LLM_EXPLORATION_HYPOTHESIS_GENERATION_PROVIDER` | `OPENAI_EXPLORATION_HYPOTHESIS_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_EXPLORATION_HYPOTHESIS_GENERATION_MODEL` | `EXPLORATION_HYPOTHESIS_GENERATION_TIMEOUT_SECONDS` · 60 s |
-| `engagement_strategy_generation` · propose mutual-value Strategies and Target Roles | `LLM_ENGAGEMENT_STRATEGY_GENERATION_PROVIDER` | `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL` · `gpt-6.1-terra` | `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT` · medium | `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL` | 60 s |
-| `engagement_contact_query_generation` · plan prioritized contact searches | `LLM_CONTACT_DISCOVERY_QUERY_GENERATION_PROVIDER` | `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` · `gpt-6-luna` | `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT` · low | `ANTHROPIC_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` | 30 s |
-| `engagement_contact_discovery` · extract Contact candidates and match roles | `LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER` → `LLM_EXTRACTION_PROVIDER` → global | `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` · `gpt-6-luna` | `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_REASONING_EFFORT` · medium | `ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` | 60 s per source |
-| `engagement_contact_ranking` · order grounded Contacts | `LLM_CONTACT_DISCOVERY_RANKING_PROVIDER` | `OPENAI_CONTACT_DISCOVERY_RANKING_MODEL` · `gpt-6-luna` | `OPENAI_CONTACT_DISCOVERY_RANKING_REASONING_EFFORT` · low | `ANTHROPIC_CONTACT_DISCOVERY_RANKING_MODEL` | 60 s |
-| `engagement_outreach_generation` · INITIAL and contextual FOLLOW_UP drafts | `LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER` | `OPENAI_ENGAGEMENT_OUTREACH_GENERATION_MODEL` · `gpt-6.1-terra` | Global | `ANTHROPIC_ENGAGEMENT_OUTREACH_GENERATION_MODEL` | `ENGAGEMENT_OUTREACH_GENERATION_TIMEOUT_SECONDS` · 60 s per Contact |
+| Role and purpose                                                                    | Provider override                                                                | OpenAI model field and code default                                | OpenAI reasoning effort                                            | Anthropic model field                                | Operation deadline                                                  |
+|-------------------------------------------------------------------------------------|----------------------------------------------------------------------------------|--------------------------------------------------------------------|--------------------------------------------------------------------|------------------------------------------------------|---------------------------------------------------------------------|
+| `research` · discovery, company and follow-up queries, company candidate ranking    | `LLM_RESEARCH_PROVIDER`                                                          | `OPENAI_RESEARCH_MODEL` · `gpt-6.1-terra`                          | `OPENAI_RESEARCH_REASONING_EFFORT` → global                        | `ANTHROPIC_MODEL`                                    | —                                                                   |
+| `research_source_ranking` · order eligible company sources                          | `LLM_RESEARCH_SOURCE_RANKING_PROVIDER` → `LLM_RESEARCH_PROVIDER` → global        | `OPENAI_RESEARCH_SOURCE_RANKING_MODEL` · `gpt-6-luna`              | `OPENAI_RESEARCH_SOURCE_RANKING_REASONING_EFFORT` · low            | `ANTHROPIC_RESEARCH_SOURCE_RANKING_MODEL`            | —                                                                   |
+| `extraction` · candidate mentions, Research page attribution and Evidence           | `LLM_EXTRACTION_PROVIDER`                                                        | `OPENAI_EXTRACTION_MODEL` · `gpt-6-luna`                           | Global                                                             | `ANTHROPIC_MODEL`                                    | —                                                                   |
+| `qualification_fact_extraction` · facts for deterministic Research qualification    | Uses `LLM_EXTRACTION_PROVIDER` → global                                          | `OPENAI_QUALIFICATION_FACT_EXTRACTION_MODEL` · `gpt-6.1-terra`     | Global                                                             | `ANTHROPIC_MODEL`                                    | 30 s                                                                |
+| `obligation_generation` · shared questions from Business Context                    | `LLM_OBLIGATION_GENERATION_PROVIDER`                                             | `OPENAI_OBLIGATION_GENERATION_MODEL` · `gpt-6.1-terra`             | Global                                                             | `ANTHROPIC_OBLIGATION_GENERATION_MODEL`              | 30 s                                                                |
+| `exploration_query_generation` · company-and-obligation search plan                 | `LLM_EXPLORATION_QUERY_GENERATION_PROVIDER`                                      | `OPENAI_EXPLORATION_QUERY_GENERATION_MODEL` · `gpt-6.1-terra`      | Global                                                             | `ANTHROPIC_EXPLORATION_QUERY_GENERATION_MODEL`       | 30 s                                                                |
+| `exploration_source_ranking` · order the over-limit source pool                     | `LLM_EXPLORATION_SOURCE_RANKING_PROVIDER`                                        | `OPENAI_EXPLORATION_SOURCE_RANKING_MODEL` · `gpt-6-luna`           | `OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT` · low         | `ANTHROPIC_EXPLORATION_SOURCE_RANKING_MODEL`         | `EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS` · 60 s                 |
+| `exploration_evidence_extraction` · ground claims in fetched page text              | `LLM_EXPLORATION_EVIDENCE_EXTRACTION_PROVIDER`                                   | `OPENAI_EXPLORATION_EVIDENCE_EXTRACTION_MODEL` · `gpt-6-luna`      | Global                                                             | `ANTHROPIC_EXPLORATION_EVIDENCE_EXTRACTION_MODEL`    | —                                                                   |
+| `exploration_fact_extraction` · normalize Evidence into supported Facts             | `LLM_EXPLORATION_FACT_EXTRACTION_PROVIDER`                                       | `OPENAI_EXPLORATION_FACT_EXTRACTION_MODEL` · `gpt-6.1-terra`       | Global                                                             | `ANTHROPIC_EXPLORATION_FACT_EXTRACTION_MODEL`        | `EXPLORATION_FACT_EXTRACTION_TIMEOUT_SECONDS` · 60 s per chunk      |
+| `exploration_hypothesis_generation` · propose interpretations of company Facts      | `LLM_EXPLORATION_HYPOTHESIS_GENERATION_PROVIDER`                                 | `OPENAI_EXPLORATION_HYPOTHESIS_GENERATION_MODEL` · `gpt-6.1-terra` | Global                                                             | `ANTHROPIC_EXPLORATION_HYPOTHESIS_GENERATION_MODEL`  | `EXPLORATION_HYPOTHESIS_GENERATION_TIMEOUT_SECONDS` · 60 s          |
+| `engagement_strategy_generation` · propose mutual-value Strategies and Target Roles | `LLM_ENGAGEMENT_STRATEGY_GENERATION_PROVIDER`                                    | `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_MODEL` · `gpt-6.1-terra`    | `OPENAI_ENGAGEMENT_STRATEGY_GENERATION_REASONING_EFFORT` · medium  | `ANTHROPIC_ENGAGEMENT_STRATEGY_GENERATION_MODEL`     | 60 s                                                                |
+| `engagement_contact_query_generation` · plan prioritized contact searches           | `LLM_CONTACT_DISCOVERY_QUERY_GENERATION_PROVIDER`                                | `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` · `gpt-6-luna`   | `OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT` · low | `ANTHROPIC_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL` | 30 s                                                                |
+| `engagement_contact_discovery` · extract Contact candidates and match roles         | `LLM_ENGAGEMENT_CONTACT_DISCOVERY_PROVIDER` → `LLM_EXTRACTION_PROVIDER` → global | `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_MODEL` · `gpt-6-luna`         | `OPENAI_ENGAGEMENT_CONTACT_DISCOVERY_REASONING_EFFORT` · medium    | `ANTHROPIC_ENGAGEMENT_CONTACT_DISCOVERY_MODEL`       | 60 s per source                                                     |
+| `engagement_contact_ranking` · order grounded Contacts                              | `LLM_CONTACT_DISCOVERY_RANKING_PROVIDER`                                         | `OPENAI_CONTACT_DISCOVERY_RANKING_MODEL` · `gpt-6-luna`            | `OPENAI_CONTACT_DISCOVERY_RANKING_REASONING_EFFORT` · low          | `ANTHROPIC_CONTACT_DISCOVERY_RANKING_MODEL`          | 60 s                                                                |
+| `engagement_outreach_generation` · INITIAL and contextual FOLLOW_UP drafts          | `LLM_ENGAGEMENT_OUTREACH_GENERATION_PROVIDER`                                    | `OPENAI_ENGAGEMENT_OUTREACH_GENERATION_MODEL` · `gpt-6.1-terra`    | Global                                                             | `ANTHROPIC_ENGAGEMENT_OUTREACH_GENERATION_MODEL`     | `ENGAGEMENT_OUTREACH_GENERATION_TIMEOUT_SECONDS` · 60 s per Contact |
 
 The public example keeps OpenAI as the global provider, leaves the role
 provider overrides blank, and repeats the table's model and effort defaults
@@ -102,13 +102,13 @@ validation, content-filter and length parse failures translated into
 structured-output errors. The operation may apply further semantic,
 ownership or format checks.
 
-| Settings field | Default | Constraint and effect |
-|---|---:|---|
-| `OPENAI_CONNECT_TIMEOUT_SECONDS` | 5 | Positive seconds, HTTPX connect timeout |
-| `OPENAI_READ_TIMEOUT_SECONDS` | 120 | Positive seconds, HTTPX read, write and pool timeouts |
-| `OPENAI_MAX_RETRIES` | 1 | Nonnegative integer, SDK retry budget |
-| `OPENAI_MAX_OUTPUT_TOKENS` | 32,768 | Positive integer, shared request output limit |
-| `OPENAI_RESEARCH_MAX_OUTPUT_TOKENS` | 4,096 | Positive integer or blank, for the `research` role only. Blank resolves to the shared limit |
+| Settings field                      | Default | Constraint and effect                                                                       |
+|-------------------------------------|--------:|---------------------------------------------------------------------------------------------|
+| `OPENAI_CONNECT_TIMEOUT_SECONDS`    |       5 | Positive seconds, HTTPX connect timeout                                                     |
+| `OPENAI_READ_TIMEOUT_SECONDS`       |     120 | Positive seconds, HTTPX read, write and pool timeouts                                       |
+| `OPENAI_MAX_RETRIES`                |       1 | Nonnegative integer, SDK retry budget                                                       |
+| `OPENAI_MAX_OUTPUT_TOKENS`          |  32,768 | Positive integer, shared request output limit                                               |
+| `OPENAI_RESEARCH_MAX_OUTPUT_TOKENS` |   4,096 | Positive integer or blank, for the `research` role only. Blank resolves to the shared limit |
 
 The transport values apply across OpenAI roles and use the supplied
 Settings instance. The read timeout limits socket inactivity. Total
@@ -158,42 +158,42 @@ supported references.
 
 Source: [Research prompts](../src/virtual_company/workflows/research/prompts.py).
 
-| Identity | Version | Role | Inputs → output |
-|---|---|---|---|
-| `generate_search_queries` | v1 | `research` | Campaign definition → discovery queries |
-| `extract_company_candidates` | v1 | `extraction` | Search result metadata → candidate mentions and identity hints |
-| `rank_company_candidates` | v1 | `research` | Aggregated candidates, source provenance and Campaign criteria → bounded ranked selection |
-| `rank_company_sources` | v1 | `research_source_ranking` | Company, criteria, retrieval target and source metadata → ordered source references and reasons |
-| `generate_company_queries` | v1 | `research` | Selected company and criteria → company-specific queries |
-| `generate_followup_company_queries` | v1 | `research` | Company, unresolved criteria, Evidence and query history → targeted follow-up queries |
-| `validate_company_page_attribution` | v1 | `extraction` | Company identity and fetched page → page attribution decision |
-| `extract_company_evidence` | v1 | `extraction` | Attributed page and target criteria → claims with literal excerpts |
-| `extract_qualification_facts` | v1 | `qualification_fact_extraction` | Criteria and referenced Evidence → supported categorical facts and employee-count facts |
+| Identity                            | Version | Role                            | Inputs → output                                                                                 |
+|-------------------------------------|---------|---------------------------------|-------------------------------------------------------------------------------------------------|
+| `generate_search_queries`           | v1      | `research`                      | Campaign definition → discovery queries                                                         |
+| `extract_company_candidates`        | v1      | `extraction`                    | Search result metadata → candidate mentions and identity hints                                  |
+| `rank_company_candidates`           | v1      | `research`                      | Aggregated candidates, source provenance and Campaign criteria → bounded ranked selection       |
+| `rank_company_sources`              | v1      | `research_source_ranking`       | Company, criteria, retrieval target and source metadata → ordered source references and reasons |
+| `generate_company_queries`          | v1      | `research`                      | Selected company and criteria → company-specific queries                                        |
+| `generate_followup_company_queries` | v1      | `research`                      | Company, unresolved criteria, Evidence and query history → targeted follow-up queries           |
+| `validate_company_page_attribution` | v1      | `extraction`                    | Company identity and fetched page → page attribution decision                                   |
+| `extract_company_evidence`          | v1      | `extraction`                    | Attributed page and target criteria → claims with literal excerpts                              |
+| `extract_qualification_facts`       | v1      | `qualification_fact_extraction` | Criteria and referenced Evidence → supported categorical facts and employee-count facts         |
 
 ### Exploration prompts
 
 Source: [Exploration prompts](../src/virtual_company/workflows/exploration/prompts.py).
 
-| Identity | Version | Role | Inputs → output |
-|---|---|---|---|
-| `generate_exploration_obligations` | v1 | `obligation_generation` | Business Context and obligation limit → shared research questions |
-| `generate_exploration_queries` | v1 | `exploration_query_generation` | Selected company, Business Context and obligation → search queries |
-| `rank_exploration_sources` | v1 | `exploration_source_ranking` | Company, context, obligation, limit and source metadata → ordered source references and reasons |
-| `extract_exploration_evidence` | v1 | `exploration_evidence_extraction` | Company, obligation and fetched page → company-specific claims with excerpts |
-| `extract_exploration_facts` | v1 | `exploration_fact_extraction` | Company Evidence chunk → Facts linked to supplied Evidence references |
-| `generate_exploration_hypotheses` | v1 | `exploration_hypothesis_generation` | Company, Business Context and Facts → Hypotheses linked to supplied Fact references |
+| Identity                           | Version | Role                                | Inputs → output                                                                                 |
+|------------------------------------|---------|-------------------------------------|-------------------------------------------------------------------------------------------------|
+| `generate_exploration_obligations` | v1      | `obligation_generation`             | Business Context and obligation limit → shared research questions                               |
+| `generate_exploration_queries`     | v1      | `exploration_query_generation`      | Selected company, Business Context and obligation → search queries                              |
+| `rank_exploration_sources`         | v1      | `exploration_source_ranking`        | Company, context, obligation, limit and source metadata → ordered source references and reasons |
+| `extract_exploration_evidence`     | v1      | `exploration_evidence_extraction`   | Company, obligation and fetched page → company-specific claims with excerpts                    |
+| `extract_exploration_facts`        | v1      | `exploration_fact_extraction`       | Company Evidence chunk → Facts linked to supplied Evidence references                           |
+| `generate_exploration_hypotheses`  | v1      | `exploration_hypothesis_generation` | Company, Business Context and Facts → Hypotheses linked to supplied Fact references             |
 
 ### Engagement prompts
 
 Source: [Engagement prompts](../src/virtual_company/workflows/engagement/prompts.py).
 
-| Identity | Version | Role | Inputs → output |
-|---|---|---|---|
-| `generate_engagement_strategies` | v1 | `engagement_strategy_generation` | Campaign, company, Business Context and selected Hypotheses with support → Strategies, Target Roles and Hypothesis references |
-| `engagement_contact_query_generation` | v1 | `engagement_contact_query_generation` | Company, approved Strategy, roles and budget → prioritized plan with role references and reasons |
-| `engagement_contact_extraction` | v1 | `engagement_contact_discovery` | Strategy and role context, fetched page and limits → candidate roles, titles, excerpts and optional channel details |
-| `engagement_contact_ranking` | v1 | `engagement_contact_ranking` | Strategy, Target Roles and grounded candidate summaries → ordered Contact references with reasons |
-| `generate_engagement_outreach_draft` | v1 | `engagement_outreach_generation` | Request format/type, Strategy, Contact, Business Context, support and prior INITIAL for FOLLOW_UP → subject and body |
+| Identity                              | Version | Role                                  | Inputs → output                                                                                                               |
+|---------------------------------------|---------|---------------------------------------|-------------------------------------------------------------------------------------------------------------------------------|
+| `generate_engagement_strategies`      | v1      | `engagement_strategy_generation`      | Campaign, company, Business Context and selected Hypotheses with support → Strategies, Target Roles and Hypothesis references |
+| `engagement_contact_query_generation` | v1      | `engagement_contact_query_generation` | Company, approved Strategy, roles and budget → prioritized plan with role references and reasons                              |
+| `engagement_contact_extraction`       | v1      | `engagement_contact_discovery`        | Strategy and role context, fetched page and limits → candidate roles, titles, excerpts and optional channel details           |
+| `engagement_contact_ranking`          | v1      | `engagement_contact_ranking`          | Strategy, Target Roles and grounded candidate summaries → ordered Contact references with reasons                             |
+| `generate_engagement_outreach_draft`  | v1      | `engagement_outreach_generation`      | Request format/type, Strategy, Contact, Business Context, support and prior INITIAL for FOLLOW_UP → subject and body          |
 
 ## Where model reasoning is used
 
@@ -220,12 +220,12 @@ identity, deliverability and commercial fit require review.
 
 ### Ranking and fallback
 
-| Operation | Invocation and validation | Failure behavior |
-|---|---|---|
-| Research company ranking | One Research-role call on the grouped pool. Returns a bounded selection rather than an exact permutation. App matches candidate identities and filters supporting URLs to supplied provenance | No deterministic company-ranking fallback. Invalid identities or references are excluded. A provider error can fail the Run |
-| Research source ranking | Two or more eligible results per company and stage. Requires a reason and complete permutation of local `s1`, `s2`, … references | Invalid output or call failure uses original eligible order. The provider transport governs timeout |
-| Exploration source ranking | Pool strictly exceeds the successful fetch limit. Requires a reason and complete permutation of local source references | Missing configured ranking provider, timeout, call failure or invalid permutation uses original deduplicated order |
-| Contact ranking | At least two grounded deduplicated Contacts. Requires reasons and complete permutation of local `c1`, `c2`, … references | Timeout, response validation, invalid permutation and handled LLM errors use deterministic incoming order (role priority, first-party preference and stable tie-breaks). Configuration errors, unexpected exceptions and cancellation propagate |
+| Operation                  | Invocation and validation                                                                                                                                                                     | Failure behavior                                                                                                                                                                                                                                |
+|----------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| Research company ranking   | One Research-role call on the grouped pool. Returns a bounded selection rather than an exact permutation. App matches candidate identities and filters supporting URLs to supplied provenance | No deterministic company-ranking fallback. Invalid identities or references are excluded. A provider error can fail the Run                                                                                                                     |
+| Research source ranking    | Two or more eligible results per company and stage. Requires a reason and complete permutation of local `s1`, `s2`, … references                                                              | Invalid output or call failure uses original eligible order. The provider transport governs timeout                                                                                                                                             |
+| Exploration source ranking | Pool strictly exceeds the successful fetch limit. Requires a reason and complete permutation of local source references                                                                       | Missing configured ranking provider, timeout, call failure or invalid permutation uses original deduplicated order                                                                                                                              |
+| Contact ranking            | At least two grounded deduplicated Contacts. Requires reasons and complete permutation of local `c1`, `c2`, … references                                                                      | Timeout, response validation, invalid permutation and handled LLM errors use deterministic incoming order (role priority, first-party preference and stable tie-breaks). Configuration errors, unexpected exceptions and cancellation propagate |
 
 Ranked orders guide retrieval in Research and Exploration. Contact ranking
 guides selection before run-scoped Contact ranks are persisted. Reasons and
@@ -253,13 +253,16 @@ limits. The adapters return candidate URLs and metadata.
   limits (429) are translated directly. The adapter returns no search
   usage amount. In Contact Discovery, each logical search has a
   30-second service deadline, including retry time.
-- **HTTPX fetch** accepts absolute HTTP(S) URLs without user credentials,
+- **HTTPX fetch** accepts absolute HTTP (S) URLs without user credentials,
   checks public destinations and revalidates each redirect up to five
   hops. The client disables environment proxy trust. The adapter enforces
   transport timeout, response byte and extracted character limits,
   accepts HTML/plain text and preserves requested versus final URL. It
-  may try another approved address after connection failure. Workflow
-  retry and backfill rules remain separate. Research may revisit eligible
+  uses Trafilatura main-content extraction by default. Contact Discovery
+  selects HTML-to-text conversion that preserves body text and explicit
+  contact link destinations. It may try another approved address after
+  connection failure. Workflow retry and backfill rules remain separate.
+  Research may revisit eligible
   transient failures once. Exploration backfills within its requested-URL
   pool. Contact Discovery proceeds through selected sources after typed
   unavailable errors or fetch timeouts. Unexpected fetch and invalid
@@ -298,13 +301,13 @@ availability depends on emission, export and retention. See
 
 ### AI usage and cost accounting
 
-| Layer | Available telemetry |
-|---|---|
-| LLM wrapper | Logical request outcomes and duration. A single call may produce several transport attempts. Configured retry count is a budget, not an observed attempt count |
-| OpenAI | Reported input, output, total, reasoning and cached input tokens, cache-write metadata where present, IDs, status, incomplete reason and service tier. Local parse-failure diagnostics may contain a subset of usage and metadata |
-| Anthropic | Reported input/output tokens, cache-read and cache-creation input tokens, IDs and stop reason. This adapter does not emit separate reasoning or total-token fields |
-| Search | Logical adapter timing, result counts and failures. Tavily can emit actual provider-reported credits. Exa may emit retry warnings but supplies no usage total |
-| Fetch | Attempt outcomes and durations, failure category, applicable HTTP status, content type/length and truncation. These are resource metrics, without a provider charge field |
+| Layer       | Available telemetry                                                                                                                                                                                                               |
+|-------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| LLM wrapper | Logical request outcomes and duration. A single call may produce several transport attempts. Configured retry count is a budget, not an observed attempt count                                                                    |
+| OpenAI      | Reported input, output, total, reasoning and cached input tokens, cache-write metadata where present, IDs, status, incomplete reason and service tier. Local parse-failure diagnostics may contain a subset of usage and metadata |
+| Anthropic   | Reported input/output tokens, cache-read and cache-creation input tokens, IDs and stop reason. This adapter does not emit separate reasoning or total-token fields                                                                |
+| Search      | Logical adapter timing, result counts and failures. Tavily can emit actual provider-reported credits. Exa may emit retry warnings but supplies no usage total                                                                     |
+| Fetch       | Attempt outcomes and durations, failure category, applicable HTTP status, content type/length and truncation. These are resource metrics, without a provider charge field                                                         |
 
 `llm_usage_reported` records response usage when available, including
 some incomplete responses. Missing usage, SDK retries, transport failure

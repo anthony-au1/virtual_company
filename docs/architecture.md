@@ -10,30 +10,30 @@ LangGraph orchestrates workflow-specific stages in the worker.
 
 ```mermaid
 flowchart LR
-  Browser["Next.js browser UI"] --> Proxy["Next.js server proxy"]
-  Proxy --> API["FastAPI app"]
-  API --> AppSvc["Request services"]
-  AppSvc --> Repo["Async SQLAlchemy repositories"]
-  Repo --> DB[("PostgreSQL")]
-  API -->|"Research and Exploration publication"| Publisher["TaskIQ publisher"]
-  AppSvc -->|"Strategy and Discovery publication"| Publisher
-  Publisher -->|"IDs after registration commit"| Redis[("Redis Streams")]
-  Redis --> Worker["TaskIQ worker"]
-  Worker --> Adapter["Dispatcher, adapters and lifecycle"]
-  Adapter -->|"Claim, heartbeat and finalize"| Repo
-  Adapter --> Graph["LangGraph"]
-  Graph --> WorkerSvc["Workflow nodes and services"]
-  WorkerSvc -->|"Guarded result writes"| Repo
-  AppSvc -->|"Obligations and Outreach"| LLM["LLM roles and provider adapters"]
-  WorkerSvc --> LLM
-  WorkerSvc --> Search["Tavily or Exa search"]
-  WorkerSvc --> Fetch["HTTPX page retrieval"]
-  API -->|"Requests, publication and reconciliation"| Telemetry["Process logs, traces and metrics"]
-  Worker -->|"Execution and graph activity"| Telemetry
-  LLM -->|"Logical calls and available provider usage"| Telemetry
-  Search --> Telemetry
-  Fetch --> Telemetry
-  Telemetry -.->|"Eligible observations when configured"| Langfuse["Langfuse"]
+    Browser["Next.js browser UI"] --> Proxy["Next.js server proxy"]
+    Proxy --> API["FastAPI app"]
+    API --> AppSvc["Request services"]
+    AppSvc --> Repo["Async SQLAlchemy repositories"]
+    Repo --> DB[("PostgreSQL")]
+    API -->|" Research and Exploration publication "| Publisher["TaskIQ publisher"]
+    AppSvc -->|" Strategy and Discovery publication "| Publisher
+    Publisher -->|" IDs after registration commit "| Redis[("Redis Streams")]
+    Redis --> Worker["TaskIQ worker"]
+    Worker --> Adapter["Dispatcher, adapters and lifecycle"]
+    Adapter -->|" Claim, heartbeat and finalize "| Repo
+    Adapter --> Graph["LangGraph"]
+    Graph --> WorkerSvc["Workflow nodes and services"]
+    WorkerSvc -->|" Guarded result writes "| Repo
+    AppSvc -->|" Obligations and Outreach "| LLM["LLM roles and provider adapters"]
+    WorkerSvc --> LLM
+    WorkerSvc --> Search["Tavily or Exa search"]
+    WorkerSvc --> Fetch["HTTPX page retrieval"]
+    API -->|" Requests, publication and reconciliation "| Telemetry["Process logs, traces and metrics"]
+    Worker -->|" Execution and graph activity "| Telemetry
+    LLM -->|" Logical calls and available provider usage "| Telemetry
+    Search --> Telemetry
+    Fetch --> Telemetry
+    Telemetry -.->|" Eligible observations when configured "| Langfuse["Langfuse"]
 ```
 
 Redis carries the task message. PostgreSQL stores business data and durable
@@ -63,11 +63,11 @@ authentication dependency. Infrastructure controls are unverified here.
 
 ## Background execution
 
-| Technical workflow type | Business Run | Registration and publication |
-|---|---|---|
-| `research` | Research Run | The service seals the Campaign and commits the Run and execution. The Campaign route publishes. |
-| `exploration` | Exploration Run | A saved READY Run can be executed separately. The service commits the QUEUED transition and registration. The execute route publishes. |
-| `engagement_strategy` | Engagement Run | The Engagement service validates and commits the Run, its one Target, selected Hypothesis links and registration, then publishes. |
+| Technical workflow type        | Business Run          | Registration and publication                                                                                                                                     |
+|--------------------------------|-----------------------|------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| `research`                     | Research Run          | The service seals the Campaign and commits the Run and execution. The Campaign route publishes.                                                                  |
+| `exploration`                  | Exploration Run       | A saved READY Run can be executed separately. The service commits the QUEUED transition and registration. The execute route publishes.                           |
+| `engagement_strategy`          | Engagement Run        | The Engagement service validates and commits the Run, its one Target, selected Hypothesis links and registration, then publishes.                                |
 | `engagement_contact_discovery` | Contact Discovery Run | Creation saves an unscheduled QUEUED business record. On explicit execute, the Contact service locks and validates it, commits the registration, then publishes. |
 
 The shared dispatcher selects an adapter. Claim atomically changes an

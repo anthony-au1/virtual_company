@@ -130,15 +130,15 @@ The graph accepts empty Evidence, Fact or Hypothesis results. See
 
 Paths below are relative to `/api/v1/explorations`.
 
-| Operation | Path | Response |
-|---|---|---|
-| Create or browse definitions | Collection root POST or GET | 201 definition or paginated collection |
-| Edit or delete a definition | `PATCH /{exploration_id}`, `DELETE /{exploration_id}` | Updated definition or 204 when allowed. Run history protects against changes or deletion |
-| Read one definition or its obligations | `GET /{exploration_id}`, `GET /{exploration_id}/obligations` | Definition or obligation array |
-| Save or list Runs | `POST /{exploration_id}/runs`, `GET /{exploration_id}/runs` | 201 READY Run or paginated history |
-| Schedule a READY Run | `POST /{exploration_id}/runs/{run_id}/execute` | 202 queued status |
-| Read Run or selected companies | `GET /{exploration_id}/runs/{run_id}`, `GET /{exploration_id}/runs/{run_id}/companies` | Run status or paginated company collection |
-| Read company results | `GET /{exploration_id}/companies/{company_link_id}/evidence`, `/facts`, or `/hypotheses` under the same company link | Unpaginated arrays with nested support where applicable |
+| Operation                              | Path                                                                                                                 | Response                                                                                 |
+|----------------------------------------|----------------------------------------------------------------------------------------------------------------------|------------------------------------------------------------------------------------------|
+| Create or browse definitions           | Collection root POST or GET                                                                                          | 201 definition or paginated collection                                                   |
+| Edit or delete a definition            | `PATCH /{exploration_id}`, `DELETE /{exploration_id}`                                                                | Updated definition or 204 when allowed. Run history protects against changes or deletion |
+| Read one definition or its obligations | `GET /{exploration_id}`, `GET /{exploration_id}/obligations`                                                         | Definition or obligation array                                                           |
+| Save or list Runs                      | `POST /{exploration_id}/runs`, `GET /{exploration_id}/runs`                                                          | 201 READY Run or paginated history                                                       |
+| Schedule a READY Run                   | `POST /{exploration_id}/runs/{run_id}/execute`                                                                       | 202 queued status                                                                        |
+| Read Run or selected companies         | `GET /{exploration_id}/runs/{run_id}`, `GET /{exploration_id}/runs/{run_id}/companies`                               | Run status or paginated company collection                                               |
+| Read company results                   | `GET /{exploration_id}/companies/{company_link_id}/evidence`, `/facts`, or `/hypotheses` under the same company link | Unpaginated arrays with nested support where applicable                                  |
 
 Definition, Run and Run-company pages return `{items,total,limit,offset}`
 (default limit 50, maximum 100). Run history is ordered by

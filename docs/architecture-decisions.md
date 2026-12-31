@@ -147,5 +147,6 @@ telemetry and reports as recorded. A v1 label in an earlier run can refer
 to different prompt text from today's v1.
 
 **After first release.** Prompt evolution must preserve appropriate
-version traceability. The [canonical prompt inventory and policy](ai-and-integrations.md#prompt-inventory-and-versioning)
+version traceability.
+The [canonical prompt inventory and policy](ai-and-integrations.md#prompt-inventory-and-versioning)
 owns the identities, version references and source map.

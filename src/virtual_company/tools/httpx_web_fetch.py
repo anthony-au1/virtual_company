@@ -11,6 +11,7 @@ import httpx
 from trafilatura import extract
 from trafilatura.metadata import extract_metadata
 
+from virtual_company.tools.html_to_text import html_to_text
 from virtual_company.tools.web_fetch import (
     WebFetchEmptyContentError,
     WebFetchError,
@@ -44,11 +45,13 @@ class HttpxWebFetchTool:
         timeout_seconds: float,
         max_response_bytes: int,
         max_content_chars: int,
+        preserve_html_text: bool = False,
         transport_factory: TransportFactory | None = None,
         resolver: Resolver | None = None,
     ) -> None:
         self._max_response_bytes = max_response_bytes
         self._max_content_chars = max_content_chars
+        self._preserve_html_text = preserve_html_text
         self._transport_factory = transport_factory
         self._timeout_seconds = timeout_seconds
         self._resolver = resolver or self._resolve_host
@@ -246,6 +249,8 @@ class HttpxWebFetchTool:
             ), None
         metadata = extract_metadata(text)
         title = metadata.title if metadata is not None else None
+        if self._preserve_html_text:
+            return html_to_text(text), title
         content = extract(
             text,
             output_format="txt",
