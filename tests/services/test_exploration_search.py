@@ -151,6 +151,94 @@ async def test_successful_zero_results_are_not_a_failure() -> None:
 
 
 @pytest.mark.asyncio
+async def test_malformed_url_between_valid_results_is_skipped_individually() -> None:
+    observability = ObservabilityStub()
+    tool = SearchToolStub(
+        {
+            "mixed": response(
+                ("First", "https://first.example/page", "first snippet"),
+                ("Malformed", "https://bad.example:invalid/page", "bad snippet"),
+                ("Last", "https://last.example/page", "last snippet"),
+            )
+        }
+    )
+
+    batch = await ExplorationSearchService(
+        tool, observability=cast(Observability, observability)
+    ).search(query_results("mixed"))
+
+    result = batch.query_results[0]
+    assert result.outcome is ExplorationSearchOutcome.SUCCEEDED
+    assert [item.title for item in result.results] == ["First", "Last"]
+    assert [item.snippet for item in result.results] == ["first snippet", "last snippet"]
+    skipped = next(
+        context
+        for name, context in observability.events
+        if name == "exploration_query_search_malformed_results_skipped"
+    )
+    assert skipped["malformed_result_count"] == 1
+    assert skipped["result_count"] == 2
+
+
+@pytest.mark.asyncio
+async def test_multiple_malformed_urls_preserve_valid_order_and_metadata() -> None:
+    tool = SearchToolStub(
+        {
+            "mixed": response(
+                ("First", "https://first.example", "snippet 1"),
+                ("Bad port", "https://bad.example:65536/path", "ignored 1"),
+                ("Second", "https://second.example", "snippet 2"),
+                ("Bad syntax", "https://[broken/path", "ignored 2"),
+                ("Third", "https://third.example", "snippet 3"),
+            )
+        }
+    )
+
+    batch = await ExplorationSearchService(tool).search(query_results("mixed"))
+
+    results = batch.query_results[0].results
+    assert [(item.title, item.url, item.snippet) for item in results] == [
+        ("First", "https://first.example", "snippet 1"),
+        ("Second", "https://second.example", "snippet 2"),
+        ("Third", "https://third.example", "snippet 3"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_only_malformed_urls_follow_successful_empty_result_contract() -> None:
+    observability = ObservabilityStub()
+    tool = SearchToolStub(
+        {
+            "malformed only": response(
+                ("Bad port", "https://bad.example:invalid", None),
+                ("Bad syntax", "https://[broken", None),
+            )
+        }
+    )
+
+    batch = await ExplorationSearchService(
+        tool, observability=cast(Observability, observability)
+    ).search(query_results("malformed only"))
+
+    result = batch.query_results[0]
+    assert result.outcome is ExplorationSearchOutcome.SUCCEEDED
+    assert result.results == []
+    assert result.error_category is None
+    skipped = next(
+        context
+        for name, context in observability.events
+        if name == "exploration_query_search_malformed_results_skipped"
+    )
+    assert skipped["malformed_result_count"] == 2
+    completed = next(
+        context
+        for name, context in observability.events
+        if name == "exploration_query_search_completed"
+    )
+    assert completed["outcome"] == "zero_results"
+
+
+@pytest.mark.asyncio
 async def test_one_query_failure_preserves_successful_sibling_results() -> None:
     tool = SearchToolStub(
         {

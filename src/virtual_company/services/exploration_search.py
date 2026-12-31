@@ -175,6 +175,7 @@ class ExplorationSearchService:
         started = perf_counter()
         search_error: Exception | None = None
         results: list[ExplorationSearchResultItem] = []
+        malformed_result_count = 0
         try:
             with self._observability.span("exploration.query_search", **metadata):
                 try:
@@ -183,7 +184,9 @@ class ExplorationSearchService:
                     )
                     if not isinstance(response, SearchResponse):
                         response = SearchResponse(results=response)
-                    results = self._normalize_results(response, self._max_results)
+                    results, malformed_result_count = self._normalize_results(
+                        response, self._max_results
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as error:  # noqa: BLE001 - isolate each query
@@ -210,6 +213,13 @@ class ExplorationSearchService:
             )
 
         duration_ms = int((perf_counter() - started) * 1000)
+        if malformed_result_count:
+            self._observability.event(
+                "exploration_query_search_malformed_results_skipped",
+                malformed_result_count=malformed_result_count,
+                result_count=len(results),
+                **metadata,
+            )
         self._observability.event(
             "exploration_query_search_completed",
             duration_ms=duration_ms,
@@ -226,11 +236,16 @@ class ExplorationSearchService:
     @staticmethod
     def _normalize_results(
         response: SearchResponse, max_results: int
-    ) -> list[ExplorationSearchResultItem]:
+    ) -> tuple[list[ExplorationSearchResultItem], int]:
         normalized: list[ExplorationSearchResultItem] = []
         seen_urls: set[str] = set()
+        malformed_result_count = 0
         for result in response.results:
-            url_key = normalize_fetch_url(result.url)
+            try:
+                url_key = normalize_fetch_url(result.url)
+            except ValueError:
+                malformed_result_count += 1
+                continue
             if url_key in seen_urls:
                 continue
             seen_urls.add(url_key)
@@ -243,7 +258,7 @@ class ExplorationSearchService:
             )
             if len(normalized) >= max_results:
                 break
-        return normalized
+        return normalized, malformed_result_count
 
     @staticmethod
     def _failure_category(error: Exception) -> ExplorationSearchFailureCategory:

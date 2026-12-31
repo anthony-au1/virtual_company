@@ -40,6 +40,7 @@ from virtual_company.services.exploration_search import (
     ExplorationSearchBatchResult,
     ExplorationSearchOutcome,
     ExplorationSearchResultItem,
+    ExplorationSearchService,
 )
 from virtual_company.tools.web_fetch import WebFetchHttpError, WebPage
 from virtual_company.workflows.exploration import graph as graph_module
@@ -276,6 +277,44 @@ async def test_compiled_graph_contains_explicit_pipeline_nodes() -> None:
         "persist_hypotheses",
         "finalize_run",
     } <= names
+
+
+@pytest.mark.asyncio
+async def test_search_node_keeps_valid_results_when_one_result_url_is_malformed() -> None:
+    class SearchTool:
+        provider = "test"
+
+        async def search(self, _query, limit=10):
+            from virtual_company.tools.web_search import SearchResponse, SearchResult
+
+            return SearchResponse(
+                results=[
+                    SearchResult(title="First", url="https://first.example"),
+                    SearchResult(title="Bad", url="https://bad.example:invalid"),
+                    SearchResult(title="Last", url="https://last.example"),
+                ]
+            )
+
+    workflow = make_workflow(
+        SessionTracker(),
+        SimpleNamespace(),
+        search_service=ExplorationSearchService(SearchTool()),
+    )
+    state = {
+        "query_result": ExplorationQueryGenerationResult(
+            queries=[GeneratedExplorationQuery(query="company")]
+        )
+    }
+
+    updates = await workflow._nodes.search(state)
+
+    search_result = updates["search_result"]
+    assert isinstance(search_result, ExplorationSearchBatchResult)
+    assert search_result.query_results[0].outcome is ExplorationSearchOutcome.SUCCEEDED
+    assert [item.title for item in search_result.query_results[0].results] == [
+        "First",
+        "Last",
+    ]
 
 
 @pytest.mark.asyncio
