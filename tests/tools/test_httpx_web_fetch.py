@@ -13,6 +13,7 @@ import pytest
 
 from virtual_company.tools.httpx_web_fetch import HttpxWebFetchTool
 from virtual_company.tools.web_fetch import (
+    WebFetchEmptyContentError,
     WebFetchHttpError,
     WebFetchInvalidUrlError,
     WebFetchNetworkError,
@@ -68,21 +69,20 @@ async def test_fetch_extracts_readable_html_content() -> None:
     assert page.content_type == "text/html"
 
 
-async def fetch_html(body: bytes, **kwargs: object) -> WebPage:
+async def fetch_html(body: bytes) -> WebPage:
     async def handler(_: httpx.Request) -> httpx.Response:
         return httpx.Response(200, headers={"content-type": "text/html"}, content=body)
 
     return await make_tool(
-        handler, max_response_bytes=len(body), max_content_chars=50_000, **kwargs
+        handler, max_response_bytes=len(body), max_content_chars=50_000
     ).fetch("https://example.com/team")
 
 
 @pytest.mark.asyncio
-async def test_fetch_preserves_highland_team_cards_only_when_enabled() -> None:
+async def test_fetch_preserves_highland_team_cards_by_default() -> None:
     fixture = Path(__file__).parent / "fixtures" / "highland_about_team_cards.html"
     body = fixture.read_bytes()
-    default = await fetch_html(body)
-    contact = await fetch_html(body, preserve_html_text=True)
+    page = await fetch_html(body)
 
     expected_pairs = (
         ("Michael Bashant", "Engagement Manager"),
@@ -91,26 +91,23 @@ async def test_fetch_preserves_highland_team_cards_only_when_enabled() -> None:
     )
     positions = []
     for name, title in expected_pairs:
-        assert name not in default.content
-        positions.append(contact.content.index(f"{name}\n{title}"))
+        positions.append(page.content.index(f"{name}\n{title}"))
     assert positions == sorted(positions)
 
-    assert default.title == contact.title == "About Highland Strategy Group"
-    assert len(default.content) == 666
-    retained_lines = iter(contact.content.splitlines())
-    assert all(line in retained_lines for line in default.content.splitlines())
-    assert not contact.truncated
-    assert "Navigation home" in contact.content
-    assert "Footer cookie preferences" in contact.content
-    assert "script sentinel" not in contact.content
-    assert "style sentinel" not in contact.content
+    assert page.title == "About Highland Strategy Group"
+    assert len(page.content) == 1049
+    assert not page.truncated
+    assert "Navigation home" in page.content
+    assert "Footer cookie preferences" in page.content
+    assert "script sentinel" not in page.content
+    assert "style sentinel" not in page.content
 
 
 @pytest.mark.asyncio
 async def test_fetch_preserves_document_order_and_contact_links_across_html_structures() -> None:
     fixture = Path(__file__).parent / "fixtures" / "contact_discovery_people.html"
 
-    page = await fetch_html(fixture.read_bytes(), preserve_html_text=True)
+    page = await fetch_html(fixture.read_bytes())
 
     assert page.content.splitlines() == [
         "Acme home Careers",
@@ -135,10 +132,11 @@ async def test_fetch_preserves_document_order_and_contact_links_across_html_stru
         "We build tools for clients.",
         "Acme footer",
     ]
+    assert "comment sentinel" not in page.content
 
 
 @pytest.mark.asyncio
-async def test_contact_fetch_keeps_http_decoding_with_a_markup_encoding_declaration() -> None:
+async def test_html_conversion_keeps_http_decoding_with_markup_encoding_declaration() -> None:
     async def handler(_: httpx.Request) -> httpx.Response:
         source = '<?xml version="1.0" encoding="UTF-8"?><p>Renée Martin</p>'
         return httpx.Response(
@@ -147,9 +145,55 @@ async def test_contact_fetch_keeps_http_decoding_with_a_markup_encoding_declarat
             content=source.encode("windows-1252"),
         )
 
-    page = await make_tool(handler, preserve_html_text=True).fetch("https://example.com/team")
+    page = await make_tool(handler).fetch("https://example.com/team")
 
     assert page.content == "Renée Martin"
+
+
+@pytest.mark.asyncio
+async def test_html_converter_preserves_product_cards_tables_and_technical_content() -> None:
+    body = b"""
+        <html><head><title>Platform and Pricing</title></head><body>
+        <h1>Platform</h1>
+        <section><article><h2>Analytics</h2><p>Forecast demand in real time.</p></article></section>
+        <table><tr><th>Plan</th><th>Price</th></tr><tr><td>Pro</td><td>$49 per seat</td></tr></table>
+        <ul><li>99.9% uptime</li><li>TLS 1.3 encryption</li></ul>
+        </body></html>
+    """
+
+    page = await fetch_html(body)
+
+    assert page.title == "Platform and Pricing"
+    for item in (
+        "Analytics",
+        "Forecast demand in real time.",
+        "Pro",
+        "$49 per seat",
+        "99.9% uptime",
+        "TLS 1.3 encryption",
+    ):
+        assert item in page.content
+
+
+@pytest.mark.asyncio
+async def test_html_title_is_optional_and_malformed_html_is_recovered() -> None:
+    page_without_title = await fetch_html(
+        b"<html><body><p>Content without title</p></body></html>"
+    )
+    malformed_page = await fetch_html(
+        b"<html><head><title>Partial title</title><body><p>Recovered content"
+    )
+
+    assert page_without_title.title is None
+    assert page_without_title.content == "Content without title"
+    assert malformed_page.title == "Partial title"
+    assert "Recovered content" in malformed_page.content
+
+
+@pytest.mark.asyncio
+async def test_empty_html_keeps_existing_empty_content_error() -> None:
+    with pytest.raises(WebFetchEmptyContentError):
+        await fetch_html(b"")
 
 
 @pytest.mark.asyncio
@@ -158,7 +202,7 @@ async def test_contact_fetch_limits_converted_characters(length: int) -> None:
     content = ("é" * (length - 1)) + "Z"
     body = f"<h1>{'&#233;' * (length - 1)}Z</h1>".encode()
 
-    page = await fetch_html(body, preserve_html_text=True)
+    page = await fetch_html(body)
 
     assert page.content == content[:50_000]
     assert page.truncated is (length > 50_000)

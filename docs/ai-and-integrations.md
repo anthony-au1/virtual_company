@@ -258,10 +258,9 @@ limits. The adapters return candidate URLs and metadata.
   hops. The client disables environment proxy trust. The adapter enforces
   transport timeout, response byte and extracted character limits,
   accepts HTML/plain text and preserves requested versus final URL. It
-  uses Trafilatura main-content extraction by default. Contact Discovery
-  selects HTML-to-text conversion that preserves body text and explicit
-  contact link destinations. It may try another approved address after
-  connection failure. Workflow retry and backfill rules remain separate.
+  converts HTML with the shared lxml-based, content-preserving converter and
+  retains explicit contact link destinations. It may try another approved
+  address after connection failure. Workflow retry and backfill rules remain separate.
   Research may revisit eligible
   transient failures once. Exploration backfills within its requested-URL
   pool. Contact Discovery proceeds through selected sources after typed

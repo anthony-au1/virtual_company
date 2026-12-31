@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Protocol
 
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class SearchResult(BaseModel):
@@ -15,6 +15,12 @@ class SearchResult(BaseModel):
     title: str
     url: str
     snippet: str | None = None
+
+    @field_validator("title", "snippet", mode="before")
+    @classmethod
+    def remove_nul_characters(cls, value: str | None) -> str | None:
+        """Remove NULs from externally supplied search text."""
+        return value.replace("\x00", "") if value is not None else None
 
 
 @dataclass(frozen=True)

@@ -14,16 +14,24 @@ _LINE_BREAK_ELEMENTS = {
 
 def html_to_text(source: str) -> str:
     """Read body text in document order with boundaries and contact links."""
+    return html_to_text_with_title(source)[0]
+
+
+def html_to_text_with_title(source: str) -> tuple[str, str | None]:
+    """Read body text and the document title from one parsed HTML document."""
     try:
         # HTTP has already decoded the response. Keep that interpretation
         # even when the markup contains its own encoding declaration.
         parser = html.HTMLParser(encoding="utf-8", remove_comments=True, no_network=True)
         document = html.document_fromstring(source.encode("utf-8"), parser=parser)
     except etree.ParserError:
-        return ""
+        return "", None
+    title_element = document.find(".//title")
+    title = title_element.text_content().strip() if title_element is not None else ""
+    title = title or None
     body = document.find("body")
     if body is None:
-        return ""
+        return "", title
     etree.strip_elements(body, "script", "style", with_tail=False)
 
     parts: list[str] = []
@@ -47,7 +55,7 @@ def html_to_text(source: str) -> str:
             parts.append(" ")
 
     lines = (" ".join(line.split()) for line in "".join(parts).split("\n"))
-    return "\n".join(line for line in lines if line)
+    return "\n".join(line for line in lines if line), title
 
 
 def _contact_link_destination(href: str) -> str:

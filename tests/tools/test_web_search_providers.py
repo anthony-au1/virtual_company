@@ -112,6 +112,36 @@ async def test_tavily_maps_compact_results_and_forwards_limit() -> None:
     ]
 
 
+def test_search_result_removes_only_nuls_from_text_and_preserves_metadata() -> None:
+    result = SearchResult(title="\x00A\x00cme\x00", url="https://x/\x00", snippet="\x00\x00")
+    assert result.title == "Acme"
+    assert result.snippet == ""
+    assert result.url == "https://x/\x00"
+    assert SearchResult(title="", url="u", snippet=None).snippet is None
+    assert SearchResult(title="雪\ntext!", url="u", snippet="line1\nline2").title == "雪\ntext!"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("provider", ["exa", "tavily"])
+async def test_provider_results_sanitize_text_preserve_order_and_urls(provider: str) -> None:
+    if provider == "exa":
+        tool = ExaWebSearchTool(api_key="test-key", client=ExaClientFake(SimpleNamespace(results=[
+            SimpleNamespace(title="A\x00B", url="https://a", highlights=["x\x00y\x00z"]),
+            SimpleNamespace(title="\x00", url="https://b", highlights=None),
+        ])))
+    else:
+        tool = TavilyWebSearchTool(api_key="test-key", client=TavilyClientFake({"results": [
+            {"title": "A\x00B", "url": "https://a", "content": "x\x00y\x00z"},
+            {"title": "\x00", "url": "https://b"},
+        ]}))
+    results = (await tool.search("q")).results
+    assert [(r.title, r.url, r.snippet) for r in results] == [
+        ("AB", "https://a", "xyz"), ("", "https://b", None)
+    ]
+    import json
+    json.dumps([r.model_dump() for r in results], ensure_ascii=False, allow_nan=False)
+
+
 @pytest.mark.asyncio
 async def test_tavily_empty_response_and_known_failures() -> None:
     empty = TavilyWebSearchTool(

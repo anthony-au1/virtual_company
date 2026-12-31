@@ -100,7 +100,7 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     assert isinstance(configured._ranking, InstrumentedLLMProvider)
     assert configured._ranking._capture_io_override is False
     fetch_factory.assert_called_once_with(
-        configured._settings, capture_urls=False, preserve_html_text=True
+        configured._settings, capture_urls=False
     )
 
 
