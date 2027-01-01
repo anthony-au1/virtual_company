@@ -354,6 +354,43 @@ def test_grounding_rejects_unsupported_or_separated_anchors(
 
 
 @pytest.mark.parametrize(
+    "excerpt",
+    [
+        "Jane Smith\nSenior Account Executive",
+        "Jane Smith Senior Account Executive",
+    ],
+)
+def test_grounding_accepts_exact_contiguous_person_record(excerpt: str) -> None:
+    content = "Our Sales Team\n\nJane Smith\nSenior Account Executive\n\nMichael Brown\nHead of Engineering"
+    assert grounded(
+        excerpt,
+        name="Jane Smith",
+        title="Senior Account Executive",
+        content=content,
+    ) is not None
+
+
+@pytest.mark.parametrize(
+    "excerpt",
+    [
+        "Jane Smith is a Senior Account Executive.",
+        "Our Sales Team — Jane Smith, Senior Account Executive",
+        "Jane Smith\nHead of Engineering",
+    ],
+)
+def test_grounding_rejects_reconstructed_stitched_and_cross_person_evidence(
+    excerpt: str,
+) -> None:
+    content = "Our Sales Team\n\nJane Smith\nSenior Account Executive\n\nMichael Brown\nHead of Engineering"
+    assert grounded(
+        excerpt,
+        name="Jane Smith",
+        title="Senior Account Executive",
+        content=content,
+    ) is None
+
+
+@pytest.mark.parametrize(
     ("excerpt", "title", "source", "content", "reason_code"),
     [
         (
