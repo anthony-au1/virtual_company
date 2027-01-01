@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from unittest.mock import MagicMock
 
 import pytest
 from pydantic import BaseModel
 
+from virtual_company.config import Settings
 from virtual_company.domain.research.facts import (
     CategoricalEvidenceFact,
     QualificationFacts,
@@ -67,6 +69,28 @@ class ObservabilityFake:
 
     def record(self, name: str, _value: float = 1, **attributes: str) -> None:
         self.metrics.append((name, attributes))
+
+
+def test_langfuse_disabled_remains_disabled_when_capture_io_is_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.observability import runtime as runtime_module
+
+    langfuse_factory = MagicMock()
+    monkeypatch.setattr(runtime_module, "Langfuse", langfuse_factory)
+    observability = Observability()
+
+    observability.initialize(
+        Settings(
+            otel_enabled=False,
+            langfuse_enabled=False,
+            langfuse_capture_io=True,
+        )
+    )
+
+    assert observability.capture_io is True
+    assert observability._langfuse is None
+    langfuse_factory.assert_not_called()
 
 
 @pytest.mark.asyncio

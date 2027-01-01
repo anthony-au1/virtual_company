@@ -911,15 +911,12 @@ def create_configured_engagement_contact_discovery_service(
         fetch=create_web_fetch_tool(settings, capture_urls=False),
         extraction=InstrumentedLLMProvider(
             registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY),
-            capture_io=False,
         ),
         query_generation=InstrumentedLLMProvider(
             registry.for_role(LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION),
-            capture_io=False,
         ),
         ranking=InstrumentedLLMProvider(
             registry.for_role(LLMRole.ENGAGEMENT_CONTACT_RANKING),
-            capture_io=False,
         ),
         settings=settings,
     )

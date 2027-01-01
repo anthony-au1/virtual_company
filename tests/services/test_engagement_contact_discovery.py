@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from itertools import permutations
 from types import SimpleNamespace
 from unicodedata import normalize
@@ -63,14 +63,51 @@ from virtual_company.workflows.engagement.schemas import (
 )
 
 
-def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
+@pytest.mark.parametrize("capture_io", [False, True])
+@pytest.mark.asyncio
+async def test_configured_contact_discovery_inherits_global_io_capture(
+    capture_io: bool,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from virtual_company.llm import InstrumentedLLMProvider, LLMRole
+    from virtual_company.llm import instrumented as instrumented_module
     from virtual_company.services import engagement_contact_discovery as module
 
     resolved_roles: list[LLMRole] = []
-    provider = MagicMock()
+    class Provider:
+        async def generate_structured(self, **_: object) -> ContactFindings:
+            return ContactFindings(contacts=[])
+
+    provider = Provider()
+
+    class Observation:
+        def __init__(self, updates: list[dict[str, object]]) -> None:
+            self.updates = updates
+
+        def update(self, **values: object) -> None:
+            self.updates.append(values)
+
+    class Telemetry:
+        def __init__(self) -> None:
+            self.capture_io = capture_io
+            self.updates: list[dict[str, object]] = []
+
+        @contextmanager
+        def context(self, **_: object):
+            yield
+
+        @contextmanager
+        def span(self, *_: object, **__: object):
+            yield Observation(self.updates)
+
+        def event(self, *_: object, **__: object) -> None:
+            pass
+
+        def record(self, *_: object, **__: object) -> None:
+            pass
+
+    telemetry = Telemetry()
+    monkeypatch.setattr(instrumented_module, "get_observability", lambda: telemetry)
 
     class RegistryStub:
         def __init__(self, settings: Settings) -> None:
@@ -88,7 +125,7 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     monkeypatch.setattr(module, "create_web_fetch_tool", fetch_factory)
 
     configured = module.create_configured_engagement_contact_discovery_service(
-        MagicMock(), Settings()
+        MagicMock(), Settings(langfuse_capture_io=capture_io)
     )
 
     assert resolved_roles == [
@@ -98,14 +135,28 @@ def test_configured_contact_discovery_uses_dedicated_role_without_io_capture(
     ]
     assert isinstance(configured._extraction, InstrumentedLLMProvider)
     assert configured._extraction._provider is provider
-    assert configured._extraction._capture_io_override is False
+    assert configured._extraction._capture_io_override is None
     assert isinstance(configured._query_generation, InstrumentedLLMProvider)
-    assert configured._query_generation._capture_io_override is False
+    assert configured._query_generation._capture_io_override is None
     assert isinstance(configured._ranking, InstrumentedLLMProvider)
-    assert configured._ranking._capture_io_override is False
-    fetch_factory.assert_called_once_with(
-        configured._settings, capture_urls=False
-    )
+    assert configured._ranking._capture_io_override is None
+    fetch_factory.assert_called_once_with(configured._settings, capture_urls=False)
+
+    for configured_provider in (
+        configured._query_generation,
+        configured._extraction,
+        configured._ranking,
+    ):
+        await configured_provider.generate_structured(
+            system_prompt="system",
+            user_prompt="user",
+            response_model=ContactFindings,
+        )
+    assert len(telemetry.updates) == (6 if capture_io else 0)
+    if capture_io:
+        assert all(
+            "input" in update or "output" in update for update in telemetry.updates
+        )
 
 
 def test_configured_contact_discovery_propagates_ranking_configuration_error(

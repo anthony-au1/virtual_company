@@ -345,14 +345,17 @@ grounding and optional channel-attribution counts. Validated plan and
 ranking reasons can appear in opt-in observations. Ranking reasons are
 not business records.
 
-The configured Contact Discovery wrappers suppress raw provider I/O and
-ordinary search-result and fetch-URL capture. Opt-in previews are bounded
-and redact recognizable address, profile, phone and credential patterns,
-but may still contain public names or contextual content. The global
-capture flag also does not govern every ordinary metadata span. For
-example, a search wrapper configured to capture results includes query,
-title and sanitized URL data independently. Treat exported diagnostics
-and logs as potentially sensitive.
+Contact Discovery LLM wrappers follow the global `LANGFUSE_CAPTURE_IO`
+setting; the default is false. When Langfuse is enabled and capture is
+explicitly enabled, provider observations can include raw prompts, page
+content and structured contact findings. Search-result and fetch-URL
+capture remain disabled in the configured tools. Separate opt-in query
+and source previews are bounded and redact recognizable address, profile,
+phone and credential patterns, but may still contain public names or
+contextual content. The global capture flag also does not govern every
+ordinary metadata span. For example, a search wrapper configured to
+capture results includes query, title and sanitized URL data independently.
+Treat exported diagnostics and logs as potentially sensitive.
 
 ### Outreach diagnostic correlation
 

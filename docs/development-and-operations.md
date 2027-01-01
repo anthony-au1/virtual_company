@@ -379,9 +379,11 @@ See [AI usage and cost accounting](ai-and-integrations.md#ai-usage-and-cost-acco
 
 Structured context has common secret-key redaction. Logs can still
 contain names, IDs, URLs, exception text and contextual metadata.
-`LANGFUSE_CAPTURE_IO` is off by default. Some provider wrappers allow
-opt-in raw input/output, while the configured Contact Discovery and
-Outreach wrappers suppress it. Contact Discovery can emit separate
+`LANGFUSE_CAPTURE_IO` is off by default. Contact Discovery provider
+wrappers follow this global setting: when Langfuse is enabled and capture
+is opted in, their observations may include prompts, public page text,
+candidate names and structured outputs. Outreach provider wrappers still
+suppress raw input/output. Contact Discovery can also emit separate
 bounded, redacted query/source diagnostics when enabled. These previews
 may contain names or public-source text. Outreach uses metadata-only
 correlation between draft IDs. Limit access to logs, backups and traces,
