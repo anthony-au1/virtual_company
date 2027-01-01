@@ -23,8 +23,11 @@ from virtual_company.services.qualification_evidence_extractor import (
     QualificationEvidenceExtractor,
 )
 from virtual_company.workflows.research.models import (
+    QualificationCategoricalAssessment,
+    QualificationEmployeeCountAssessment,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
+    QualificationFactsResponse,
 )
 
 
@@ -37,23 +40,23 @@ async def test_cases_preserve_exact_criteria_excerpts_and_expected_fact_processi
 ) -> None:
     item = _evidence(case)
     facts = (
-        QualificationFacts(
+        QualificationFactsResponse(
             employee_counts=[
-                EmployeeCountEvidenceFact(
+                QualificationEmployeeCountAssessment(
                     value=2300,
                     relation="greater_than",
                     scope="global",
-                    evidence_ids=[item.id],
+                    evidence_refs=["E1"],
                 )
             ]
         )
         if case.criterion == "company_size"
-        else QualificationFacts(
+        else QualificationFactsResponse(
             categorical=[
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id=_criterion_id(case),
                     state="supported" if case.expected == "MATCH" else "unknown",
-                    evidence_ids=[item.id],
+                    evidence_refs=["E1"],
                     reason=(
                         "The supplied Evidence establishes the requested concept."
                         if case.expected == "MATCH"
@@ -70,9 +73,11 @@ async def test_cases_preserve_exact_criteria_excerpts_and_expected_fact_processi
             *,
             system_prompt: str,
             user_prompt: str,
-            response_model: type[QualificationFacts],
-        ) -> QualificationFacts:
+            response_model: type[QualificationFactsResponse],
+        ) -> QualificationFactsResponse:
             payload = json.loads(user_prompt)
+            assert response_model is QualificationFactsResponse
+            assert payload["evidence"][0]["ref"] == "E1"
             assert payload["evidence"][0]["subject"] == case.subject
             assert payload["evidence"][0]["evidence_text"] == case.evidence
             assert payload["evidence"][0]["claim"] == (case.claim or case.evidence)
