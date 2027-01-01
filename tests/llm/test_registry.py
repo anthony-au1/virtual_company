@@ -121,7 +121,7 @@ def test_exploration_source_ranking_has_independent_provider_and_model(
     role = LLMRole.EXPLORATION_SOURCE_RANKING
     default = LLMRegistry(Settings(openai_api_key=SecretStr("test-key"))).for_role(role)
     assert isinstance(default, OpenAIProvider)
-    assert default.model == "gpt-6-luna"
+    assert default.model == "gpt-6.1-terra"
     assert default.reasoning_effort == "medium"
 
     monkeypatch.setenv("OPENAI_EXPLORATION_SOURCE_RANKING_MODEL", "exploration-ranker")
