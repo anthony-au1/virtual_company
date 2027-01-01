@@ -83,7 +83,7 @@ class Settings(BaseSettings):
     openai_obligation_generation_model: str = "gpt-6.1-terra"
     openai_exploration_query_generation_model: str = "gpt-6.1-terra"
     openai_exploration_source_ranking_model: str = "gpt-6-luna"
-    openai_exploration_source_ranking_reasoning_effort: OpenAIReasoningEffort = "low"
+    openai_exploration_source_ranking_reasoning_effort: OpenAIReasoningEffort = "medium"
     openai_exploration_evidence_extraction_model: str = "gpt-6-luna"
     openai_exploration_fact_extraction_model: str = "gpt-6.1-terra"
     openai_exploration_hypothesis_generation_model: str = "gpt-6.1-terra"

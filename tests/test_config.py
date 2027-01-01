@@ -338,14 +338,18 @@ def test_exploration_fact_extraction_limits_have_independent_defaults() -> None:
 def test_exploration_source_ranking_defaults_and_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION", raising=False)
     monkeypatch.delenv("EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS", raising=False)
+    monkeypatch.delenv("OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT", raising=False)
     defaults = Settings()
     assert defaults.exploration_max_selected_sources_per_obligation == 15
     assert defaults.exploration_source_ranking_timeout_seconds == 60
+    assert defaults.openai_exploration_source_ranking_reasoning_effort == "medium"
     monkeypatch.setenv("EXPLORATION_MAX_SELECTED_SOURCES_PER_OBLIGATION", "7")
     monkeypatch.setenv("EXPLORATION_SOURCE_RANKING_TIMEOUT_SECONDS", "12")
+    monkeypatch.setenv("OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT", "high")
     configured = Settings()
     assert configured.exploration_max_selected_sources_per_obligation == 7
     assert configured.exploration_source_ranking_timeout_seconds == 12
+    assert configured.openai_exploration_source_ranking_reasoning_effort == "high"
 
 
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "bad"])

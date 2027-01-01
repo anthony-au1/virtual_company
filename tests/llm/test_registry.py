@@ -122,7 +122,7 @@ def test_exploration_source_ranking_has_independent_provider_and_model(
     default = LLMRegistry(Settings(openai_api_key=SecretStr("test-key"))).for_role(role)
     assert isinstance(default, OpenAIProvider)
     assert default.model == "gpt-6-luna"
-    assert default.reasoning_effort == "low"
+    assert default.reasoning_effort == "medium"
 
     monkeypatch.setenv("OPENAI_EXPLORATION_SOURCE_RANKING_MODEL", "exploration-ranker")
     monkeypatch.setenv("OPENAI_EXPLORATION_SOURCE_RANKING_REASONING_EFFORT", "high")
@@ -144,7 +144,9 @@ def test_exploration_source_ranking_has_independent_provider_and_model(
     assert configured.model == "exploration-ranker"
     assert configured.reasoning_effort == "high"
     assert registry.for_role(LLMRole.EXPLORATION_QUERY_GENERATION).model == "gpt-6.1-terra"
-    assert registry.for_role(LLMRole.RESEARCH_SOURCE_RANKING).model == "gpt-6-luna"
+    research_ranking = registry.for_role(LLMRole.RESEARCH_SOURCE_RANKING)
+    assert research_ranking.model == "gpt-6-luna"
+    assert research_ranking.reasoning_effort == "low"
 
 
 def test_contact_query_generation_has_independent_role_defaults_and_overrides() -> None:
