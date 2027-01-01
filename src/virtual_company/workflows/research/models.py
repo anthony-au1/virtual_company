@@ -13,7 +13,11 @@ from virtual_company.domain.research.criteria import (
     EvidenceCriterion,
 )
 from virtual_company.domain.research.discovery import DiscoveredCompany
-from virtual_company.domain.research.facts import QualificationFacts
+from virtual_company.domain.research.facts import (
+    CategoricalEvidenceState,
+    EmployeeCountFact,
+    QualificationFacts,
+)
 from virtual_company.tools.web_search import SearchResult
 
 NonEmptyString = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
@@ -41,6 +45,36 @@ class ExtractedEvidenceItems(BaseModel):
     """Structured output from one Research page-scoped extraction call."""
 
     evidence: list[ExtractedEvidence] = Field(default_factory=list)
+
+
+class QualificationCategoricalAssessment(BaseModel):
+    """LLM-facing categorical assessment with attempt-local Evidence refs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    criterion_id: str = Field(min_length=1)
+    state: CategoricalEvidenceState
+    evidence_refs: list[str] = Field(default_factory=list)
+    reason: str
+
+
+class QualificationEmployeeCountAssessment(EmployeeCountFact):
+    """LLM-facing employee-count fact with attempt-local Evidence refs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    evidence_refs: list[str] = Field(min_length=1)
+
+
+class QualificationFactsResponse(BaseModel):
+    """Structured LLM response before local Evidence refs resolve to UUIDs."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    categorical: list[QualificationCategoricalAssessment] = Field(default_factory=list)
+    employee_counts: list[QualificationEmployeeCountAssessment] = Field(
+        default_factory=list
+    )
 
 
 class QualificationFactsCacheStatus(StrEnum):

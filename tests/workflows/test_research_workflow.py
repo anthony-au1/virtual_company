@@ -19,8 +19,6 @@ from virtual_company.db.models import Campaign
 from virtual_company.domain.research.criteria import EvidenceCriterion
 from virtual_company.domain.research.discovery import DiscoveredCompany
 from virtual_company.domain.research.facts import (
-    CategoricalEvidenceFact,
-    EmployeeCountEvidenceFact,
     QualificationFacts,
 )
 from virtual_company.domain.research.qualification import (
@@ -62,8 +60,11 @@ from virtual_company.workflows.research.models import (
     GeneratedCompanySearchQueries,
     GeneratedSearchQueries,
     InvestigationStopReason,
+    QualificationCategoricalAssessment,
+    QualificationEmployeeCountAssessment,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
+    QualificationFactsResponse,
     ResearchCompany,
     ValidatedResearchEvidence,
 )
@@ -240,7 +241,7 @@ class ExtractionFake:
             )
         if model is ExtractedEvidenceItems:
             return ExtractedEvidenceItems(evidence=[])
-        if model is QualificationFacts:
+        if model is QualificationFactsResponse:
             return qualification_facts_from_prompt(prompt)
         self.active += 1
         self.max_active = max(self.max_active, self.active)
@@ -267,10 +268,10 @@ class EvidenceExtractionFake:
         return ExtractedEvidenceItems(evidence=value)
 
 
-def qualification_facts_from_prompt(prompt: str) -> QualificationFacts:
+def qualification_facts_from_prompt(prompt: str) -> QualificationFactsResponse:
     payload = json.loads(prompt)
     evidence_items = payload["evidence"]
-    categorical: list[CategoricalEvidenceFact] = []
+    categorical: list[QualificationCategoricalAssessment] = []
     for configured in payload["categorical_criteria"]:
         matches = []
         for item in evidence_items:
@@ -283,17 +284,17 @@ def qualification_facts_from_prompt(prompt: str) -> QualificationFacts:
                     actual == "spring boot" and expected == "spring"
                 ):
                     continue
-            matches.append(item["id"])
+            matches.append(item["ref"])
         if matches:
             categorical.append(
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id=configured["criterion_id"],
                     state="supported",
-                    evidence_ids=matches,
+                    evidence_refs=matches,
                     reason="The supplied company Evidence establishes this criterion.",
                 )
             )
-    counts: list[EmployeeCountEvidenceFact] = []
+    counts: list[QualificationEmployeeCountAssessment] = []
     for item in evidence_items:
         if item["criterion"] != "company_size":
             continue
@@ -307,13 +308,13 @@ def qualification_facts_from_prompt(prompt: str) -> QualificationFacts:
             elif "more than" in text.casefold() or "over " in text.casefold():
                 relation = "greater_than"
             counts.append(
-                EmployeeCountEvidenceFact(
+                QualificationEmployeeCountAssessment(
                     value=value,
                     relation=relation,
-                    evidence_ids=[item["id"]],
+                    evidence_refs=[item["ref"]],
                 )
             )
-    return QualificationFacts(categorical=categorical, employee_counts=counts)
+    return QualificationFactsResponse(categorical=categorical, employee_counts=counts)
 
 
 class ResearchFake:
@@ -439,9 +440,9 @@ async def test_incremental_and_final_qualification_use_dedicated_provider() -> N
         def __init__(self) -> None:
             self.calls = 0
 
-        async def generate_structured(self, **_: object) -> QualificationFacts:
+        async def generate_structured(self, **_: object) -> QualificationFactsResponse:
             self.calls += 1
-            return QualificationFacts()
+            return QualificationFactsResponse()
 
     shared = ExtractionFake({})
     qualification = QualificationProvider()
@@ -3463,7 +3464,7 @@ async def test_coverage_retries_failed_fact_extraction_but_caches_semantic_unkno
         def __init__(self) -> None:
             self.outputs: list[object] = [
                 RuntimeError("temporary"),
-                QualificationFacts(),
+                QualificationFactsResponse(),
             ]
             self.calls = 0
 
@@ -3567,12 +3568,12 @@ async def test_partial_industry_support_stays_eligible_for_followup() -> None:
     # Script the expected fact to verify application behavior after extraction.
     qualification = SimpleNamespace(
         generate_structured=AsyncMock(
-            return_value=QualificationFacts(
+            return_value=QualificationFactsResponse(
                 categorical=[
-                    CategoricalEvidenceFact(
+                    QualificationCategoricalAssessment(
                         criterion_id="criterion_0",
                         state="unknown",
-                        evidence_ids=[item.id],
+                        evidence_refs=["E1"],
                         reason="The platform automates business workflows. SaaS delivery is unconfirmed.",
                     )
                 ]
@@ -3612,7 +3613,7 @@ async def test_partial_industry_support_stays_eligible_for_followup() -> None:
     qualification.generate_structured.assert_awaited_once()
     request = qualification.generate_structured.await_args.kwargs
     assert request["system_prompt"] == extract_qualification_facts_system_prompt()
-    assert request["response_model"] is QualificationFacts
+    assert request["response_model"] is QualificationFactsResponse
     assert json.loads(request["user_prompt"]) == {
         "campaign_description": model.description,
         "categorical_criteria": [
@@ -3624,7 +3625,7 @@ async def test_partial_industry_support_stays_eligible_for_followup() -> None:
         ],
         "evidence": [
             {
-                "id": str(item.id),
+                "ref": "E1",
                 "criterion": "industry",
                 "subject": model.industry,
                 "claim": excerpt,
@@ -3993,7 +3994,7 @@ async def test_adaptive_pages_must_pass_attribution(
     }
     for page in pages:
         request = requests[
-            f"Company:\n{company.model_dump_json()}\n\n"
+            f"Company:\n{company.model_dump_json(exclude={'id'})}\n\n"
             f"Page:\n{json.dumps(page.model_dump())}"
         ]
         assert (
@@ -4063,15 +4064,15 @@ async def test_qualification_reads_current_run_evidence_without_external_calls()
     class ExplicitQualificationFake(ExtractionFake):
         async def generate_structured(self, **kwargs: object) -> object:
             prompt = str(kwargs["user_prompt"])
-            if kwargs["response_model"] is QualificationFacts:
+            if kwargs["response_model"] is QualificationFactsResponse:
                 self.prompts.append(prompt)
                 payload = json.loads(prompt)
-                return QualificationFacts(
+                return QualificationFactsResponse(
                     categorical=[
-                        CategoricalEvidenceFact(
+                        QualificationCategoricalAssessment(
                             criterion_id=criterion["criterion_id"],
                             state="supported",
-                            evidence_ids=[current_run_evidence.id],
+                            evidence_refs=["E1"],
                             reason=(
                                 "The mock Luna assessment explicitly supports "
                                 "this criterion using the supplied Evidence."
@@ -4132,9 +4133,7 @@ async def test_qualification_reads_current_run_evidence_without_external_calls()
     ]
     assert len(extraction_provider.prompts) == 1
     prompt_payload = json.loads(extraction_provider.prompts[0])
-    assert [item["id"] for item in prompt_payload["evidence"]] == [
-        str(current_run_evidence.id)
-    ]
+    assert [item["ref"] for item in prompt_payload["evidence"]] == ["E1"]
     assert prompt_payload["evidence"][0]["subject"] == "Spring Boot"
     assert [item["subject"] for item in prompt_payload["categorical_criteria"]] == [
         "spring",
@@ -4362,15 +4361,15 @@ async def test_final_qualification_normalizes_dated_size_without_campaign_failur
         provider.generate_structured.return_value = (
             {"employee_counts": [{"value": "bad"}]}
             if outcome == "invalid"
-            else QualificationFacts(
+            else QualificationFactsResponse(
                 employee_counts=[]
                 if outcome == "empty"
                 else [
-                    EmployeeCountEvidenceFact(
-                        value=714, relation="exact", year=2023, evidence_ids=[item.id]
+                    QualificationEmployeeCountAssessment(
+                        value=714, relation="exact", year=2023, evidence_refs=["E1"]
                     ),
-                    EmployeeCountEvidenceFact(
-                        value=460, relation="exact", year=2026, evidence_ids=[item.id]
+                    QualificationEmployeeCountAssessment(
+                        value=460, relation="exact", year=2026, evidence_refs=["E1"]
                     ),
                 ]
             )
@@ -5137,7 +5136,7 @@ async def test_multi_company_workflow_researches_all_unknown_criteria() -> None:
                 return ExtractedCompanyIdentities(
                     companies=[ExtractedCompanyIdentity(name=name)]
                 )
-            if model_type is QualificationFacts:
+            if model_type is QualificationFactsResponse:
                 return qualification_facts_from_prompt(prompt)
             raise AssertionError(f"Unexpected extraction model: {model_type}")
 
@@ -5205,12 +5204,12 @@ async def test_approximate_company_size_stays_unknown() -> None:
     )
     provider = SimpleNamespace(
         generate_structured=AsyncMock(
-            return_value=QualificationFacts(
+            return_value=QualificationFactsResponse(
                 employee_counts=[
-                    EmployeeCountEvidenceFact(
+                    QualificationEmployeeCountAssessment(
                         value=600,
                         relation="approximately",
-                        evidence_ids=[item.id],
+                        evidence_refs=["E1"],
                     )
                 ]
             )

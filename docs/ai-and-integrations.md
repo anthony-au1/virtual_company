@@ -158,17 +158,25 @@ supported references.
 
 Source: [Research prompts](../src/virtual_company/workflows/research/prompts.py).
 
-| Identity                            | Version | Role                            | Inputs → output                                                                                 |
-|-------------------------------------|---------|---------------------------------|-------------------------------------------------------------------------------------------------|
-| `generate_search_queries`           | v1      | `research`                      | Campaign definition → discovery queries                                                         |
-| `extract_company_candidates`        | v1      | `extraction`                    | Search result metadata → candidate mentions and identity hints                                  |
-| `rank_company_candidates`           | v1      | `research`                      | Aggregated candidates, source provenance and Campaign criteria → bounded ranked selection       |
-| `rank_company_sources`              | v1      | `research_source_ranking`       | Company, criteria, retrieval target and source metadata → ordered source references and reasons |
-| `generate_company_queries`          | v1      | `research`                      | Selected company and criteria → company-specific queries                                        |
-| `generate_followup_company_queries` | v1      | `research`                      | Company, unresolved criteria, Evidence and query history → targeted follow-up queries           |
-| `validate_company_page_attribution` | v1      | `extraction`                    | Company identity and fetched page → page attribution decision                                   |
-| `extract_company_evidence`          | v1      | `extraction`                    | Attributed page and target criteria → claims with literal excerpts                              |
-| `extract_qualification_facts`       | v1      | `qualification_fact_extraction` | Criteria and referenced Evidence → supported categorical facts and employee-count facts         |
+| Identity                            | Version | Role                            | Inputs → output                                                                                           |
+|-------------------------------------|---------|---------------------------------|-----------------------------------------------------------------------------------------------------------|
+| `generate_search_queries`           | v1      | `research`                      | Campaign definition → discovery queries                                                                   |
+| `extract_company_candidates`        | v1      | `extraction`                    | Search result metadata → candidate mentions and identity hints                                            |
+| `rank_company_candidates`           | v1      | `research`                      | Aggregated candidates, source provenance and Campaign criteria → bounded ranked selection                 |
+| `rank_company_sources`              | v1      | `research_source_ranking`       | Company, criteria, retrieval target and source metadata → ordered source references and reasons           |
+| `generate_company_queries`          | v1      | `research`                      | Selected company and criteria → company-specific queries                                                  |
+| `generate_followup_company_queries` | v1      | `research`                      | Company, unresolved criteria, Evidence and query history → targeted follow-up queries                     |
+| `validate_company_page_attribution` | v1      | `extraction`                    | Company identity and fetched page → page attribution decision                                             |
+| `extract_company_evidence`          | v1      | `extraction`                    | Attributed page and target criteria → claims with literal excerpts                                        |
+| `extract_qualification_facts`       | v1      | `qualification_fact_extraction` | Criteria and Evidence labeled `E1`, `E2`, … → categorical and employee-count facts citing `evidence_refs` |
+
+Research user prompts omit Campaign and Company UUIDs from serialized context.
+The application keeps those IDs for workflow state, observability and persistence.
+
+Research qualification assigns local Evidence refs in prompt order after
+scope and eligibility checks. Exact refs resolve to persistent Evidence UUIDs
+before domain validation, caching, and qualification persistence. Unknown
+refs fail the extraction under its existing retry policy.
 
 ### Exploration prompts
 

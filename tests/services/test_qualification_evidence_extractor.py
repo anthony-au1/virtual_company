@@ -25,8 +25,11 @@ from virtual_company.services.qualification_evidence_extractor import (
     QualificationEvidenceExtractor,
 )
 from virtual_company.workflows.research.models import (
+    QualificationCategoricalAssessment,
+    QualificationEmployeeCountAssessment,
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
+    QualificationFactsResponse,
 )
 from virtual_company.workflows.research.observability.qualification import (
     QualificationObservability,
@@ -77,6 +80,17 @@ class ProviderSequence:
         return cast(T, output)
 
 
+def expected_domain_facts(
+    output: QualificationFactsResponse, items: list[SimpleNamespace]
+) -> QualificationFacts:
+    """Build expected UUID facts for fixtures with known ordered citations."""
+    payload = output.model_dump()
+    for assessment in payload["categorical"] + payload["employee_counts"]:
+        refs = assessment.pop("evidence_refs")
+        assessment["evidence_ids"] = [items[int(ref[1:]) - 1].id for ref in refs]
+    return QualificationFacts.model_validate(payload)
+
+
 def campaign(keywords: list[str] | None = None) -> SimpleNamespace:
     return SimpleNamespace(
         description=None,
@@ -122,12 +136,12 @@ async def test_different_wording_reaches_the_same_semantic_schema(
     criterion = "keyword" if criterion_id == "criterion_2" else "industry"
     subject = "Kafka" if criterion == "keyword" else "fintech"
     item = evidence(wording, criterion, subject)
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id=criterion_id,
                 state="supported",
-                evidence_ids=[item.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence directly supports the criterion.",
             )
         ]
@@ -136,9 +150,9 @@ async def test_different_wording_reaches_the_same_semantic_schema(
     result = await QualificationEvidenceExtractor(provider).extract(
         campaign(), [item], research_run_id=TEST_RUN_ID, company_id=TEST_COMPANY_ID
     )
-    assert result.facts == output
+    assert result.facts == expected_domain_facts(output, [item])
     assert wording in str(provider.calls[0]["user"])
-    assert provider.calls[0]["model"] is QualificationFacts
+    assert provider.calls[0]["model"] is QualificationFactsResponse
     assert "establish every material requirement" in str(provider.calls[0]["system"])
     assert "clearly equivalent evidence" in str(provider.calls[0]["system"])
 
@@ -181,12 +195,12 @@ async def test_categorical_evidence_subject_does_not_filter_references(
         "keyword", related
     )
     item = evidence(f"Our platform uses {related}", subject=related)
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[item.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence directly supports the criterion.",
             )
         ]
@@ -209,12 +223,12 @@ async def test_unknown_fact_preserves_valid_cross_criterion_references() -> None
         criterion="industry",
         subject="AI workflow automation / B2B SaaS",
     )
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="unknown",
-                evidence_ids=[item.id],
+                evidence_refs=["E1"],
                 reason="The evidence is relevant but incomplete.",
             )
         ]
@@ -226,7 +240,7 @@ async def test_unknown_fact_preserves_valid_cross_criterion_references() -> None
         company_id=TEST_COMPANY_ID,
     )
 
-    assert result.facts == output
+    assert result.facts == expected_domain_facts(output, [item])
 
 
 @pytest.mark.asyncio
@@ -245,12 +259,12 @@ async def test_extraction_records_correlated_fact_and_prompt_provenance(
         research_run_id=run_id,
     )
     provider = ProviderStub(
-        QualificationFacts(
+        QualificationFactsResponse(
             categorical=[
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id="criterion_2",
                     state="supported",
-                    evidence_ids=[item.id],
+                    evidence_refs=["E1"],
                     reason="The company page directly establishes this capability.",
                 )
             ]
@@ -362,7 +376,7 @@ def test_qualification_prompt_requires_complete_support_and_grounded_reasons() -
     assert "when supplied Evidence states a closed employee-count range" in prompt
     assert "greater_than_or_equal for its lower boundary" in prompt
     assert "less_than_or_equal for its upper boundary" in prompt
-    assert "Both facts must cite the same supporting Evidence ID or IDs" in prompt
+    assert "Both facts must cite the same supporting Evidence ref or refs" in prompt
     assert "preserve the same applicable year and scope" in prompt
     assert "Do not convert the range to a midpoint or exact count" in prompt
     assert "do not combine boundaries from unrelated statements into a range" in prompt
@@ -478,7 +492,7 @@ def test_adversarial_campaign_description_stays_separate_from_evidence_and_crite
     item = evidence("The company provides a fintech platform.", "industry", "fintech")
     payload = json.loads(
         extract_qualification_facts_user_prompt(
-            criterion_payload, [item], campaign_description=adversarial_description
+            criterion_payload, {"E1": item}, campaign_description=adversarial_description
         )
     )
 
@@ -539,7 +553,7 @@ def test_qualification_prompt_keeps_industry_and_description_as_context(
                     "subject": industry,
                 }
             ],
-            [item],
+            {"E1": item},
             campaign_description=description,
         )
     )
@@ -553,7 +567,7 @@ def test_qualification_prompt_keeps_industry_and_description_as_context(
 async def test_extractor_passes_campaign_description_as_prompt_context() -> None:
     model = campaign()
     model.description = "Companies offering a specific business service."
-    provider = ProviderStub(QualificationFacts())
+    provider = ProviderStub(QualificationFactsResponse())
     item = evidence("A company service page excerpt.", criterion="industry")
 
     result = await QualificationEvidenceExtractor(provider).extract(
@@ -569,13 +583,13 @@ async def test_extractor_passes_campaign_description_as_prompt_context() -> None
 async def test_explicit_and_vague_size_are_not_strengthened() -> None:
     explicit = evidence("employs approximately 1,500 people", "company_size")
     vague = evidence("a global technology company", "company_size")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         employee_counts=[
-            EmployeeCountEvidenceFact(
+            QualificationEmployeeCountAssessment(
                 value=1500,
                 relation="approximately",
                 scope="unknown",
-                evidence_ids=[explicit.id],
+                evidence_refs=["E1"],
             )
         ]
     )
@@ -585,19 +599,19 @@ async def test_explicit_and_vague_size_are_not_strengthened() -> None:
         research_run_id=TEST_RUN_ID,
         company_id=TEST_COMPANY_ID,
     )
-    assert result.facts == output
-    assert not any(vague.id in fact.evidence_ids for fact in output.employee_counts)
+    assert result.facts == expected_domain_facts(output, [explicit])
+    assert not any(vague.id in fact.evidence_ids for fact in result.facts.employee_counts)
 
 
 @pytest.mark.asyncio
 async def test_different_criterion_and_subject_preserve_categorical_reference() -> None:
     java = evidence("Our backend uses Java", subject="Java")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[java.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence directly establishes Java use.",
             )
         ]
@@ -617,12 +631,12 @@ async def test_different_criterion_and_subject_preserve_categorical_reference() 
 async def test_cross_subject_evidence_is_preserved_without_retagging() -> None:
     spring = evidence("Spring services", subject="Spring")
     spring_boot = evidence("Spring Boot services", subject="Spring Boot")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[spring.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence directly establishes Spring use.",
             )
         ]
@@ -633,14 +647,14 @@ async def test_cross_subject_evidence_is_preserved_without_retagging() -> None:
         research_run_id=TEST_RUN_ID,
         company_id=TEST_COMPANY_ID,
     )
-    assert result.facts == output
+    assert result.facts == expected_domain_facts(output, [spring])
 
-    boot_output = QualificationFacts(
+    boot_output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[spring_boot.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence establishes Spring Boot, not Spring.",
             )
         ]
@@ -660,12 +674,12 @@ async def test_cross_subject_evidence_is_preserved_without_retagging() -> None:
     assert spring_boot.subject == "Spring Boot"
 
     spring_only = evidence("Spring framework", subject="Spring")
-    reverse_output = QualificationFacts(
+    reverse_output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[spring_only.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence establishes Spring only.",
             )
         ]
@@ -704,12 +718,12 @@ async def test_workload_smb_automation_keeps_both_cross_tagged_references() -> N
         "users, and describes doing work across the software apps those teams already "
         "use. This supports automation directed at small and medium-sized business users."
     )
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[audience_id, automation_id],
+                evidence_refs=["E2", "E1"],
                 reason=model_reason,
             )
         ]
@@ -744,12 +758,12 @@ async def test_workload_smb_automation_keeps_both_cross_tagged_references() -> N
 @pytest.mark.asyncio
 async def test_duplicate_evidence_references_are_normalized() -> None:
     item = evidence("Evidence cited twice")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[item.id, item.id],
+                evidence_refs=["E1", "E1"],
                 reason="Supplied Evidence supports the criterion.",
             )
         ]
@@ -774,7 +788,7 @@ async def test_foreign_company_or_run_evidence_is_rejected_before_model_call(
         company_id=uuid4() if wrong_company else TEST_COMPANY_ID,
         research_run_id=uuid4() if wrong_run else TEST_RUN_ID,
     )
-    provider = ProviderStub(QualificationFacts())
+    provider = ProviderStub(QualificationFactsResponse())
 
     with pytest.raises(ValueError, match="active company and run"):
         await QualificationEvidenceExtractor(provider).extract(
@@ -789,12 +803,12 @@ async def test_foreign_company_or_run_evidence_is_rejected_before_model_call(
 @pytest.mark.asyncio
 async def test_targeted_request_rejects_evidence_excluded_from_its_prompt() -> None:
     company_size = evidence("Company has 150 employees", criterion="company_size")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[company_size.id],
+                evidence_refs=["E1"],
                 reason="Model cites an ID excluded from the request.",
             )
         ]
@@ -815,12 +829,12 @@ async def test_targeted_request_rejects_evidence_excluded_from_its_prompt() -> N
 @pytest.mark.asyncio
 async def test_employee_fact_cannot_cite_size_evidence_excluded_from_prompt() -> None:
     company_size = evidence("Company has 150 employees", criterion="company_size")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         employee_counts=[
-            EmployeeCountEvidenceFact(
+            QualificationEmployeeCountAssessment(
                 value=150,
                 relation="exact",
-                evidence_ids=[company_size.id],
+                evidence_refs=["E1"],
             )
         ]
     )
@@ -840,12 +854,12 @@ async def test_employee_fact_cannot_cite_size_evidence_excluded_from_prompt() ->
 @pytest.mark.asyncio
 async def test_unknown_categorical_evidence_id_is_rejected() -> None:
     item = evidence("Supplied evidence")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[uuid4()],
+                evidence_refs=["E99"],
                 reason="Model cites an unknown ID.",
             )
         ]
@@ -864,23 +878,23 @@ async def test_unknown_categorical_evidence_id_is_rejected() -> None:
 @pytest.mark.parametrize(
     "facts",
     [
-        QualificationFacts(
+        QualificationFactsResponse(
             categorical=[
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id="criterion_99",
                     state="unknown",
                     reason="Unknown criterion.",
                 )
             ]
         ),
-        QualificationFacts(
+        QualificationFactsResponse(
             categorical=[
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id="criterion_2",
                     state="unknown",
                     reason="First fact.",
                 ),
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id="criterion_2",
                     state="unknown",
                     reason="Duplicate fact.",
@@ -890,7 +904,7 @@ async def test_unknown_categorical_evidence_id_is_rejected() -> None:
     ],
 )
 async def test_unknown_or_duplicate_criterion_facts_are_rejected(
-    facts: QualificationFacts,
+    facts: QualificationFactsResponse,
 ) -> None:
     item = evidence("Supplied evidence")
     result = await QualificationEvidenceExtractor(ProviderStub(facts)).extract(
@@ -911,18 +925,18 @@ async def test_shared_multi_technology_excerpt_can_support_both_criteria() -> No
     spring_boot = evidence(
         "Our services are built using Java and Spring Boot.", subject="Spring Boot"
     )
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[java.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence establishes Java use.",
             ),
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_3",
                 state="supported",
-                evidence_ids=[spring_boot.id],
+                evidence_refs=["E2"],
                 reason="Supplied Evidence establishes Spring Boot use.",
             ),
         ]
@@ -933,7 +947,7 @@ async def test_shared_multi_technology_excerpt_can_support_both_criteria() -> No
         research_run_id=TEST_RUN_ID,
         company_id=TEST_COMPANY_ID,
     )
-    assert result.facts == output
+    assert result.facts == expected_domain_facts(output, [java, spring_boot])
 
 
 @pytest.mark.asyncio
@@ -942,12 +956,12 @@ async def test_employee_count_preserves_non_size_evidence_references() -> None:
     keyword_evidence = evidence(
         "Acme employs 1,500 people.", criterion="keyword", subject="AI agents"
     )
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         employee_counts=[
-            EmployeeCountEvidenceFact(
+            QualificationEmployeeCountAssessment(
                 value=1500,
                 relation="exact",
-                evidence_ids=[keyword_evidence.id, size_evidence.id],
+                evidence_refs=["E2", "E1"],
             )
         ]
     )
@@ -981,13 +995,13 @@ async def test_zapier_style_exact_count_from_keyword_evidence_reaches_evaluator(
     evidence_item = evidence(
         "Zapier has 800 employees.", criterion="keyword", subject="AI agents"
     )
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         employee_counts=[
-            EmployeeCountEvidenceFact(
+            QualificationEmployeeCountAssessment(
                 value=800,
                 relation="exact",
                 scope="global",
-                evidence_ids=[evidence_item.id],
+                evidence_refs=["E1"],
             )
         ]
     )
@@ -1003,7 +1017,7 @@ async def test_zapier_style_exact_count_from_keyword_evidence_reaches_evaluator(
     )
 
     assert len(provider.calls) == 1
-    assert result.facts == output
+    assert result.facts == expected_domain_facts(output, [evidence_item])
     assert [
         item.status for item in qualify_company(size_campaign, result.facts)[-2:]
     ] == [
@@ -1019,21 +1033,21 @@ async def test_activepieces_style_closed_range_reaches_both_size_predicates() ->
         criterion="company_size",
         subject="11–50 employees",
     )
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         employee_counts=[
-            EmployeeCountEvidenceFact(
+            QualificationEmployeeCountAssessment(
                 value=11,
                 relation="greater_than_or_equal",
                 year=None,
                 scope="unknown",
-                evidence_ids=[range_evidence.id],
+                evidence_refs=["E1"],
             ),
-            EmployeeCountEvidenceFact(
+            QualificationEmployeeCountAssessment(
                 value=50,
                 relation="less_than_or_equal",
                 year=None,
                 scope="unknown",
-                evidence_ids=[range_evidence.id],
+                evidence_refs=["E1"],
             ),
         ]
     )
@@ -1049,7 +1063,7 @@ async def test_activepieces_style_closed_range_reaches_both_size_predicates() ->
     )
 
     assert len(provider.calls) == 1
-    assert result.facts == output
+    assert result.facts == expected_domain_facts(output, [range_evidence])
     lower, upper = result.facts.employee_counts
     assert lower.value == 11
     assert lower.relation == "greater_than_or_equal"
@@ -1069,18 +1083,18 @@ async def test_activepieces_style_closed_range_reaches_both_size_predicates() ->
 @pytest.mark.asyncio
 async def test_cross_subject_references_in_multiple_valid_facts_are_preserved() -> None:
     java = evidence("Our backend uses Java", subject="Java")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[java.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence establishes Java use.",
             ),
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_3",
                 state="supported",
-                evidence_ids=[java.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence establishes Java use.",
             ),
         ]
@@ -1100,12 +1114,12 @@ async def test_cross_subject_references_in_multiple_valid_facts_are_preserved() 
 @pytest.mark.asyncio
 async def test_operational_extraction_failure_retries_once_for_same_evidence() -> None:
     item = evidence("Kafka services", subject="Kafka")
-    output = QualificationFacts(
+    output = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[item.id],
+                evidence_refs=["E1"],
                 reason="Supplied Evidence supports the criterion.",
             )
         ]
@@ -1126,7 +1140,7 @@ async def test_operational_extraction_failure_retries_once_for_same_evidence() -
         company_id=TEST_COMPANY_ID,
     )
     assert second.status is QualificationFactsCacheStatus.SUCCESS
-    assert second.attempt_count == 2 and second.facts == output
+    assert second.attempt_count == 2 and second.facts == expected_domain_facts(output, [item])
     assert provider.calls == 2
 
 
@@ -1137,7 +1151,7 @@ async def test_operational_extraction_failure_exhausts_after_one_retry() -> None
         [
             RuntimeError("first failure"),
             RuntimeError("second failure"),
-            QualificationFacts(),
+            QualificationFactsResponse(),
         ]
     )
     extractor = QualificationEvidenceExtractor(provider)
@@ -1201,17 +1215,17 @@ async def test_failed_incremental_refresh_retains_previous_successful_facts() ->
 @pytest.mark.asyncio
 async def test_empty_supported_references_still_downgrade_to_unknown() -> None:
     java = evidence("Our backend uses Java", subject="Java")
-    unsupported_spring = QualificationFacts(
+    unsupported_spring = QualificationFactsResponse(
         categorical=[
-            CategoricalEvidenceFact(
+            QualificationCategoricalAssessment(
                 criterion_id="criterion_2",
                 state="supported",
-                evidence_ids=[],
+                evidence_refs=[],
                 reason="Supplied Evidence supports the criterion.",
             )
         ]
     )
-    provider = ProviderSequence([QualificationFacts(), unsupported_spring])
+    provider = ProviderSequence([QualificationFactsResponse(), unsupported_spring])
     extractor = QualificationEvidenceExtractor(provider)
     unknown = await extractor.extract(
         campaign(["Kafka"]),
@@ -1262,7 +1276,7 @@ async def test_empty_supported_references_still_downgrade_to_unknown() -> None:
                 {
                     "criterion_id": "criterion_99",
                     "state": "supported",
-                    "evidence_ids": [],
+                    "evidence_refs": [],
                     "reason": "The supplied evidence supports this criterion.",
                 }
             ]
@@ -1270,7 +1284,7 @@ async def test_empty_supported_references_still_downgrade_to_unknown() -> None:
         {
             "categorical": [],
             "employee_counts": [
-                {"value": 5, "relation": "exact", "evidence_ids": [str(uuid4())]}
+                {"value": 5, "relation": "exact", "evidence_refs": [str(uuid4())]}
             ],
         },
     ],
@@ -1289,7 +1303,7 @@ async def test_failures_and_invalid_references_become_unknown(output: object) ->
 
 @pytest.mark.asyncio
 async def test_empty_evidence_skips_provider_and_concurrency_is_bounded() -> None:
-    provider = ProviderStub(QualificationFacts(), delay=0.001)
+    provider = ProviderStub(QualificationFactsResponse(), delay=0.001)
     extractor = QualificationEvidenceExtractor(provider, concurrency=2)
     empty = await extractor.extract(
         campaign(), [], research_run_id=TEST_RUN_ID, company_id=TEST_COMPANY_ID
@@ -1369,12 +1383,12 @@ async def test_overlong_model_reason_is_preserved_in_provenance_without_extra_ca
     original_reason = "The company directly uses Kafka. " * 60
     normalized_reason = " ".join(original_reason.split())
     provider = ProviderStub(
-        QualificationFacts(
+        QualificationFactsResponse(
             categorical=[
-                CategoricalEvidenceFact(
+                QualificationCategoricalAssessment(
                     criterion_id="criterion_2",
                     state="supported",
-                    evidence_ids=[item.id],
+                    evidence_refs=["E1"],
                     reason=original_reason,
                 )
             ]
@@ -1463,10 +1477,116 @@ def test_prompt_contains_only_compact_evidence_and_criteria() -> None:
                     "subject": "fintech",
                 }
             ],
-            [item],
+            {"E1": item},
             campaign_description=None,
         )
     )
-    assert payload["evidence"][0]["id"] == str(item.id)
+    assert payload["evidence"][0]["ref"] == "E1"
+    assert str(item.id) not in json.dumps(payload)
     assert payload["campaign_description"] is None
     assert "source_url" not in payload["evidence"][0]
+
+
+@pytest.mark.asyncio
+async def test_large_reference_map_is_stable_and_resolves_both_assessment_types() -> None:
+    items = [evidence(f"Account research evidence {i}") for i in range(81)]
+    items.append(evidence("150 employees", criterion="company_size"))
+    provider = ProviderStub(
+        QualificationFactsResponse(
+            categorical=[
+                QualificationCategoricalAssessment(
+                    criterion_id="criterion_2",
+                    state="supported",
+                    reason="Account research is documented.",
+                    evidence_refs=["E1", "E81"],
+                )
+            ],
+            employee_counts=[
+                QualificationEmployeeCountAssessment(
+                    value=150, relation="exact", evidence_refs=["E82", "E82"]
+                )
+            ],
+        )
+    )
+    extractor = QualificationEvidenceExtractor(provider)
+    scope = {"research_run_id": TEST_RUN_ID, "company_id": TEST_COMPANY_ID}
+    first = await extractor.extract(campaign(), items, **scope)
+    second = await extractor.extract(campaign(), items, **scope)
+    assert provider.calls[0] == provider.calls[1]
+    prompt = str(provider.calls[0]["user"])
+    assert [item["ref"] for item in json.loads(prompt)["evidence"]] == [
+        f"E{i}" for i in range(1, 83)
+    ]
+    assert all(str(item.id) not in prompt for item in items)
+    schema = json.dumps(QualificationFactsResponse.model_json_schema())
+    assert schema.count('"evidence_refs":') == 2
+    assert "evidence_ids" not in schema and "uuid" not in schema
+    assert first == second
+    assert first.facts is not None
+    assert first.facts.categorical[0].evidence_ids == sorted(
+        [items[0].id, items[80].id], key=str
+    )
+    assert first.facts.employee_counts[0].evidence_ids == [items[81].id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_ref", ["E2", "E01", "e1", " E1", ""])
+async def test_invalid_ref_rejects_entire_response(bad_ref: str) -> None:
+    item = evidence("Supplied evidence")
+    provider = ProviderStub(
+        QualificationFactsResponse(
+            categorical=[
+                QualificationCategoricalAssessment(
+                    criterion_id="criterion_2",
+                    state="supported",
+                    reason="Evidence supports the criterion.",
+                    evidence_refs=["E1"],
+                )
+            ],
+            employee_counts=[
+                QualificationEmployeeCountAssessment(
+                    value=150, relation="exact", evidence_refs=[bad_ref]
+                )
+            ],
+        )
+    )
+    result = await QualificationEvidenceExtractor(provider).extract(
+        campaign(), [item], research_run_id=TEST_RUN_ID, company_id=TEST_COMPANY_ID
+    )
+    assert result.status is QualificationFactsCacheStatus.FAILED_RETRYABLE
+    assert result.facts is None
+
+
+@pytest.mark.asyncio
+async def test_concurrent_and_changed_inputs_use_their_own_mapping() -> None:
+    original = evidence("Original evidence")
+    other = evidence("Other company evidence", company_id=uuid4(), research_run_id=uuid4())
+    replacement = evidence("Replacement evidence")
+    provider = ProviderStub(
+        QualificationFactsResponse(
+            categorical=[
+                QualificationCategoricalAssessment(
+                    criterion_id="criterion_2",
+                    state="supported",
+                    reason="Evidence supports the criterion.",
+                    evidence_refs=["E1"],
+                )
+            ]
+        ),
+        delay=0.01,
+    )
+    extractor = QualificationEvidenceExtractor(provider)
+
+    async def extract(item: SimpleNamespace, previous=None):
+        return await extractor.extract(
+            campaign(), [item], research_run_id=item.research_run_id,
+            company_id=item.company_id, previous_entry=previous,
+        )
+
+    first, concurrent = await asyncio.gather(extract(original), extract(other))
+    changed = await extract(replacement, first)
+    assert provider.max_active == 2
+    for result, item in [(first, original), (concurrent, other), (changed, replacement)]:
+        assert result.facts is not None
+        assert result.facts.categorical[0].evidence_ids == [item.id]
+        assert result.evidence_ids == [item.id]

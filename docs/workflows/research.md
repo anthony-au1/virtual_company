@@ -113,9 +113,12 @@ still need the obsolete fetch settings renamed.
 3. **Coverage and fact extraction.** Coverage records whether Evidence is
    present for each criterion. That Evidence can still be incomplete,
    conflicting or too weak to decide the criterion. The qualification model
-   extracts semantic facts and application checks constrain those facts to
-   available Evidence references. Investigation can reuse extracted facts and
-   preserve already resolved criteria.
+   extracts semantic facts and cites the exact local references (`E1`, `E2`, …)
+   assigned to Evidence in that request. Both categorical and employee-count
+   assessments return `evidence_refs`. An invalid reference rejects the entire
+   response. The extractor resolves valid references to Evidence UUIDs before
+   caching facts and recording qualification provenance. Investigation can reuse
+   those facts and preserve already resolved criteria.
 4. **Deterministic evaluation.** Evaluate validated facts and aggregate
    criterion outcomes. Each configured target market, industry and keyword
    contributes one criterion. A configured minimum and maximum employee

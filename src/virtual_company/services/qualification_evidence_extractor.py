@@ -14,11 +14,16 @@ from virtual_company.domain.research.criteria import (
     CampaignForQualification,
     campaign_criteria,
 )
-from virtual_company.domain.research.facts import QualificationFacts
+from virtual_company.domain.research.facts import (
+    CategoricalEvidenceFact,
+    EmployeeCountEvidenceFact,
+    QualificationFacts,
+)
 from virtual_company.llm.base import LLMProvider
 from virtual_company.workflows.research.models import (
     QualificationFactsCacheEntry,
     QualificationFactsCacheStatus,
+    QualificationFactsResponse,
 )
 from virtual_company.workflows.research.observability.qualification import (
     QualificationObservability,
@@ -151,6 +156,9 @@ class QualificationEvidenceExtractor:
             if include_company_size
             else [item for item in evidence if item.criterion != "company_size"]
         )
+        evidence_by_ref = {
+            f"E{index}": item for index, item in enumerate(prompt_evidence, start=1)
+        }
         criteria = [
             {
                 "criterion_id": f"criterion_{index}",
@@ -162,8 +170,6 @@ class QualificationEvidenceExtractor:
         criterion_by_id = {
             f"criterion_{index}": criterion for index, criterion in extractable_criteria
         }
-        allowed_evidence_ids = {item.id for item in prompt_evidence}
-        evidence_by_id = {item.id: item for item in prompt_evidence}
         criterion_ids = [
             f"criterion_{index}"
             for index, criterion in enumerate(configured_criteria)
@@ -193,12 +199,12 @@ class QualificationEvidenceExtractor:
                         system_prompt=extract_qualification_facts_system_prompt(),
                         user_prompt=extract_qualification_facts_user_prompt(
                             criteria,
-                            prompt_evidence,
+                            evidence_by_ref,
                             campaign_description=campaign.description,
                         ),
-                        response_model=QualificationFacts,
+                        response_model=QualificationFactsResponse,
                     )
-                    model_facts = QualificationFacts.model_validate(
+                    model_facts = QualificationFactsResponse.model_validate(
                         response.model_dump()
                         if isinstance(response, BaseModel)
                         else response
@@ -206,8 +212,7 @@ class QualificationEvidenceExtractor:
                     facts, decision_provenance = self._validate_references(
                         model_facts,
                         criterion_by_id,
-                        evidence_by_id,
-                        allowed_evidence_ids,
+                        evidence_by_ref,
                     )
         except Exception as error:  # noqa: BLE001 - one company stays unknown
             status = (
@@ -263,10 +268,9 @@ class QualificationEvidenceExtractor:
 
     @staticmethod
     def _validate_references(
-        facts: QualificationFacts,
+        facts: QualificationFactsResponse,
         criteria_by_id: dict[str, CampaignCriterion],
-        evidence_by_id: dict[UUID, ResearchEvidenceForExtraction],
-        allowed_evidence_ids: set[UUID],
+        evidence_by_ref: dict[str, ResearchEvidenceForExtraction],
     ) -> tuple[QualificationFacts, dict[str, dict[str, object]]]:
         categorical = []
         decision_provenance: dict[str, dict[str, object]] = {}
@@ -278,35 +282,35 @@ class QualificationEvidenceExtractor:
             if fact.criterion_id in seen_criteria:
                 raise ValueError("Qualification facts duplicate a criterion")
             seen_criteria.add(fact.criterion_id)
-            references = set(fact.evidence_ids)
-            if not references <= allowed_evidence_ids:
+            references = set(fact.evidence_refs)
+            if not references <= evidence_by_ref.keys():
                 raise ValueError("Qualification facts reference unknown Evidence")
-            admissible = references
+            admissible = {evidence_by_ref[ref].id for ref in references}
             validator_override = None
             if fact.state != "unknown" and not admissible:
                 validator_reason = (
                     "The validator changed the model assessment to unknown because "
                     "the assessment had no supplied Evidence references."
                 )
-                categorical.append(
-                    fact.model_copy(update={"state": "unknown", "evidence_ids": []})
-                )
                 validator_override = {
                     "original_state": fact.state,
                     "validated_state": "unknown",
                     "reason": validator_reason,
                 }
-            else:
-                categorical.append(
-                    fact.model_copy(
-                        update={"evidence_ids": sorted(admissible, key=str)}
-                    )
-                )
+            validated = CategoricalEvidenceFact(
+                criterion_id=fact.criterion_id,
+                state="unknown" if validator_override else fact.state,
+                evidence_ids=sorted(admissible, key=str),
+                reason=fact.reason,
+            )
+            categorical.append(validated)
             decision_provenance[fact.criterion_id] = {
                 "model_assessment": {
                     "state": fact.state,
-                    "reason": fact.reason,
-                    "evidence_ids": sorted(str(value) for value in references),
+                    "reason": validated.reason,
+                    "evidence_ids": sorted(
+                        str(value) for value in admissible
+                    ),
                 },
                 "validated_assessment": {
                     "state": categorical[-1].state,
@@ -318,13 +322,21 @@ class QualificationEvidenceExtractor:
             }
         employee_counts = []
         for fact in facts.employee_counts:
-            references = set(fact.evidence_ids)
-            if not references <= allowed_evidence_ids:
+            references = set(fact.evidence_refs)
+            if not references <= evidence_by_ref.keys():
                 raise ValueError("Employee facts reference unknown Evidence")
-            admissible = sorted(references, key=str)
+            admissible = sorted(
+                {evidence_by_ref[ref].id for ref in references}, key=str
+            )
             if admissible:
                 employee_counts.append(
-                    fact.model_copy(update={"evidence_ids": admissible})
+                    EmployeeCountEvidenceFact(
+                        value=fact.value,
+                        relation=fact.relation,
+                        year=fact.year,
+                        scope=fact.scope,
+                        evidence_ids=admissible,
+                    )
                 )
         return (
             QualificationFacts(
