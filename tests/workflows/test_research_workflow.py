@@ -32,8 +32,13 @@ from virtual_company.llm.source_ranking import RankedCompanySources
 from virtual_company.repositories.dtos import ResearchEvidenceCreate
 from virtual_company.services.research import ResearchService
 from virtual_company.tools.web_fetch import (
+    WebFetchConfigurationError,
+    WebFetchEmptyContentError,
     WebFetchHttpError,
+    WebFetchNetworkError,
+    WebFetchSourceError,
     WebFetchTimeoutError,
+    WebFetchUnsupportedContentError,
     WebPage,
 )
 from virtual_company.tools.web_search import SearchResult
@@ -2403,6 +2408,174 @@ async def test_fetch_uses_ranked_candidates_until_success_target_is_reached() ->
         "candidates_exhausted": False,
         "additional_candidate_attempts": 2,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("error", "retryable"),
+    [
+        (WebFetchHttpError(406), False),
+        (WebFetchHttpError(418), False),
+        (WebFetchHttpError(500), True),
+        (WebFetchHttpError(503), True),
+        (WebFetchTimeoutError("timeout"), True),
+        (WebFetchNetworkError("network"), True),
+        (WebFetchUnsupportedContentError("unsupported"), False),
+        (WebFetchEmptyContentError("empty"), False),
+    ],
+)
+async def test_source_fetch_errors_are_recoverable_and_preserve_retries(
+    error: WebFetchSourceError, retryable: bool
+) -> None:
+    model = campaign()
+    company = ResearchCompany(id=uuid4(), name="Acme")
+    sources = [
+        SearchResult(title="Unavailable page", url="https://acme.example/unavailable"),
+        SearchResult(title="Backup page", url="https://acme.example/backup"),
+    ]
+    fetch = FetchFake({sources[0].url: error})
+    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
+    nodes._web_fetch = fetch
+    output = await nodes.fetch_company_sources(
+        {
+            "research_companies": [company],
+            "active_company_ids": [company.id],
+            "selected_company_sources": {company.id: sources},
+            "company_source_candidates": {company.id: sources},
+            "investigations": {
+                company.id: CompanyInvestigationState(company_id=company.id)
+            },
+        }
+    )  # type: ignore[arg-type]
+
+    assert fetch.calls == [source.url for source in sources]
+    assert [page.url for page in output["company_web_pages"][company.id]] == [
+        sources[1].url
+    ]
+    stats = output["company_fetch_batch_stats"][company.id]
+    assert stats["fetch_failures"] == 1
+    assert stats["fetch_successes"] == 1
+    investigation = output["investigations"][company.id]
+    assert investigation.transient_fetch_failures == (
+        {sources[0].url: 1} if retryable else {}
+    )
+    assert (sources[0].url in investigation.attempted_urls) is (not retryable)
+
+
+@pytest.mark.asyncio
+async def test_future_source_error_subclass_is_recoverable() -> None:
+    class FutureWebFetchSourceError(WebFetchSourceError):
+        category = "future_source_failure"
+
+    model = campaign()
+    company = ResearchCompany(id=uuid4(), name="Acme")
+    sources = [
+        SearchResult(title="Future failure", url="https://acme.example/future"),
+        SearchResult(title="Backup", url="https://acme.example/backup"),
+    ]
+    fetch = FetchFake(
+        {sources[0].url: FutureWebFetchSourceError("unavailable")}
+    )
+    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
+    nodes._web_fetch = fetch
+
+    output = await nodes.fetch_company_sources(
+        {
+            "research_companies": [company],
+            "active_company_ids": [company.id],
+            "selected_company_sources": {company.id: sources},
+            "company_source_candidates": {company.id: sources},
+        }
+    )  # type: ignore[arg-type]
+
+    assert len(output["company_web_pages"][company.id]) == 1
+    assert output["company_fetch_batch_stats"][company.id]["fetch_failures"] == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [
+        WebFetchConfigurationError("invalid fetch configuration"),
+        RuntimeError("unexpected fetch failure"),
+        TypeError("unexpected fetch type error"),
+    ],
+    ids=["configuration", "runtime-error", "type-error"],
+)
+async def test_unexpected_fetch_error_propagates_to_run_failure_handler(
+    error: Exception,
+) -> None:
+    from virtual_company.workflows.research.graph import _with_failure_handling
+
+    model = campaign()
+    company = ResearchCompany(id=uuid4(), name="Acme")
+    url = "https://acme.example/broken"
+    fetch = FetchFake({url: error})
+    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
+    nodes._web_fetch = fetch
+    service = ResearchServiceFake()
+    run = await service.create_run(model.id)
+
+    async def fetch_node(state: dict[str, object]) -> dict[str, object]:
+        return await nodes.fetch_company_sources(state)  # type: ignore[arg-type]
+
+    wrapped = _with_failure_handling(fetch_node, "fetch_company_sources", service)
+    with pytest.raises(type(error)):
+        await wrapped(
+            {
+                "research_run_id": run.id,
+                "research_companies": [company],
+                "active_company_ids": [company.id],
+                "selected_company_sources": {
+                    company.id: [SearchResult(title="Broken", url=url)]
+                },
+                "company_source_candidates": {
+                    company.id: [SearchResult(title="Broken", url=url)]
+                },
+            }
+        )
+    assert run.status == "FAILED"
+
+
+@pytest.mark.asyncio
+async def test_unexpected_fetch_failure_cancels_concurrent_research_worker() -> None:
+    model = campaign()
+    company = ResearchCompany(id=uuid4(), name="Acme")
+    failing_url = "https://acme.example/failing"
+    waiting_url = "https://acme.example/waiting"
+    sibling_started = asyncio.Event()
+    sibling_cancelled = asyncio.Event()
+
+    class ConcurrentFetch:
+        async def fetch(self, url: str) -> WebPage:
+            if url == failing_url:
+                await sibling_started.wait()
+                raise RuntimeError("unexpected fetch implementation failure")
+            sibling_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                sibling_cancelled.set()
+
+    nodes = make_nodes(ExtractionFake({}), ResearchFake([]), model)
+    nodes._web_fetch = ConcurrentFetch()
+    nodes._web_fetch_concurrency = 2
+    sources = [
+        SearchResult(title="Failing", url=failing_url),
+        SearchResult(title="Waiting", url=waiting_url),
+    ]
+
+    with pytest.raises(RuntimeError, match="unexpected fetch implementation failure"):
+        await nodes.fetch_company_sources(
+            {
+                "research_companies": [company],
+                "active_company_ids": [company.id],
+                "selected_company_sources": {company.id: sources},
+                "company_source_candidates": {company.id: sources},
+            }
+        )  # type: ignore[arg-type]
+
+    assert sibling_cancelled.is_set()
 
 
 @pytest.mark.asyncio

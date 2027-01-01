@@ -24,6 +24,7 @@ _EXPORT_MODULES = {
     "WebFetchHttpError": "virtual_company.tools.web_fetch",
     "WebFetchInvalidUrlError": "virtual_company.tools.web_fetch",
     "WebFetchResponseTooLargeError": "virtual_company.tools.web_fetch",
+    "WebFetchSourceError": "virtual_company.tools.web_fetch",
     "WebFetchSsrfError": "virtual_company.tools.web_fetch",
     "WebFetchTimeoutError": "virtual_company.tools.web_fetch",
     "WebFetchTool": "virtual_company.tools.web_fetch",

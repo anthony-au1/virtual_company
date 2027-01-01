@@ -12,11 +12,11 @@ import httpx
 from virtual_company.tools.html_to_text import html_to_text_with_title
 from virtual_company.tools.web_fetch import (
     WebFetchEmptyContentError,
-    WebFetchError,
     WebFetchHttpError,
     WebFetchInvalidUrlError,
     WebFetchNetworkError,
     WebFetchResponseTooLargeError,
+    WebFetchSourceError,
     WebFetchSsrfError,
     WebFetchTimeoutError,
     WebFetchUnsupportedContentError,
@@ -102,7 +102,7 @@ class HttpxWebFetchTool:
                 content_type=content_type,
                 truncated=truncated,
             )
-        raise WebFetchError("Web page redirect handling failed")
+        raise WebFetchSourceError("Web page redirect handling failed")
 
     async def _validate_public_url(
         self, value: str

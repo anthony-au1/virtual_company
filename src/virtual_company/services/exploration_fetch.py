@@ -39,6 +39,7 @@ from virtual_company.tools.web_fetch import (
     WebFetchInvalidUrlError,
     WebFetchNetworkError,
     WebFetchResponseTooLargeError,
+    WebFetchSourceError,
     WebFetchSsrfError,
     WebFetchTimeoutError,
     WebFetchTool,
@@ -175,9 +176,18 @@ class ExplorationFetchService:
                     )
                     if not wave:
                         break
-                    fetched = await asyncio.gather(
-                        *(self._fetch_one(item.url, provider) for item in wave)
-                    )
+                    fetch_tasks = [
+                        asyncio.create_task(self._fetch_one(item.url, provider))
+                        for item in wave
+                    ]
+                    try:
+                        fetched = await asyncio.gather(*fetch_tasks)
+                    except BaseException:
+                        for task in fetch_tasks:
+                            if not task.done():
+                                task.cancel()
+                        await asyncio.gather(*fetch_tasks, return_exceptions=True)
+                        raise
                     for item, outcome in zip(wave, fetched, strict=True):
                         outcomes[self._url_key(item.url)] = outcome
                     admitted_count += sum(page is not None for page, _ in fetched)
@@ -232,7 +242,7 @@ class ExplorationFetchService:
         self._observability.event("exploration_fetch_started", **metadata)
         try:
             page = await self._web_fetch.fetch(url)
-        except Exception as error:  # noqa: BLE001 - isolate each source failure
+        except WebFetchSourceError as error:
             category = self._failure_category(error)
             self._observability.event(
                 "exploration_fetch_failed",
@@ -268,7 +278,7 @@ class ExplorationFetchService:
         )
 
     @staticmethod
-    def _failure_category(error: Exception) -> ExplorationFetchFailureCategory:
+    def _failure_category(error: WebFetchSourceError) -> ExplorationFetchFailureCategory:
         categories: Sequence[
             tuple[type[Exception], ExplorationFetchFailureCategory]
         ] = (
@@ -290,8 +300,6 @@ class ExplorationFetchService:
         for error_type, category in categories:
             if isinstance(error, error_type):
                 return category
-        if getattr(error, "category", None) == "configuration":
-            return ExplorationFetchFailureCategory.CONFIGURATION
         return ExplorationFetchFailureCategory.UNEXPECTED_ERROR
 
     @staticmethod

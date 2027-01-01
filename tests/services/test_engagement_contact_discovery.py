@@ -42,9 +42,13 @@ from virtual_company.services.engagement_contact_matching import (
 )
 from virtual_company.tools.html_to_text import html_to_text
 from virtual_company.tools.web_fetch import (
+    WebFetchConfigurationError,
+    WebFetchEmptyContentError,
     WebFetchHttpError,
     WebFetchNetworkError,
+    WebFetchSourceError,
     WebFetchTimeoutError,
+    WebFetchUnsupportedContentError,
     WebPage,
 )
 from virtual_company.tools.web_search import (
@@ -1590,8 +1594,8 @@ async def test_search_timeout_and_invalid_extraction_fail_discovery() -> None:
     search.return_value = SearchResponse(
         results=[SearchResult(url=url, title="Leadership")]
     )
-    fetch.side_effect = WebFetchHttpError(503)
-    with pytest.raises(WebFetchHttpError):
+    fetch.side_effect = WebFetchConfigurationError("fetch is misconfigured")
+    with pytest.raises(WebFetchConfigurationError):
         await service._discover(CONTEXT, ContactDiscoveryStats())
     fetch.side_effect = None
     fetch.return_value = WebPage(url=url, content="Alex Chen is CTO at Acme.")
@@ -1630,6 +1634,146 @@ async def test_rate_limited_source_is_skipped_and_prior_grounded_candidate_is_ke
     assert accepted[0].contact.full_name == "Alex Chen"
     assert [call.args[0] for call in fetch.await_args_list] == [first, rate_limited]
     assert extraction.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "failure_case",
+    [
+        "http_406",
+        "http_418",
+        "http_500",
+        "http_503",
+        "future_subclass",
+        "unsupported_content",
+        "empty_content",
+    ],
+)
+async def test_source_fetch_errors_are_skipped_and_later_candidate_is_persisted(
+    failure_case: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from virtual_company.services import engagement_contact_discovery as module
+
+    events: list[tuple[str, dict[str, object]]] = []
+
+    class Telemetry:
+        capture_io = True
+
+        def context(self, **_: object):
+            return nullcontext()
+
+        def span(self, *_: object, **__: object):
+            name, *args = _
+            fields = args[0] if args and isinstance(args[0], dict) else __
+            events.append((str(name), dict(fields)))
+            return nullcontext()
+
+        def event(self, name: str, **fields: object) -> None:
+            events.append((name, fields))
+
+    monkeypatch.setattr(module, "get_observability", Telemetry)
+    service, search, fetch, extraction = engine()
+    service._load_context = AsyncMock(return_value=CONTEXT)
+    service._query_generation.generate_structured.return_value = {
+        "queries": [planned_query()]
+    }
+    unavailable = "https://directory.example/blocked-profile"
+    later = "https://acme.example/team"
+    search.return_value = SearchResponse(
+        results=[
+            SearchResult(url=unavailable, title="Restricted profile"),
+            SearchResult(url=later, title="Team"),
+        ]
+    )
+    excerpt = "Alex Chen is Chief Technology Officer at Acme."
+    if failure_case == "future_subclass":
+        class FutureWebFetchSourceError(WebFetchSourceError):
+            category = "future_source_failure"
+
+        fetch_error: WebFetchSourceError = FutureWebFetchSourceError("unavailable")
+        expected_status = None
+        expected_rejection_reason = "FutureWebFetchSourceError"
+    elif failure_case == "unsupported_content":
+        fetch_error = WebFetchUnsupportedContentError("unsupported")
+        expected_status = None
+        expected_rejection_reason = "WebFetchUnsupportedContentError"
+    elif failure_case == "empty_content":
+        fetch_error = WebFetchEmptyContentError("empty")
+        expected_status = None
+        expected_rejection_reason = "WebFetchEmptyContentError"
+    else:
+        status = int(failure_case.removeprefix("http_"))
+        fetch_error = WebFetchHttpError(status)
+        expected_status = status
+        expected_rejection_reason = f"http_{status}"
+    fetch.side_effect = [
+        fetch_error,
+        WebPage(url=later, content=excerpt),
+    ]
+    extraction.return_value = {
+        "contacts": [
+            {
+                "full_name": "Alex Chen",
+                "job_title": "Chief Technology Officer",
+                "matched_target_role_ref": "r1",
+                "reason": "Relevant to the proposed engagement.",
+                "excerpt": excerpt,
+            }
+        ]
+    }
+    candidate = grounded(
+        excerpt,
+        name="Alex Chen",
+        title="Chief Technology Officer",
+        source=later,
+        content=excerpt,
+    )
+    assert candidate is not None
+    select_ranked = AsyncMock(return_value=[candidate.contact])
+    monkeypatch.setattr(module, "select_ranked_contacts", select_ranked)
+    service._persist = AsyncMock(side_effect=lambda _s, _r, batch, _e: batch)
+
+    persisted = await service.discover_contacts_for_strategy(uuid4(), uuid4())
+
+    assert [call.args[0] for call in fetch.await_args_list] == [unavailable, later]
+    assert extraction.await_count == 1
+    assert select_ranked.await_count == 1
+    assert select_ranked.await_args.args[0][0].contact.full_name == "Alex Chen"
+    assert [contact.full_name for contact in persisted] == ["Alex Chen"]
+    service._persist.assert_awaited_once()
+    assert [item.full_name for item in service._persist.await_args.args[2]] == [
+        "Alex Chen"
+    ]
+
+    summary = next(
+        fields
+        for name, fields in events
+        if name == "engagement_contact_discovery_summary"
+    )
+    assert summary["terminal_outcome"] == "completed"
+    assert summary["failure_stage"] is None
+    assert summary["fetch_attempt_count"] == 2
+    assert summary["failed_fetch_count"] == 1
+    assert summary["unavailable_source_count"] == 1
+    assert summary["unsupported_or_empty_count"] == int(
+        failure_case in {"unsupported_content", "empty_content"}
+    )
+    assert summary["fetched_page_count"] == 1
+    assert summary["successful_extraction_count"] == 1
+    assert summary["grounded_candidate_count"] == 1
+    assert summary["persistence_outcome"] == "committed"
+    assert summary["persisted_contact_count"] == 1
+    source_failure = next(
+        fields
+        for name, fields in events
+        if name == "engagement.contact_discovery_source"
+        and fields["source_index"] == 1
+    )
+    assert source_failure["fetch_outcome"] == "unavailable"
+    assert source_failure["error_type"] == type(fetch_error).__name__
+    assert source_failure["http_status"] == expected_status
+    assert source_failure["source_rejection_reason"] == expected_rejection_reason
 
 
 @pytest.mark.asyncio
@@ -2186,11 +2330,11 @@ async def test_later_source_fetch_failure_keeps_fetching_as_failure_stage(
     )
     fetch.side_effect = [
         WebPage(url="https://acme.example/team-a", content="Team A page."),
-        WebFetchHttpError(500),
+        WebFetchConfigurationError("fetch is misconfigured"),
     ]
     extraction.return_value = {"contacts": []}
 
-    with pytest.raises(WebFetchHttpError):
+    with pytest.raises(WebFetchConfigurationError):
         await service.discover_contacts_for_strategy(uuid4(), uuid4())
 
     summary = next(
@@ -2449,6 +2593,7 @@ async def test_network_error_as_final_source_persists_prior_grounded_candidate(
     ("error", "expected_type"),
     [
         (RuntimeError("unexpected provider failure"), RuntimeError),
+        (WebFetchConfigurationError("fetch configuration is invalid"), WebFetchConfigurationError),
         (asyncio.CancelledError(), asyncio.CancelledError),
     ],
 )
@@ -2849,8 +2994,8 @@ async def test_discovery_diagnostics_preserve_partial_outcomes(
         search.side_effect = [response, WebSearchTimeoutError("private@example.test")]
         expected_error = WebSearchTimeoutError
     elif stage == "fetch":
-        fetch.side_effect = WebFetchHttpError(500)
-        expected_error = WebFetchHttpError
+        fetch.side_effect = WebFetchConfigurationError("fetch is misconfigured")
+        expected_error = WebFetchConfigurationError
     elif stage == "cancelled":
         fetch.side_effect = asyncio.CancelledError()
         expected_error = asyncio.CancelledError

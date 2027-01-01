@@ -67,10 +67,8 @@ from virtual_company.tools.registry import create_web_fetch_tool, create_web_sea
 from virtual_company.tools.web_fetch import (
     WebFetchEmptyContentError,
     WebFetchHttpError,
-    WebFetchInvalidUrlError,
     WebFetchNetworkError,
-    WebFetchResponseTooLargeError,
-    WebFetchSsrfError,
+    WebFetchSourceError,
     WebFetchTimeoutError,
     WebFetchTool,
     WebFetchUnsupportedContentError,
@@ -97,15 +95,6 @@ _QUERY_GENERATION_TIMEOUT_SECONDS = 30
 _SEARCH_TIMEOUT_SECONDS = 30
 _EXTRACTION_TIMEOUT_SECONDS = 60
 _MAX_PAGE_CHARS = 30_000
-_SOURCE_UNAVAILABLE = (
-    WebFetchEmptyContentError,
-    WebFetchInvalidUrlError,
-    WebFetchResponseTooLargeError,
-    WebFetchSsrfError,
-    WebFetchUnsupportedContentError,
-)
-
-
 @dataclass(frozen=True)
 class _Context:
     company_name: str
@@ -576,7 +565,7 @@ class EngagementContactDiscoveryService:
         fetch_started = perf_counter()
         try:
             page = await self._fetch.fetch(url)
-        except _SOURCE_UNAVAILABLE as error:
+        except WebFetchSourceError as error:
             stats.failed_fetch_count += 1
             stats.unavailable_source_count += 1
             if isinstance(error, (WebFetchUnsupportedContentError, WebFetchEmptyContentError)):
@@ -584,29 +573,14 @@ class EngagementContactDiscoveryService:
             if diagnostic is not None:
                 diagnostic.fetch_outcome = "unavailable"
                 diagnostic.error_type = type(error).__name__
-                diagnostic.source_rejection_reason = type(error).__name__
-            return
-        except (WebFetchTimeoutError, WebFetchNetworkError) as error:
-            stats.failed_fetch_count += 1
-            stats.unavailable_source_count += 1
-            if diagnostic is not None:
-                diagnostic.fetch_outcome = "unavailable"
-                diagnostic.error_type = type(error).__name__
-                diagnostic.source_rejection_reason = error.category
-            return
-        except WebFetchHttpError as error:
-            stats.failed_fetch_count += 1
-            if diagnostic is not None:
-                diagnostic.http_status = error.status_code
-                diagnostic.source_rejection_reason = f"http_{error.status_code}"
-            if error.status_code in {401, 403, 404, 410, 429, 451}:
-                stats.unavailable_source_count += 1
-                if diagnostic is not None:
-                    diagnostic.fetch_outcome = "unavailable"
-                    diagnostic.error_type = type(error).__name__
+                if isinstance(error, WebFetchHttpError):
+                    diagnostic.http_status = error.status_code
                     diagnostic.source_rejection_reason = f"http_{error.status_code}"
-                return
-            raise
+                elif isinstance(error, (WebFetchTimeoutError, WebFetchNetworkError)):
+                    diagnostic.source_rejection_reason = error.category
+                else:
+                    diagnostic.source_rejection_reason = type(error).__name__
+            return
         except Exception:
             stats.failed_fetch_count += 1
             raise

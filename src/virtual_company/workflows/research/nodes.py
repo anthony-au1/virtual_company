@@ -38,9 +38,9 @@ from virtual_company.services.qualification_evidence_extractor import (
     ResearchEvidenceForExtraction,
 )
 from virtual_company.tools.web_fetch import (
-    WebFetchError,
     WebFetchHttpError,
     WebFetchNetworkError,
+    WebFetchSourceError,
     WebFetchTimeoutError,
     WebFetchTool,
     WebPage,
@@ -1122,7 +1122,7 @@ class ResearchNodes:
         telemetry_phase = "FOLLOWUP" if state.get("adaptive_mode", False) else "INITIAL"
         companies_by_id = {company.id: company for company in active_companies}
         successes: dict[tuple[UUID, int], WebPage] = {}
-        failures: dict[tuple[UUID, int], WebFetchError] = {}
+        failures: dict[tuple[UUID, int], WebFetchSourceError] = {}
         attempted_indices: dict[UUID, set[int]] = {
             company.id: set() for company in active_companies
         }
@@ -1189,23 +1189,25 @@ class ResearchNodes:
                             fetch_retry=attempt_number > 1,
                             **fetch_correlation,
                         ):
-                            page = await self._web_fetch.fetch(source.url)
-                        successes[(company_id, index)] = page.model_copy(
-                            update={"title": page.title or source.title}
-                        )
-                    except WebFetchError as error:
-                        retryable = self._fetch_error_is_retryable(error)
-                        retry_remaining = retryable and attempt_number < 2
-                        self._search_provenance.record_fetch_failure(
-                            company_id=company_id,
-                            url=source.url,
-                            error=error,
-                            attempt_number=attempt_number,
-                            retryable=retryable,
-                            retry_remaining=retry_remaining,
-                            refs=source_refs,
-                        )
-                        failures[(company_id, index)] = error
+                            try:
+                                page = await self._web_fetch.fetch(source.url)
+                            except WebFetchSourceError as e:
+                                retryable = self._fetch_error_is_retryable(e)
+                                retry_remaining = retryable and attempt_number < 2
+                                self._search_provenance.record_fetch_failure(
+                                    company_id=company_id,
+                                    url=source.url,
+                                    error=e,
+                                    attempt_number=attempt_number,
+                                    retryable=retryable,
+                                    retry_remaining=retry_remaining,
+                                    refs=source_refs,
+                                )
+                                failures[(company_id, index)] = e
+                            else:
+                                successes[(company_id, index)] = page.model_copy(
+                                    update={"title": page.title or source.title}
+                                )
                     finally:
                         work_queue.task_done()
 
@@ -1214,7 +1216,14 @@ class ResearchNodes:
                 for _ in range(min(self._web_fetch_concurrency, len(wave)))
             ]
             if workers:
-                await asyncio.gather(*workers)
+                try:
+                    await asyncio.gather(*workers)
+                except BaseException:
+                    for task in workers:
+                        if not task.done():
+                            task.cancel()
+                    await asyncio.gather(*workers, return_exceptions=True)
+                    raise
 
         for company in active_companies:
             investigation = investigations[company.id]
@@ -1367,7 +1376,7 @@ class ResearchNodes:
         }
 
     @staticmethod
-    def _fetch_error_is_retryable(error: WebFetchError) -> bool:
+    def _fetch_error_is_retryable(error: WebFetchSourceError) -> bool:
         if isinstance(error, (WebFetchTimeoutError, WebFetchNetworkError)):
             return True
         if isinstance(error, WebFetchHttpError):

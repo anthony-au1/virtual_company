@@ -6,6 +6,7 @@ import asyncio
 import json
 from contextlib import asynccontextmanager, contextmanager
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -277,6 +278,26 @@ async def test_compiled_graph_contains_explicit_pipeline_nodes() -> None:
         "persist_hypotheses",
         "finalize_run",
     } <= names
+
+
+@pytest.mark.asyncio
+async def test_unexpected_graph_exception_is_reported_and_propagated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    telemetry = ObservabilityStub()
+    workflow = make_workflow(SessionTracker(), SimpleNamespace(), observability=telemetry)
+    monkeypatch.setattr(
+        workflow._graph,
+        "ainvoke",
+        AsyncMock(side_effect=RuntimeError("unexpected fetch implementation failure")),
+    )
+
+    with pytest.raises(RuntimeError, match="unexpected fetch implementation failure"):
+        await workflow.run(uuid4(), uuid4())
+
+    failed = [fields for name, fields in telemetry.events if name == "exploration_workflow_failed"]
+    assert len(failed) == 1
+    assert failed[0]["error_type"] == "RuntimeError"
 
 
 @pytest.mark.asyncio

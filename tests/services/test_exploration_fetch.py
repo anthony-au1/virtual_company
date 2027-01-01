@@ -12,14 +12,14 @@ import pytest
 
 from virtual_company.config import Settings
 from virtual_company.observability import Observability
-from virtual_company.services.exploration_query_generator import (
-    ExplorationQueryCompanyContext,
-)
 from virtual_company.services.exploration_fetch import (
     ExplorationFetchFailureCategory,
     ExplorationFetchOutcome,
     ExplorationFetchService,
     create_configured_exploration_fetch_service,
+)
+from virtual_company.services.exploration_query_generator import (
+    ExplorationQueryCompanyContext,
 )
 from virtual_company.services.exploration_search import (
     ExplorationQuerySearchResult,
@@ -31,11 +31,13 @@ from virtual_company.services.exploration_source_ranking import (
     ExplorationSourceRankingContext,
 )
 from virtual_company.tools.web_fetch import (
+    WebFetchConfigurationError,
     WebFetchEmptyContentError,
     WebFetchHttpError,
     WebFetchInvalidUrlError,
     WebFetchNetworkError,
     WebFetchResponseTooLargeError,
+    WebFetchSourceError,
     WebFetchSsrfError,
     WebFetchTimeoutError,
     WebFetchUnsupportedContentError,
@@ -218,6 +220,10 @@ async def test_duplicate_normalized_urls_fetch_once_and_keep_each_provenance() -
 @pytest.mark.parametrize(
     ("error", "category"),
     [
+        (WebFetchHttpError(406), ExplorationFetchFailureCategory.HTTP_ERROR),
+        (WebFetchHttpError(418), ExplorationFetchFailureCategory.HTTP_ERROR),
+        (WebFetchHttpError(500), ExplorationFetchFailureCategory.HTTP_ERROR),
+        (WebFetchHttpError(503), ExplorationFetchFailureCategory.HTTP_ERROR),
         (WebFetchTimeoutError("secret timeout detail"), ExplorationFetchFailureCategory.TIMEOUT),
         (WebFetchHttpError(404), ExplorationFetchFailureCategory.HTTP_ERROR),
         (WebFetchInvalidUrlError("private user data"), ExplorationFetchFailureCategory.INVALID_URL),
@@ -226,7 +232,6 @@ async def test_duplicate_normalized_urls_fetch_once_and_keep_each_provenance() -
         (WebFetchUnsupportedContentError("application/pdf"), ExplorationFetchFailureCategory.UNSUPPORTED_CONTENT),
         (WebFetchResponseTooLargeError("body too large"), ExplorationFetchFailureCategory.RESPONSE_TOO_LARGE),
         (WebFetchEmptyContentError("page body"), ExplorationFetchFailureCategory.EMPTY_CONTENT),
-        (RuntimeError("unexpected response body secret"), ExplorationFetchFailureCategory.UNEXPECTED_ERROR),
     ],
 )
 async def test_failures_are_safe_and_isolated_from_successful_siblings(
@@ -254,6 +259,117 @@ async def test_failures_are_safe_and_isolated_from_successful_siblings(
     assert failed.failure_category is category
     assert str(failed.model_dump()) .find(str(error)) == -1
     assert str(observability.events).find(str(error)) == -1
+
+
+@pytest.mark.asyncio
+async def test_future_source_error_subclass_is_recoverable_and_backfilled() -> None:
+    class FutureWebFetchSourceError(WebFetchSourceError):
+        category = "future_source_failure"
+
+    failed_url = "https://example.com/future-failure"
+    backup_url = "https://example.com/backup"
+    fetch_tool = FetchToolStub(
+        {
+            failed_url: FutureWebFetchSourceError("unavailable"),
+            backup_url: page(backup_url),
+        }
+    )
+    result = await ExplorationFetchService(fetch_tool, source_limit=1).fetch(
+        search_batch(("query", [item(failed_url), item(backup_url)])),
+        ranking_context=RANKING_CONTEXT,
+    )
+
+    assert fetch_tool.calls == [failed_url, backup_url]
+    assert result.results[0].failure_category is ExplorationFetchFailureCategory.UNEXPECTED_ERROR
+    assert result.results[1].outcome is ExplorationFetchOutcome.SUCCEEDED
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "error",
+    [WebFetchConfigurationError("invalid fetch configuration"), RuntimeError("bug"), TypeError("bug")],
+)
+async def test_unexpected_fetch_errors_propagate_and_cancel_concurrent_siblings(
+    error: Exception,
+) -> None:
+    sibling_started = asyncio.Event()
+    sibling_cancelled = asyncio.Event()
+    failing_url = "https://example.com/failing"
+    waiting_url = "https://example.com/waiting"
+    observability = ObservabilityStub()
+
+    class ConcurrentFetch:
+        provider = "fake-fetch"
+
+        async def fetch(self, url: str) -> WebPage:
+            if url == failing_url:
+                await sibling_started.wait()
+                raise error
+            sibling_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                sibling_cancelled.set()
+
+    service = ExplorationFetchService(
+        ConcurrentFetch(), concurrency=2, source_limit=2, observability=observability
+    )
+    with pytest.raises(type(error)):
+        await service.fetch(
+            search_batch(("query", [item(failing_url), item(waiting_url)])),
+            ranking_context=RANKING_CONTEXT,
+        )
+
+    assert sibling_cancelled.is_set()
+    failed_batch = [
+        fields
+        for name, fields in observability.events
+        if name == "exploration_fetch_batch_failed"
+    ]
+    assert len(failed_batch) == 1
+    assert failed_batch[0]["error_type"] == type(error).__name__
+
+
+@pytest.mark.asyncio
+async def test_cancelling_exploration_fetch_cancels_all_concurrent_requests() -> None:
+    all_started = asyncio.Event()
+    all_cancelled = asyncio.Event()
+    started_count = 0
+    cancelled_count = 0
+
+    class ConcurrentFetch:
+        provider = "fake-fetch"
+
+        async def fetch(self, url: str) -> WebPage:
+            nonlocal started_count, cancelled_count
+            started_count += 1
+            if started_count == 2:
+                all_started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                cancelled_count += 1
+                if cancelled_count == 2:
+                    all_cancelled.set()
+
+    service = ExplorationFetchService(ConcurrentFetch(), concurrency=2, source_limit=2)
+    task = asyncio.create_task(
+        service.fetch(
+            search_batch(
+                (
+                    "query",
+                    [item("https://example.com/one"), item("https://example.com/two")],
+                )
+            ),
+            ranking_context=RANKING_CONTEXT,
+        )
+    )
+    await all_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert all_cancelled.is_set()
 
 
 @pytest.mark.asyncio
