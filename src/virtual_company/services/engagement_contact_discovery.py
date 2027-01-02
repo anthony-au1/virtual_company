@@ -63,6 +63,9 @@ from virtual_company.services.engagement_contact_ranking import select_ranked_co
 from virtual_company.services.engagement_contact_roles import (
     require_usable_target_roles,
 )
+from virtual_company.services.engagement_content_suitability import (
+    technical_placeholder_reason,
+)
 from virtual_company.tools.registry import create_web_fetch_tool, create_web_search_tool
 from virtual_company.tools.web_fetch import (
     WebFetchEmptyContentError,
@@ -617,6 +620,14 @@ class EngagementContactDiscoveryService:
                 diagnostic.source_rejection_reason = "duplicate_final_url"
             return
         seen_urls.add(key)
+        if not content_truncated:
+            rejection_reason = technical_placeholder_reason(content)
+            if rejection_reason is not None:
+                stats.unsupported_or_empty_count += 1
+                if diagnostic is not None:
+                    diagnostic.processing_outcome = "technical_placeholder"
+                    diagnostic.source_rejection_reason = rejection_reason
+                return
         stats.extraction_eligible_page_count += 1
         stats.start("extraction")
         if diagnostic is not None:

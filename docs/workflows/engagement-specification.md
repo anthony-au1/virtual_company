@@ -152,6 +152,10 @@ in which case Discovery creation or scheduling returns 422 with
    separately, so a committed batch can remain readable after a worker
    failure. A Run can complete with zero Contacts.
 
+Contact Discovery also skips a fetched page when its complete converted body
+matches a recognized browser challenge or CAPTCHA-only message. Truncated
+or unfamiliar nonempty content remains eligible for extraction.
+
 Per-source invalid URLs, blocked destinations, oversized, unsupported or
 empty content, fetch timeouts, and HTTP 401/403/404/410/429/451 are
 recoverable source exclusions. The engine proceeds through the remaining

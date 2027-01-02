@@ -3115,3 +3115,115 @@ async def test_discovery_diagnostics_preserve_partial_outcomes(
             "extraction_failed" if stage == "extraction" else "not_attempted"
         )
     assert "private@example.test" not in json.dumps(discovery_traces)
+
+
+@pytest.mark.parametrize(
+    ("body", "reason"),
+    [
+        ("", "empty_content"),
+        (" \n\t", "empty_content"),
+        (
+            (
+                "Checking your browser before accessing linkedin.com ...\n"
+                "Click here if you are not automatically redirected after 5 seconds."
+            ),
+            "browser_challenge_placeholder",
+        ),
+        (
+            "Verify that you are human.\nComplete the CAPTCHA to continue.",
+            "captcha_only_placeholder",
+        ),
+        (
+            (
+                "CHECKING your browser before accessing example.org! Click here if you "
+                "are not automatically redirected after 10 seconds!"
+            ),
+            "browser_challenge_placeholder",
+        ),
+        (
+            (
+                "Checking your browser before accessing example.com. Click here if you "
+                "are not automatically redirected after 120 seconds."
+            ),
+            "browser_challenge_placeholder",
+        ),
+        (
+            "Verify you are human! Complete the CAPTCHA to continue!",
+            "captcha_only_placeholder",
+        ),
+    ],
+    ids=["empty", "whitespace", "captured-challenge", "synthetic-captcha", "case-host-punctuation", "timeout-variation", "captcha-wording"],
+)
+@pytest.mark.asyncio
+async def test_unusable_body_skips_extraction_and_processing_continues(
+    body: str, reason: str
+) -> None:
+    from virtual_company.services.engagement_contact_discovery_diagnostics import (
+        SourceDiagnostic,
+    )
+
+    service, _, fetch, extraction = engine()
+    stats = ContactDiscoveryStats()
+    diagnostic = SourceDiagnostic()
+    seen_urls = set()
+    accepted = []
+    skipped_url = "https://directory.example/profile"
+    next_url = "https://acme.example/team"
+    fetch.side_effect = [
+        WebPage(url=skipped_url, content=body),
+        WebPage(url=next_url, content="Alex Chen\nCTO"),
+    ]
+    extraction.return_value = {"contacts": []}
+
+    await service._discover_source(CONTEXT, stats, skipped_url, 10, seen_urls, accepted, diagnostic)
+    extraction.assert_not_awaited()
+    assert diagnostic.source_rejection_reason == reason
+    expected_outcome = "empty_content" if reason == "empty_content" else "technical_placeholder"
+    assert diagnostic.processing_outcome == expected_outcome
+    assert diagnostic.fetch_outcome == "fetched"
+    assert diagnostic.extraction_input_chars is None
+
+    await service._discover_source(CONTEXT, stats, next_url, 10, seen_urls, accepted, None)
+    extraction.assert_awaited_once()
+    assert stats.fetched_page_count == 2
+    assert stats.failed_fetch_count == stats.unavailable_source_count == 0
+    assert stats.unsupported_or_empty_count == 1
+    assert stats.extraction_eligible_page_count == stats.extraction_operation_count == 1
+    assert stats.zero_candidate_page_count == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "truncated"),
+    [
+        ("Alex Chen\nCTO", False),
+        ("Acme Team\nAlex Chen\nCTO", False),
+        ("A trade publication interviewed Dana on the new factory.", False),
+        ("2027 Company Overview", False),
+        ("Sign in\nOur guide explains CAPTCHA, Cloudflare, and JavaScript.", False),
+        ("Video transcript\nOur new CEO discusses the launch.", False),
+        ("Verify that you are human. Complete the CAPTCHA to continue.\nAlex Chen\nCTO", False),
+        ("Article: Checking your browser before accessing linkedin.com ... Click here if you are not automatically redirected after 5 seconds.", False),
+        ("Checking your browser before accessing linkedin.com ... Click here if you are not automatically redirected after 5 seconds. Our team: Alex Chen, CTO.", False),
+        ("A technical article quotes: Verify you are human. Complete the CAPTCHA to continue.", False),
+        ("Checking your browser before accessing linkedin.com ...", False),
+        ("Access denied", False),
+        ("This is an interactive website that uses JavaScript.", False),
+        ("営業部\n山田", False),
+        ("Verify that you are human. Complete the CAPTCHA to continue.", True),
+    ],
+)
+@pytest.mark.asyncio
+async def test_potentially_useful_or_ambiguous_body_reaches_extraction(
+    body: str, truncated: bool
+) -> None:
+    service, _, fetch, extraction = engine()
+    url = "https://directory.example/profile"
+    fetch.return_value = WebPage(url=url, content=body, truncated=truncated)
+    extraction.return_value = {"contacts": []}
+    stats = ContactDiscoveryStats()
+
+    await service._discover_source(CONTEXT, stats, url, 10, set(), [], None)
+
+    extraction.assert_awaited_once()
+    assert json.loads(extraction.await_args.kwargs["user_prompt"])["public_page"] == body
+    assert stats.unsupported_or_empty_count == 0
