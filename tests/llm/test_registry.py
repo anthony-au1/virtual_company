@@ -149,6 +149,54 @@ def test_exploration_source_ranking_has_independent_provider_and_model(
     assert research_ranking.reasoning_effort == "low"
 
 
+def test_contact_source_ranking_role_defaults_and_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    secret = SecretStr("test-key")
+    role = LLMRole.ENGAGEMENT_CONTACT_SOURCE_RANKING
+    defaults = LLMRegistry(Settings(openai_api_key=secret))
+    default = defaults.for_role(role)
+    assert isinstance(default, OpenAIProvider)
+    assert default.model == "gpt-6-luna"
+    assert default.reasoning_effort == "medium"
+    assert default._max_output_tokens == 4096
+
+    monkeypatch.setenv("OPENAI_CONTACT_DISCOVERY_SOURCE_RANKING_MODEL", "source-model")
+    monkeypatch.setenv("OPENAI_CONTACT_DISCOVERY_SOURCE_RANKING_REASONING_EFFORT", "high")
+    monkeypatch.setenv("OPENAI_CONTACT_DISCOVERY_SOURCE_RANKING_MAX_OUTPUT_TOKENS", "2048")
+    monkeypatch.setenv("ANTHROPIC_CONTACT_DISCOVERY_SOURCE_RANKING_MODEL", "source-sonnet")
+    configured = LLMRegistry(Settings(openai_api_key=secret, anthropic_api_key=secret))
+    ranking = configured.for_role(role)
+    assert isinstance(ranking, OpenAIProvider)
+    assert ranking.model == "source-model"
+    assert ranking.reasoning_effort == "high"
+    assert ranking._max_output_tokens == 2048
+    for existing_role in (
+        LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION,
+        LLMRole.ENGAGEMENT_CONTACT_DISCOVERY,
+        LLMRole.ENGAGEMENT_CONTACT_RANKING,
+        LLMRole.EXPLORATION_SOURCE_RANKING,
+    ):
+        original = defaults.for_role(existing_role)
+        resolved = configured.for_role(existing_role)
+        assert isinstance(original, OpenAIProvider)
+        assert isinstance(resolved, OpenAIProvider)
+        assert resolved.model == original.model
+        assert resolved.reasoning_effort == original.reasoning_effort
+        assert resolved._max_output_tokens == original._max_output_tokens
+
+    monkeypatch.setenv("LLM_CONTACT_DISCOVERY_SOURCE_RANKING_PROVIDER", "anthropic")
+    configured = LLMRegistry(Settings(openai_api_key=secret, anthropic_api_key=secret))
+    ranking = configured.for_role(role)
+    assert isinstance(ranking, AnthropicProvider)
+    assert ranking.model == "source-sonnet"
+    assert isinstance(configured.for_role(LLMRole.ENGAGEMENT_CONTACT_RANKING), OpenAIProvider)
+
+    monkeypatch.delenv("LLM_CONTACT_DISCOVERY_SOURCE_RANKING_PROVIDER")
+    inherited = LLMRegistry(Settings(llm_provider="anthropic", anthropic_api_key=secret))
+    assert isinstance(inherited.for_role(role), AnthropicProvider)
+
+
 def test_contact_query_generation_has_independent_role_defaults_and_overrides() -> None:
     role = LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION
     settings = Settings(

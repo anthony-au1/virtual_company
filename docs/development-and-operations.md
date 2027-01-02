@@ -469,7 +469,10 @@ and selected sources, then fetch attempts, successes, unavailable sources,
 failures and duplicate final URLs. Compare attempted/successful extraction,
 grounded rows, duplicates removed, ranking validation/fallback, selected
 Contacts and the persisted count. The summary includes stage outcomes,
-durations, and available failure stage/category. Opt-in trace previews can
+durations, and available failure stage/category. Use the separate
+`engagement_contact_source_ranking_completed` event to see whether the
+pre-fetch ordering was skipped, ranked or fell back to round-robin.
+Opt-in trace previews can
 explain why a particular source was selected, skipped or rejected.
 A completed Run may legitimately have zero Contacts. Use the
 [Contact Discovery contract](workflows/engagement-specification.md#contact-discovery)

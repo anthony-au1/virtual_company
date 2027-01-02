@@ -61,6 +61,7 @@ class Settings(BaseSettings):
     llm_exploration_hypothesis_generation_provider: str | None = None
     llm_engagement_strategy_generation_provider: str | None = None
     llm_contact_discovery_query_generation_provider: str | None = None
+    llm_contact_discovery_source_ranking_provider: str | None = None
     llm_contact_discovery_ranking_provider: str | None = None
     llm_engagement_contact_discovery_provider: str | None = None
     llm_engagement_outreach_generation_provider: str | None = None
@@ -92,6 +93,13 @@ class Settings(BaseSettings):
     openai_contact_discovery_query_generation_reasoning_effort: OpenAIReasoningEffort = (
         "low"
     )
+    openai_contact_discovery_source_ranking_model: str = "gpt-6-luna"
+    openai_contact_discovery_source_ranking_reasoning_effort: OpenAIReasoningEffort = (
+        "medium"
+    )
+    openai_contact_discovery_source_ranking_max_output_tokens: int = Field(
+        default=4_096, ge=1
+    )
     openai_engagement_contact_discovery_model: str = "gpt-6-luna"
     openai_contact_discovery_ranking_model: str = "gpt-6-luna"
     openai_contact_discovery_ranking_reasoning_effort: OpenAIReasoningEffort = "low"
@@ -108,6 +116,7 @@ class Settings(BaseSettings):
     anthropic_exploration_hypothesis_generation_model: str = "claude-sonnet-5"
     anthropic_engagement_strategy_generation_model: str = "claude-sonnet-5"
     anthropic_contact_discovery_query_generation_model: str = "claude-sonnet-5"
+    anthropic_contact_discovery_source_ranking_model: str = "claude-sonnet-5"
     anthropic_contact_discovery_ranking_model: str = "claude-sonnet-5"
     anthropic_engagement_contact_discovery_model: str = "claude-sonnet-5"
     anthropic_engagement_outreach_generation_model: str = "claude-sonnet-5"
@@ -166,6 +175,9 @@ class Settings(BaseSettings):
     contact_discovery_max_queries: int = Field(default=5, ge=1, le=6)
     contact_discovery_results_per_query: int = Field(default=10, ge=1, le=10)
     contact_discovery_max_candidates: int = Field(default=20, ge=1, le=60)
+    contact_discovery_source_ranking_timeout_seconds: float = Field(
+        default=30, gt=0, le=300
+    )
     contact_discovery_max_contacts: int = Field(default=10, ge=1, le=30)
     engagement_outreach_generation_max_contacts: int = Field(default=10, ge=1, le=10)
     engagement_outreach_generation_concurrency: int = Field(default=3, ge=1, le=10)
@@ -207,7 +219,10 @@ class Settings(BaseSettings):
         return value
 
     @field_validator(
-        "openai_max_output_tokens", "openai_research_max_output_tokens", mode="before"
+        "openai_max_output_tokens",
+        "openai_research_max_output_tokens",
+        "openai_contact_discovery_source_ranking_max_output_tokens",
+        mode="before",
     )
     @classmethod
     def reject_non_integer_openai_output_limits(cls, value: object) -> object:

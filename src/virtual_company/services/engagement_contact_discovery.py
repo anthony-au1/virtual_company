@@ -63,6 +63,9 @@ from virtual_company.services.engagement_contact_ranking import select_ranked_co
 from virtual_company.services.engagement_contact_roles import (
     require_usable_target_roles,
 )
+from virtual_company.services.engagement_contact_source_ranking import (
+    rank_contact_sources,
+)
 from virtual_company.services.engagement_content_suitability import (
     technical_placeholder_reason,
 )
@@ -76,7 +79,11 @@ from virtual_company.tools.web_fetch import (
     WebFetchTool,
     WebFetchUnsupportedContentError,
 )
-from virtual_company.tools.web_search import WebSearchTimeoutError, WebSearchTool
+from virtual_company.tools.web_search import (
+    SearchResult,
+    WebSearchTimeoutError,
+    WebSearchTool,
+)
 from virtual_company.utils.url_normalization import normalize_domain
 from virtual_company.workflows.engagement.prompts import (
     CONTACT_EXTRACTION_PROMPT,
@@ -119,6 +126,7 @@ class EngagementContactDiscoveryService:
         fetch: WebFetchTool,
         extraction: LLMProvider,
         query_generation: LLMProvider,
+        source_ranking: LLMProvider,
         ranking: LLMProvider,
         settings: Settings | None = None,
     ) -> None:
@@ -129,6 +137,7 @@ class EngagementContactDiscoveryService:
         self._fetch = fetch
         self._extraction = extraction
         self._query_generation = query_generation
+        self._source_ranking = source_ranking
         self._ranking = ranking
         self._settings = settings or get_settings()
 
@@ -425,6 +434,7 @@ class EngagementContactDiscoveryService:
     async def _search_sources(
         self,
         queries: list[ContactSearchQuery],
+        context: _Context,
         stats: ContactDiscoveryStats,
     ) -> list[str]:
         settings = self._settings
@@ -440,11 +450,12 @@ class EngagementContactDiscoveryService:
         capture_io = observability.capture_io
         diagnostics: list[SearchDiagnostic] = []
         selected_positions: dict[str, tuple[int, int, int]] = {}
-        results_by_query: list[tuple[int, Iterator[tuple[int, str]]]] = []
+        results_by_query: list[tuple[int, Iterator[tuple[int, SearchResult]]]] = []
         executed = 0
         started = perf_counter()
         accepted_urls: set[str] = set()
-        sources: dict[str, str] = {}
+        sources: dict[str, tuple[int, int, SearchResult]] = {}
+        selected: list[SearchResult] = []
         completed = False
         try:
             try:
@@ -472,7 +483,7 @@ class EngagementContactDiscoveryService:
                             raise
                     if diagnostic is not None:
                         diagnostic.record_results(response.results)
-                    urls: list[tuple[int, str]] = []
+                    eligible_results: list[tuple[int, SearchResult]] = []
                     stats.search_result_count += len(response.results)
                     considered = response.results[:limit]
                     stats.considered_search_result_count += len(considered)
@@ -481,9 +492,11 @@ class EngagementContactDiscoveryService:
                         if url is None:
                             stats.invalid_search_url_count += 1
                             continue
-                        urls.append((rank, url))
+                        eligible_results.append(
+                            (rank, result.model_copy(update={"url": url}))
+                        )
                         accepted_urls.add(source_url_key(url))
-                    results_by_query.append((item.priority, iter(urls)))
+                    results_by_query.append((item.priority, iter(eligible_results)))
             finally:
                 stats.executed_query_count += executed
                 stats.unique_eligible_source_count = len(accepted_urls)
@@ -499,25 +512,36 @@ class EngagementContactDiscoveryService:
 
             # Give each prioritized query its next distinct source before taking
             # another source from an earlier query.
-            while len(sources) < page_limit:
+            while len(sources) < len(accepted_urls):
                 before = len(sources)
                 for priority, results in results_by_query:
-                    for rank, url in results:
-                        key = source_url_key(url)
+                    for rank, result in results:
+                        key = source_url_key(result.url)
                         if key not in sources:
-                            sources[key] = url
-                            if capture_io:
-                                selected_positions[key] = (priority, rank, len(sources))
+                            sources[key] = (priority, rank, result)
                             break
-                    if len(sources) == page_limit:
-                        completed = True
-                        return list(sources.values())
                 if len(sources) == before:
                     break
+            ordered = await rank_contact_sources(
+                [result for _, _, result in sources.values()],
+                company_name=context.company_name,
+                domain=context.domain,
+                roles=context.roles_by_ref.values(),
+                source_limit=page_limit,
+                provider=self._source_ranking,
+                timeout_seconds=settings.contact_discovery_source_ranking_timeout_seconds,
+                observability=observability,
+            )
+            selected = ordered[:page_limit]
+            if capture_io:
+                for index, result in enumerate(selected, start=1):
+                    key = source_url_key(result.url)
+                    priority, rank, _ = sources[key]
+                    selected_positions[key] = (priority, rank, index)
             completed = True
-            return list(sources.values())
+            return [result.url for result in selected]
         finally:
-            stats.selected_source_count = len(sources)
+            stats.selected_source_count = len(selected)
             if completed:
                 stats.complete("source_discovery")
             stats.source_discovery_duration_ms = int((perf_counter() - started) * 1000)
@@ -541,7 +565,7 @@ class EngagementContactDiscoveryService:
         )
         queries = await self._generate_queries(context, stats)
         stats.start("source_discovery")
-        sources = await self._search_sources(queries, stats)
+        sources = await self._search_sources(queries, context, stats)
         observability = get_observability()
         for source_index, url in enumerate(sources, start=1):
             with observe_source(observability, source_index, url) as diagnostic:
@@ -928,6 +952,9 @@ def create_configured_engagement_contact_discovery_service(
         ),
         ranking=InstrumentedLLMProvider(
             registry.for_role(LLMRole.ENGAGEMENT_CONTACT_RANKING),
+        ),
+        source_ranking=InstrumentedLLMProvider(
+            registry.for_role(LLMRole.ENGAGEMENT_CONTACT_SOURCE_RANKING),
         ),
         settings=settings,
     )

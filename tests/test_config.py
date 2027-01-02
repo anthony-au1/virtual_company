@@ -358,6 +358,37 @@ def test_invalid_exploration_source_limit(value: object) -> None:
         Settings(exploration_max_selected_sources_per_obligation=value)
 
 
+def test_contact_source_ranking_budget_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    timeout_key = "CONTACT_DISCOVERY_SOURCE_RANKING_TIMEOUT_SECONDS"
+    token_key = "OPENAI_CONTACT_DISCOVERY_SOURCE_RANKING_MAX_OUTPUT_TOKENS"
+    monkeypatch.delenv(timeout_key, raising=False)
+    monkeypatch.delenv(token_key, raising=False)
+    defaults = Settings()
+    assert defaults.contact_discovery_source_ranking_timeout_seconds == 30
+    assert defaults.openai_contact_discovery_source_ranking_max_output_tokens == 4096
+
+    monkeypatch.setenv(timeout_key, "12.5")
+    monkeypatch.setenv(token_key, "2048")
+    configured = Settings()
+    assert configured.contact_discovery_source_ranking_timeout_seconds == 12.5
+    assert configured.openai_contact_discovery_source_ranking_max_output_tokens == 2048
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("contact_discovery_source_ranking_timeout_seconds", 0),
+        ("contact_discovery_source_ranking_timeout_seconds", 301),
+        ("openai_contact_discovery_source_ranking_max_output_tokens", 0),
+        ("openai_contact_discovery_source_ranking_max_output_tokens", True),
+        ("openai_contact_discovery_source_ranking_max_output_tokens", 1.5),
+    ],
+)
+def test_invalid_contact_source_ranking_budgets(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        Settings(**{field: value})
+
+
 def test_taskiq_settings_have_safe_defaults_and_environment_overrides(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -2406,9 +2406,10 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 }
 
             ranking = SimpleNamespace(generate_structured=AsyncMock(side_effect=rank))
+            source_ranking = SimpleNamespace(generate_structured=AsyncMock())
             discovery = EngagementContactDiscoveryService(
                 session, search=search, fetch=fetch, extraction=extraction,
-                query_generation=query_generation, ranking=ranking,
+                query_generation=query_generation, ranking=ranking, source_ranking=source_ranking,
             )
             with pytest.raises(EngagementConflictError, match="approved Strategy"):
                 await discovery.discover_contacts_for_strategy(
@@ -2429,6 +2430,7 @@ async def test_discovery_engine_preserves_run_history_and_rolls_back_failed_batc
                 second_namesake,
                 second_contact,
             ) = await discovery.discover_contacts_for_strategy(strategy_id, second)
+            source_ranking.generate_structured.assert_not_awaited()
             assert first_contact.id != second_contact.id
             assert first_namesake.id != second_namesake.id
             first_ids = (first_namesake.id, first_contact.id)

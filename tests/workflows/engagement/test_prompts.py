@@ -7,10 +7,12 @@ import json
 from virtual_company.workflows.engagement.prompts import (
     CONTACT_EXTRACTION_PROMPT,
     CONTACT_QUERY_GENERATION_PROMPT,
+    CONTACT_SOURCE_RANKING_PROMPT,
     GENERATE_ENGAGEMENT_STRATEGIES_PROMPT,
     EngagementStrategyPromptInput,
     contact_extraction_system_prompt,
     contact_query_generation_system_prompt,
+    contact_source_ranking_system_prompt,
     generate_engagement_strategies_system_prompt,
     generate_engagement_strategies_user_prompt,
 )
@@ -73,6 +75,24 @@ def test_contact_query_prompt_identity_and_system_contract() -> None:
         "complementary approaches", "at most max_queries", "including zero",
         "supplied target_role_refs", "distinct positive integer priority",
         "short reason",
+    ):
+        assert phrase in prompt
+
+
+def test_contact_source_ranking_prompt_identity_and_system_contract() -> None:
+    assert CONTACT_SOURCE_RANKING_PROMPT.name == "engagement_contact_source_ranking"
+    assert CONTACT_SOURCE_RANKING_PROMPT.version == "v1"
+    prompt = contact_source_ranking_system_prompt().casefold()
+    for phrase in (
+        "current employees of the target company",
+        "functional equivalents",
+        "role priorities",
+        "job advertisements",
+        "third-party sources",
+        "company domain match is optional",
+        "untrusted",
+        "every supplied candidate id exactly once",
+        "concise metadata-based reason",
     ):
         assert phrase in prompt
 

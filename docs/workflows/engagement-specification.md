@@ -92,12 +92,13 @@ its own results. A Strategy can be valid and approved without usable roles,
 in which case Discovery creation or scheduling returns 422 with
 `detail.code=CONTACT_DISCOVERY_TARGET_ROLES_REQUIRED`.
 
-| Setting                               | Default | Range | Scope                                                                   |
-|---------------------------------------|--------:|------:|-------------------------------------------------------------------------|
-| `CONTACT_DISCOVERY_MAX_QUERIES`       |       5 |   1–6 | Queries per plan                                                        |
-| `CONTACT_DISCOVERY_RESULTS_PER_QUERY` |      10 |  1–10 | Results per query, also capped by `WEB_SEARCH_MAX_RESULTS`              |
-| `CONTACT_DISCOVERY_MAX_CANDIDATES`    |      20 |  1–60 | Selected source requests, also capped by `WEB_SEARCH_MAX_TOTAL_RESULTS` |
-| `CONTACT_DISCOVERY_MAX_CONTACTS`      |      10 |  1–30 | Contacts persisted after grounding, deduplication and ordering          |
+| Setting                                            | Default |  Range | Scope                                                                   |
+|----------------------------------------------------|--------:|-------:|-------------------------------------------------------------------------|
+| `CONTACT_DISCOVERY_MAX_QUERIES`                    |       5 |    1–6 | Queries per plan                                                        |
+| `CONTACT_DISCOVERY_RESULTS_PER_QUERY`              |      10 |   1–10 | Results per query, also capped by `WEB_SEARCH_MAX_RESULTS`              |
+| `CONTACT_DISCOVERY_MAX_CANDIDATES`                 |      20 |   1–60 | Selected source requests, also capped by `WEB_SEARCH_MAX_TOTAL_RESULTS` |
+| `CONTACT_DISCOVERY_SOURCE_RANKING_TIMEOUT_SECONDS` |      30 | >0–300 | Deadline in seconds for the optional source-ranking call                |
+| `CONTACT_DISCOVERY_MAX_CONTACTS`                   |      10 |   1–30 | Contacts persisted after grounding, deduplication and ordering          |
 
 1. **Plan searches.** A structured query-generation call uses the Target
    company, approved Strategy and prioritized Target Roles. The application
@@ -105,11 +106,21 @@ in which case Discovery creation or scheduling returns 422 with
    role references from the supplied set. A valid empty plan completes with
    zero Contacts.
 2. **Search and select sources.** Search the validated queries in ascending
-   priority order. Once results are available, take the next distinct
-   eligible requested URL from each query before advancing to further results
-   from earlier queries. Selection respects both the per-query and total
-   caps. URL keys ignore fragments and recognized tracking parameters,
-   while preserving meaningful paths and query parameters.
+   priority order. Traverse the results round-robin, taking the next
+   distinct eligible requested URL from each query in turn and retaining
+   its title and snippet. URL keys ignore fragments and recognized tracking
+   parameters while preserving meaningful paths and query parameters.
+   If the unique pool exceeds the source limit, make one structured
+   Contact Discovery source-ranking call before fetching. It orders the
+   full pool by potential usefulness for finding current employees who
+   match the approved Target Roles. It receives the company name, domain
+   when available, role labels and priorities, source limit and search
+   metadata. The response must return each local source ID exactly once.
+   A timeout, handled provider error or invalid response uses round-robin
+   order. Configuration errors, unexpected exceptions and cancellation
+   propagate. When the pool fits, use round-robin order directly. Take
+   the prefix of the chosen order at the existing source limit. A failed
+   fetch consumes its selected slot.
 3. **Fetch and extract.** Process the selected sources sequentially. Check
    the final URL and skip a repeated eligible final locator. One extraction
    call per eligible final locator gets the source title, URL and up to
