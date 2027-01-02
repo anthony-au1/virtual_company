@@ -153,7 +153,10 @@ in which case Discovery creation or scheduling returns 422 with
    can be omitted while retaining the Contact.
 5. **Deduplicate and rank.** Within the Run, merge compatible evidence
    connected by source, profile or email observations subject to conflict
-   checks. A name alone cannot join separate records. Two or more eligible
+   checks. Within the same company and Discovery Run, also merge exact normalized
+   full-name matches when grounded channels do not conflict. Preserve distinct
+   supporting sources. Identical names can still represent different people
+   when distinguishing evidence is unavailable. Two or more eligible
    Contacts trigger one structured Contact Ranking call with a 60-second
    deadline. It must return every local Contact reference exactly once
    with a reason. A timeout, invalid structured response or permutation,

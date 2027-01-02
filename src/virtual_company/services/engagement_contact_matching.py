@@ -357,13 +357,18 @@ def deduplicate_contacts(findings: list[GroundedContactCandidate]) -> list[Groun
 
     groups = _merge_compatible(groups, lambda group: group.profiles - disputed_profiles)
     groups = _merge_compatible(
-        groups, lambda group: (finding.source_key for finding in group.findings)
+        groups, lambda grp: (finding.source_key for finding in grp.findings)
     )
     disputed_emails: set[str] = set()
     groups = _merge_compatible(
-        groups, lambda group: group.emails, disputed_emails=disputed_emails
+        groups, lambda grp: grp.emails, disputed_emails=disputed_emails
     )
-    groups.sort(key=lambda group: _finding_order(group.findings[0]))
+    groups = _merge_compatible(
+        groups,
+        lambda grp: ((grp.findings[0].contact.company_name, name) for name in grp.names),
+        require_compatible_emails=True,
+    )
+    groups.sort(key=lambda grp: _finding_order(grp.findings[0]))
     return [group.candidate(disputed_profiles, disputed_emails) for group in groups]
 
 
@@ -378,6 +383,7 @@ def _finding_order(
             finding.contact.job_title or "",
             finding.contact.linkedin_url or "",
             finding.contact.email or "",
+            finding.contact.discovery_reason or "",
         ),
     )
 
@@ -423,6 +429,7 @@ def _merge_compatible(
     keys_for: Callable[[_ContactGroup], Iterable[Hashable]],
     *,
     disputed_emails: set[str] | None = None,
+    require_compatible_emails: bool = False,
 ) -> list[_ContactGroup]:
     # Resolve all links for this identifier before deciding whether to merge.
     components: list[tuple[set[Hashable], list[_ContactGroup]]] = []
@@ -440,7 +447,14 @@ def _merge_compatible(
         combined = _ContactGroup(
             sorted((item for group in members for item in group.findings), key=_finding_order)
         )
-        if len(combined.names) == 1 and len(combined.profiles) <= 1:
+        companies = {item.contact.company_name for item in combined.findings}
+        if len(companies) == 1 and len(combined.names) == 1 and len(combined.profiles) <= 1:
+            if require_compatible_emails:
+                # Name alone cannot resolve disjoint grounded addresses.
+                known_emails = [emails for group in members if (emails := group.emails)]
+                if known_emails and not set.intersection(*known_emails):
+                    result.extend(members)
+                    continue
             result.append(combined)
         else:
             result.extend(members)

@@ -967,9 +967,11 @@ def test_ranking_uses_role_priority_and_first_party_source_and_deduplicates_prof
         linkedin_url=same_profile,
     )
     namesake = grounded(
-        "Alex Chen is VP of Engineering at Acme.",
+        "Alex Chen is VP of Engineering at Acme. "
+        "Alex Chen's LinkedIn profile: https://www.linkedin.com/in/alex-other.",
         title="VP of Engineering",
         source="https://department.example/leadership",
+        linkedin_url="https://www.linkedin.com/in/alex-other",
     )
     assert official and secondary and namesake
     ranked = [item.contact for item in deduplicate_contacts([namesake, secondary, official])]
@@ -996,6 +998,70 @@ def identity_observation(
     )
     assert finding is not None
     return finding
+
+
+@pytest.mark.parametrize("variant", ["JOSÉ CHEN", "  José   Chen ", "Jose\u0301 Chen"])
+def test_full_name_merges_across_sources_and_titles_without_channels(variant: str) -> None:
+    preferred = identity_observation("a", name="José Chen")
+    alternate = grounded(
+        "José Chen is VP of Engineering at Acme.",
+        title="VP of Engineering",
+        name=variant,
+        source="https://acme.example/b",
+    )
+    assert alternate is not None
+    duplicate = grounded(
+        "José Chen is VP of Engineering at Acme.",
+        title="VP of Engineering",
+        name="José Chen",
+        source="https://acme.example/b",
+    )
+    assert duplicate is not None
+    for observations in permutations((preferred, alternate, duplicate)):
+        (merged,) = deduplicate_contacts(list(observations))
+        assert merged.contact.full_name == "José Chen"
+        assert merged.contact.job_title == preferred.contact.job_title
+        assert merged.contact.discovery_reason == preferred.contact.discovery_reason
+        assert merged.matched_target_role_ref == preferred.matched_target_role_ref
+        assert merged.contact.verification_status == preferred.contact.verification_status
+        assert merged.contact.email is merged.contact.linkedin_url is None
+        assert merged.contact.source_urls == [
+            preferred.contact.source_urls[0], alternate.contact.source_urls[0]
+        ]
+
+
+def test_name_match_does_not_expand_initials_or_cross_companies() -> None:
+    person = identity_observation("a")
+    abbreviated = identity_observation("b", name="A. Chen")
+    other_company = identity_observation("c")
+    other_company.contact.company_name = "Other Company"
+    repeat = identity_observation("d")
+    saved = deduplicate_contacts([person, abbreviated, other_company, repeat])
+    assert len(saved) == 3
+    combined = next(item for item in saved if len(item.contact.source_urls) == 2)
+    assert combined.contact.source_urls == [*person.contact.source_urls, *repeat.contact.source_urls]
+
+
+def test_name_match_preserves_grounded_channels() -> None:
+    a = identity_observation("a")
+    b = identity_observation("b", profile=PROFILE, email="alex@acme.example")
+    (merged,) = deduplicate_contacts([b, a])
+    assert merged.contact.email == b.contact.email
+    assert merged.contact.linkedin_url == b.contact.linkedin_url
+    assert merged.contact.source_urls == [*a.contact.source_urls, *b.contact.source_urls]
+
+
+def test_name_match_does_not_bridge_conflicting_grounded_addresses() -> None:
+    a = identity_observation("a", profile=PROFILE, email="alex@acme.example")
+    same_profile = identity_observation("b", profile=PROFILE)
+    without_channels = identity_observation("c")
+    different_email = identity_observation("d", email="other.alex@acme.example")
+    for observations in permutations((a, same_profile, without_channels, different_email)):
+        merged, unlinked, other = deduplicate_contacts(list(observations))
+        assert merged.contact.source_urls == [*a.contact.source_urls, *same_profile.contact.source_urls]
+        assert merged.contact.email == a.contact.email
+        assert unlinked.contact.email is None
+        assert other.contact.email == different_email.contact.email
 
 
 @pytest.mark.parametrize("conflicting", [False, True])
@@ -1588,10 +1654,12 @@ async def test_raw_rows_do_not_use_the_next_page_budget(first_page_grounded: boo
         [first, first, second] if first_page_grounded else [second]
     )
     eligible = deduplicate_contacts(accepted)
-    assert len(eligible) == (2 if first_page_grounded else 1)
+    assert len(eligible) == 1
     saved = eligible[0].contact
     assert saved.full_name == "Alex Chen"
-    assert [source.url for source in saved.source_urls] == [second]
+    assert [source.url for source in saved.source_urls] == (
+        [second, first] if first_page_grounded else [second]
+    )
     assert search.await_count == 1
     assert [call.args[0] for call in fetch.await_args_list] == [first, second]
     assert [
@@ -1915,6 +1983,7 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
     url = "https://acme.example/team"
     search.return_value = SearchResponse(results=[SearchResult(url=url, title="Team")])
     cto = "Alex Chen CTO"
+    alternate_cto = "Alex Chen Chief Technology Officer"
     engineer = (
         "Jo Rivera leads the platform team at Acme as Platform Engineer. "
         f"Jo Rivera's LinkedIn profile: {PROFILE}."
@@ -1922,7 +1991,10 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
     mixed_people = "Morgan Lee is CFO at Acme. Taylor Kim is CTO at Acme."
     fetch.return_value = WebPage(
         url=url,
-        content=f"Acme Leadership\nAlex Chen\nCTO\n\n{engineer}\n{mixed_people}\nUnrelated page copy.",
+        content=(
+            f"Acme Leadership\nAlex Chen\nCTO\n\n{alternate_cto}\n\n"
+            f"{engineer}\n{mixed_people}\nUnrelated page copy."
+        ),
     )
 
     def row(name: str, title: str, excerpt: str, ref: str = "r1") -> dict[str, str]:
@@ -1936,7 +2008,7 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
 
     extraction.return_value = {
         "contacts": [
-            row("Alex Chen", "CTO", cto),
+            row("Alex Chen", "Chief Technology Officer", alternate_cto),
             row("Alex Chen", "CTO", cto),
             {
                 **row("Jo Rivera", "Platform Engineer", engineer, "r2"),
@@ -1982,10 +2054,10 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
     assert payload["candidates"] == [
         {
             "ref": "c1",
-            "job_title": "CTO",
+            "job_title": "Chief Technology Officer",
             "matched_target_role_ref": "r1",
             "discovery_reason": "Could evaluate integration feasibility.",
-            "evidence_excerpt": cto,
+            "evidence_excerpt": alternate_cto,
             "source_url": url,
             "has_business_email": False,
             "has_linkedin_profile": False,
@@ -2005,7 +2077,7 @@ async def test_ranking_gets_complete_grounded_collection_before_limit(
     batch = service._persist.await_args.args[2]
     assert [(item.full_name, item.job_title) for item in batch] == [
         ("Jo Rivera", "Platform Engineer"),
-        ("Alex Chen", "CTO"),
+        ("Alex Chen", "Chief Technology Officer"),
     ][:limit]
     assert [item.rank for item in batch] == list(range(1, len(batch) + 1))
     assert batch[0].discovery_reason == "Could evaluate integration feasibility."
