@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     openai_engagement_strategy_generation_model: str = "gpt-6.1-terra"
     openai_contact_discovery_query_generation_model: str = "gpt-6-luna"
     openai_contact_discovery_query_generation_reasoning_effort: OpenAIReasoningEffort = (
-        "low"
+        "medium"
     )
     openai_contact_discovery_source_ranking_model: str = "gpt-6-luna"
     openai_contact_discovery_source_ranking_reasoning_effort: OpenAIReasoningEffort = (

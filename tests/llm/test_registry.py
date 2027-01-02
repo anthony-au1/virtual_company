@@ -211,7 +211,7 @@ def test_contact_query_generation_has_independent_role_defaults_and_overrides() 
     assert isinstance(default, OpenAIProvider)
     assert default.role == "engagement_contact_query_generation"
     assert default.model == "gpt-6-luna"
-    assert default.reasoning_effort == "low"
+    assert default.reasoning_effort == "medium"
 
     settings.llm_provider = "anthropic"
     settings.llm_contact_discovery_query_generation_provider = ""
@@ -221,11 +221,11 @@ def test_contact_query_generation_has_independent_role_defaults_and_overrides() 
 
     settings.llm_contact_discovery_query_generation_provider = "openai"
     settings.openai_contact_discovery_query_generation_model = "custom-query-openai"
-    settings.openai_contact_discovery_query_generation_reasoning_effort = "medium"
+    settings.openai_contact_discovery_query_generation_reasoning_effort = "low"
     openai = registry.for_role(role)
     assert isinstance(openai, OpenAIProvider)
     assert openai.model == "custom-query-openai"
-    assert openai.reasoning_effort == "medium"
+    assert openai.reasoning_effort == "low"
 
     settings.llm_provider = "openai"
     settings.llm_contact_discovery_query_generation_provider = "anthropic"
@@ -236,16 +236,32 @@ def test_contact_query_generation_has_independent_role_defaults_and_overrides() 
     assert registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY).model == "claude-sonnet-5"
 
 
-def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles() -> None:
+def test_contact_discovery_defaults_to_openai_luna_without_changing_other_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT", "low")
     registry = LLMRegistry(Settings(openai_api_key=SecretStr("test-key")))
 
+    query_generation = registry.for_role(LLMRole.ENGAGEMENT_CONTACT_QUERY_GENERATION)
+    source_ranking = registry.for_role(LLMRole.ENGAGEMENT_CONTACT_SOURCE_RANKING)
+    contact_ranking = registry.for_role(LLMRole.ENGAGEMENT_CONTACT_RANKING)
     discovery = registry.for_role(LLMRole.ENGAGEMENT_CONTACT_DISCOVERY)
     extraction = registry.for_role(LLMRole.EXTRACTION)
     strategy_generation = registry.for_role(LLMRole.ENGAGEMENT_STRATEGY_GENERATION)
 
+    assert isinstance(query_generation, OpenAIProvider)
+    assert query_generation.model == "gpt-6-luna"
+    assert query_generation.reasoning_effort == "low"
+    assert isinstance(source_ranking, OpenAIProvider)
+    assert source_ranking.model == "gpt-6-luna"
+    assert source_ranking.reasoning_effort == "medium"
+    assert isinstance(contact_ranking, OpenAIProvider)
+    assert contact_ranking.model == "gpt-6-luna"
+    assert contact_ranking.reasoning_effort == "low"
     assert isinstance(discovery, OpenAIProvider)
     assert discovery.role == "engagement_contact_discovery"
     assert discovery.model == "gpt-6-luna"
+    assert discovery.reasoning_effort == "medium"
     assert isinstance(extraction, OpenAIProvider)
     assert extraction.model == "gpt-6-luna"
     assert extraction.role == "extraction"

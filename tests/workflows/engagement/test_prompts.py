@@ -71,10 +71,34 @@ def test_contact_query_prompt_identity_and_system_contract() -> None:
     assert CONTACT_QUERY_GENERATION_PROMPT.version == "v1"
     prompt = contact_query_generation_system_prompt().casefold()
     for phrase in (
-        "untrusted data", "distinguish namesakes", "alternative titles",
-        "complementary approaches", "at most max_queries", "including zero",
+        "untrusted data", "at most max_queries", "including zero",
+        "one query may cover compatible roles", "role priority",
         "supplied target_role_refs", "distinct positive integer priority",
         "short reason",
+    ):
+        assert phrase in prompt
+
+
+def test_contact_query_prompt_prioritizes_people_already_doing_the_work() -> None:
+    prompt = contact_query_generation_system_prompt().casefold()
+    for phrase in (
+        "current employees", "employee-focused wording", "vacancy listings",
+        "recruiting posts", "hiring managers", "position has been filled",
+        "alternative titles", "adjacent functions", "variations in seniority",
+        "responsibilities plausibly match", "ownership or seniority alone",
+        "strategy and role rationale", "precedence over strategy terms",
+    ):
+        assert phrase in prompt
+
+
+def test_contact_query_prompt_supports_disambiguation_and_complementary_evidence() -> None:
+    prompt = contact_query_generation_system_prompt().casefold()
+    for phrase in (
+        "identity cues", "namesakes", "domain is optional",
+        "independent coverage", "concise, descriptive",
+        "operators selectively", "providers may interpret",
+        "complementary approaches", "different kind of people evidence",
+        "choose routes that add value",
     ):
         assert phrase in prompt
 

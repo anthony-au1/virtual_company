@@ -101,10 +101,14 @@ in which case Discovery creation or scheduling returns 422 with
 | `CONTACT_DISCOVERY_MAX_CONTACTS`                   |      10 |   1–30 | Contacts persisted after grounding, deduplication and ordering          |
 
 1. **Plan searches.** A structured query-generation call uses the Target
-   company, approved Strategy and prioritized Target Roles. The application
-   checks the query budget, unique priorities, distinct valid query text, and
-   role references from the supplied set. A valid empty plan completes with
-   zero Contacts.
+   company, approved Strategy and prioritized Target Roles. The prompt
+   seeks public evidence about people currently performing relevant work.
+   It uses available company identity cues to distinguish namesakes and
+   favors complementary routes when searches would return similar results.
+   Recruiting sources can help when they identify current employees or
+   hiring leaders. The application checks the query budget, unique
+   priorities, distinct valid query text, and role references from the
+   supplied set. A valid empty plan completes with zero Contacts.
 2. **Search and select sources.** Search the validated queries in ascending
    priority order. Traverse the results round-robin, taking the next
    distinct eligible requested URL from each query in turn and retaining

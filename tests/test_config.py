@@ -177,7 +177,7 @@ def test_contact_discovery_query_and_budget_environment(monkeypatch: pytest.Monk
     variables = {
         "LLM_CONTACT_DISCOVERY_QUERY_GENERATION_PROVIDER": "anthropic",
         "OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL": "custom-openai",
-        "OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT": "medium",
+        "OPENAI_CONTACT_DISCOVERY_QUERY_GENERATION_REASONING_EFFORT": "low",
         "ANTHROPIC_CONTACT_DISCOVERY_QUERY_GENERATION_MODEL": "custom-anthropic",
         "CONTACT_DISCOVERY_MAX_QUERIES": "2",
         "CONTACT_DISCOVERY_RESULTS_PER_QUERY": "3",
@@ -187,6 +187,8 @@ def test_contact_discovery_query_and_budget_environment(monkeypatch: pytest.Monk
     for name in variables:
         monkeypatch.delenv(name, raising=False)
     defaults = Settings()
+    assert defaults.openai_contact_discovery_query_generation_model == "gpt-6-luna"
+    assert defaults.openai_contact_discovery_query_generation_reasoning_effort == "medium"
     budget_fields = tuple(name.lower() for name in tuple(variables)[4:])
     assert tuple(getattr(defaults, name) for name in budget_fields) == (5, 10, 20, 10)
 
@@ -195,7 +197,7 @@ def test_contact_discovery_query_and_budget_environment(monkeypatch: pytest.Monk
     configured = Settings()
     assert configured.llm_contact_discovery_query_generation_provider == "anthropic"
     assert configured.openai_contact_discovery_query_generation_model == "custom-openai"
-    assert configured.openai_contact_discovery_query_generation_reasoning_effort == "medium"
+    assert configured.openai_contact_discovery_query_generation_reasoning_effort == "low"
     assert configured.anthropic_contact_discovery_query_generation_model == "custom-anthropic"
     assert tuple(getattr(configured, name) for name in budget_fields) == (2, 3, 4, 1)
 
