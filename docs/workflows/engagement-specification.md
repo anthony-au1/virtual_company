@@ -123,16 +123,19 @@ in which case Discovery creation or scheduling returns 422 with
    60-second deadline.
 4. **Ground and attribute.** The model selects a supplied Target Role by
    semantic relevance, reports the documented job title, and interprets
-   company affiliation and employment from the supplied page. It should
-   omit ambiguous, former or conflicting employment claims. The application
-   validates the role reference and relevance reason, checks that the
-   normalized excerpt occurs in page text and that name and title anchors
-   occur together, and requires a local company anchor for third-party
-   sources. On a company-owned page, source provenance provides company
-   context. Optional company-domain business email and LinkedIn profile
-   details require person-specific evidence. A profile title and URL can
-   support attribution. Ambiguous channel details can be omitted while
-   retaining the Contact.
+   current employment using the entire supplied page, including team
+   headings, biographies and chronology. The page must support the link
+   between the person and employer beyond a company mention or matching
+   host. The model should omit ambiguous, former or unresolved conflicting
+   employment claims. It copies one verbatim, contiguous excerpt for the
+   person's name and documented title. The application validates the
+   role reference and relevance reason, checks that the normalized excerpt
+   occurs in the supplied page text, and checks that the name and title
+   anchors occur together. The company name can appear elsewhere on the
+   page regardless of the source domain. Optional company-domain business
+   email and LinkedIn profile details require person-specific evidence.
+   A profile title and URL can support attribution. Ambiguous channel details
+   can be omitted while retaining the Contact.
 5. **Deduplicate and rank.** Within the Run, merge compatible evidence
    connected by source, profile or email observations subject to conflict
    checks. A name alone cannot join separate records. Two or more eligible
@@ -159,10 +162,12 @@ Run. Cancellation propagates. Discovery has no PARTIAL outcome. See
 [Contact Discovery execution](../workflow-execution.md#engagement-contact-discovery-integration).
 
 Persisted discovered Contacts have PARTIALLY_VERIFIED status. It reflects
-source grounding and attribution checks. Current employment, exact identity,
-address deliverability, profile availability, recipient interest and
-commercial fit still require human judgment. The Contact collection orders
-by persisted rank, then creation time and ID, with unranked rows last.
+name and title grounding and any channel attribution checks. Company
+affiliation is the model's interpretation of the supplied page. Current
+employment, exact identity, address deliverability, profile availability,
+recipient interest and commercial fit still require human judgment. The
+Contact collection orders by persisted rank, then creation time and ID,
+with unranked rows last.
 Source descriptions summarize claims and retain source URLs.
 
 Discovery diagnostics correlate Strategy, Discovery Run and execution

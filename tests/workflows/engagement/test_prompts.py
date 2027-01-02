@@ -36,11 +36,19 @@ def test_contact_extraction_prompt_defines_verbatim_excerpt_contract() -> None:
     assert "is invalid when the title belongs to another person" in prompt
 
 
-def test_contact_extraction_prompt_requires_local_attribution_and_full_page_status() -> None:
+def test_contact_extraction_prompt_separates_page_affiliation_from_local_evidence() -> None:
     prompt = contact_extraction_system_prompt().casefold()
     for phrase in (
         "read the complete supplied public_page",
         "all statements about the same person",
+        "determine current company affiliation using the entire supplied page context",
+        "page headings, team sections, biographies, staff cards, and surrounding statements",
+        (
+            "customers, partners, investors, authors, external speakers, former employees, "
+            "and unrelated individuals"
+        ),
+        "neither a company mention nor a matching domain establishes employment by itself",
+        "the page must support linking the person and their documented role to the intended company",
         "distinguish current employment from historical roles",
         "resolve conflicting statements",
         "later departure or move to another employer",
@@ -49,11 +57,11 @@ def test_contact_extraction_prompt_requires_local_attribution_and_full_page_stat
         "do not invent employment dates",
         "preserve relevant qualifiers",
         "never join separate fragments or mix different people's details",
-        "for third-party sources, include the intended company's name in the same local evidence",
-        "a company url alone never establishes employment",
-        "customers, partners, external speakers, and former staff",
+        "the company name does not need to appear in the excerpt",
     ):
         assert phrase in prompt
+    assert "company's name in that same local passage" not in prompt
+    assert "company's name in the same local evidence" not in prompt
 
 
 def test_contact_query_prompt_identity_and_system_contract() -> None:

@@ -220,11 +220,13 @@ uses selected Hypotheses with linked support to propose feasible mutual
 value. Runtime validates shape, count and selected references. Approval is
 an individual human decision. In
 [Contact Discovery](workflows/engagement-specification.md#contact-discovery),
-the model proposes searches, interprets employment and matches supplied
-Target Roles semantically. The application checks query plan constraints,
-literal and local source anchors, role references and optional channel
-attribution. PARTIALLY_VERIFIED describes grounding. Current employment,
-identity, deliverability and commercial fit require review.
+the model proposes searches, interprets current company affiliation using
+the full supplied page and matches supplied Target Roles semantically.
+The application checks query plan constraints, literal excerpts, local
+person and title anchors, role references and optional channel attribution.
+PARTIALLY_VERIFIED describes those grounding and attribution checks.
+Current employment, identity, deliverability and commercial fit require
+review.
 
 ### Ranking and fallback
 
@@ -341,9 +343,11 @@ run-local source index. Query, title and snippet previews are capped at
 500, 160 and 320 characters respectively.
 `engagement.contact_discovery_source` can report
 requested/final URL previews, failure classification, extraction size,
-grounding and optional channel-attribution counts. Validated plan and
-ranking reasons can appear in opt-in observations. Ranking reasons are
-not business records.
+grounding and optional channel-attribution counts. The grounding validator's
+rejection codes cover required fields, excerpt integrity and local name/title
+association.
+Validated plan and ranking reasons can appear in opt-in observations.
+Ranking reasons are not business records.
 
 Contact Discovery LLM wrappers follow the global `LANGFUSE_CAPTURE_IO`
 setting; the default is false. When Langfuse is enabled and capture is

@@ -289,6 +289,7 @@ def grounded(
     name: str = "Alex Chen",
     title: str = "CTO",
     source: str = "https://acme.example/team",
+    domain: str | None = "acme.example",
     content: str | None = None,
     page_title: str | None = None,
     content_truncated: bool = False,
@@ -306,7 +307,7 @@ def grounded(
             **fields,
         ),
         company_name="Acme",
-        domain="acme.example",
+        domain=domain,
         role=(ROLES if roles is None else roles)[0],
         source_url=source,
         content=content if content is not None else excerpt,
@@ -344,13 +345,19 @@ def test_converted_contact_links_are_usable_by_existing_grounding() -> None:
         ("Alex Chen CTO", "CTO", "Alex Chen\n\nCTO"),
         ("Alex Chen CTO", "CTO", "Alex Chen\nMorgan Lee\nCTO"),
         ("Alex Chen CTO", "CTO", "Alex\n\nChen CTO"),
+        (
+            "Alex Chen leads engineering at Acme as CTO.",
+            "CTO",
+            "Alex Chen leads engineering at\nAcme as CTO.",
+        ),
         ("Alex Chen is CTO\x00 at Acme.", "CTO\x00", None),
     ],
 )
+@pytest.mark.parametrize("domain", ["acme.example", None], ids=["known-domain", "unknown-domain"])
 def test_grounding_rejects_unsupported_or_separated_anchors(
-    excerpt: str, title: str, content: str | None
+    excerpt: str, title: str, content: str | None, domain: str | None
 ) -> None:
-    assert grounded(excerpt, title=title, content=content) is None
+    assert grounded(excerpt, title=title, content=content, domain=domain) is None
 
 
 @pytest.mark.parametrize(
@@ -415,13 +422,6 @@ def test_grounding_rejects_reconstructed_stitched_and_cross_person_evidence(
             "missing_job_title_anchor",
         ),
         (
-            "Alex Chen is CTO.",
-            "CTO",
-            "https://directory.example/people",
-            "Alex Chen is CTO.",
-            "missing_company_affiliation_anchor",
-        ),
-        (
             "Alex Chen CTO",
             "CTO",
             "https://acme.example/team",
@@ -450,37 +450,28 @@ def test_grounding_diagnostics_identify_failed_checks_without_changing_decisions
     assert diagnostic.reason_code == reason_code
 
 
-def test_grounding_diagnostics_preserve_first_party_affiliation_semantics() -> None:
+@pytest.mark.parametrize(
+    ("source", "domain"),
+    [
+        ("https://acme.example/team", "acme.example"),
+        ("https://directory.example/people", "acme.example"),
+        ("https://acme.example/team", None),
+    ],
+    ids=["first-party", "third-party", "unknown-domain"],
+)
+def test_grounding_diagnostics_accept_person_evidence_without_company_anchor(
+    source: str, domain: str | None
+) -> None:
     excerpt = "Alex Chen is CTO."
-    first_party = GroundingDiagnostic()
-    third_party = GroundingDiagnostic()
+    diagnostic = GroundingDiagnostic()
+    without_diagnostics = grounded(excerpt, source=source, domain=domain)
+    with_diagnostics = grounded(
+        excerpt, source=source, domain=domain, diagnostics=diagnostic
+    )
 
-    first_party_without_diagnostics = grounded(excerpt)
-    first_party_with_diagnostics = grounded(excerpt, diagnostics=first_party)
-    third_party_without_diagnostics = grounded(
-        excerpt, source="https://directory.example/people"
-    )
-    third_party_with_diagnostics = grounded(
-        excerpt, source="https://directory.example/people", diagnostics=third_party
-    )
-    assert first_party_without_diagnostics == first_party_with_diagnostics
-    assert first_party_with_diagnostics is not None
-    assert third_party_without_diagnostics == third_party_with_diagnostics is None
-    assert third_party.reason_code == "missing_company_affiliation_anchor"
-
-    supported_third_party_excerpt = "Alex Chen is CTO at Acme."
-    supported_third_party = GroundingDiagnostic()
-    supported_without_diagnostics = grounded(
-        supported_third_party_excerpt, source="https://directory.example/people"
-    )
-    supported_with_diagnostics = grounded(
-        supported_third_party_excerpt,
-        source="https://directory.example/people",
-        diagnostics=supported_third_party,
-    )
-    assert supported_without_diagnostics == supported_with_diagnostics
-    assert supported_with_diagnostics is not None
-    assert supported_third_party.reason_code == "accepted"
+    assert without_diagnostics == with_diagnostics
+    assert with_diagnostics is not None
+    assert diagnostic.reason_code == "accepted"
 
 
 def test_grounding_diagnostics_preserve_existing_chronology_boundary() -> None:
@@ -577,15 +568,15 @@ def test_grounded_fields_only_allow_explicit_business_emails_and_profiles() -> N
         ),
     ],
 )
-def test_first_party_cards_ground_name_and_title_without_a_local_company_name(
-    content: str, excerpt: str, title: str
+@pytest.mark.parametrize("domain", ["acme.example", None], ids=["known-domain", "unknown-domain"])
+def test_team_cards_ground_name_and_title_without_a_local_company_name(
+    content: str, excerpt: str, title: str, domain: str | None
 ) -> None:
-    finding = grounded(excerpt, content=content, title=title)
+    finding = grounded(excerpt, content=content, title=title, domain=domain)
     assert finding is not None
     assert (finding.contact.full_name, finding.contact.job_title) == ("Alex Chen", title)
     assert finding.contact.company_name == "Acme"
     assert finding.contact.source_urls[0].description == f"Page lists Alex Chen as {title} at Acme."
-    assert grounded(excerpt, title=title, content=content, source="https://directory.example") is None
 
 
 @pytest.mark.parametrize(
@@ -597,8 +588,8 @@ def test_first_party_cards_ground_name_and_title_without_a_local_company_name(
         "Alex Chen\nCTO\nAcme",
     ],
 )
-def test_third_party_attribution_accepts_different_layouts_and_word_orders(excerpt: str) -> None:
-    content = excerpt.replace("Alex Chen", "Alex\t Chen").replace("at Acme", "at\nAcme")
+def test_person_evidence_grounds_with_direct_employer_attribution(excerpt: str) -> None:
+    content = excerpt.replace("Alex Chen", "Alex\t Chen").replace("CTO at Acme.", "CTO at\nAcme.")
     finding = grounded(excerpt, content=content, source="https://directory.example/people")
     assert finding is not None
     assert finding.contact.job_title == "CTO"
@@ -610,10 +601,11 @@ def test_third_party_attribution_accepts_different_layouts_and_word_orders(excer
         "Alex Chen is CTO at Beta.",
         "Alex Chen is CTO at Beta. Morgan Lee is CFO at Acme.",
         "Alex Chen is CTO at AcmeCo.",
+        "Alex Chen is CTO. Alex leads Acme's engineering team.",
     ],
 )
-def test_third_party_company_anchor_must_be_local_to_name_and_title(excerpt: str) -> None:
-    assert grounded(excerpt, source="https://acme.example.directory.example/team") is None
+def test_person_grounding_does_not_decide_company_affiliation(excerpt: str) -> None:
+    assert grounded(excerpt, source="https://acme.example.directory.example/team") is not None
 
 
 def test_grounding_cannot_use_a_word_prefix_or_the_cut_end_of_a_page() -> None:
@@ -626,6 +618,11 @@ def test_grounding_cannot_use_a_word_prefix_or_the_cut_end_of_a_page() -> None:
 @pytest.mark.parametrize(
     ("body", "selected_excerpt"),
     [
+        pytest.param(
+            "Acme Leadership\n\nAlex Chen\nCTO",
+            "Alex Chen\nCTO",
+            id="team-card-under-company-heading",
+        ),
         pytest.param("Alex Chen was formerly CTO at Acme.", None, id="former"),
         pytest.param(
             "Alex Chen is CTO at Acme. Alex Chen subsequently left Acme and joined Beta.",
@@ -860,6 +857,16 @@ def test_email_ownership_is_independent_of_employment(
     assert finding is not None
     assert finding.contact.email == expected_email
     assert finding.contact.company_name == "Acme"
+
+
+def test_unknown_domain_omits_business_email_but_preserves_owned_linkedin_profile() -> None:
+    email = "alex@acme.example"
+    excerpt = f"Alex Chen CTO\nAlex Chen's email: {email}\nAlex Chen's LinkedIn profile: {PROFILE}"
+    finding = grounded(excerpt, domain=None, email=email, linkedin_url=PROFILE)
+
+    assert finding is not None
+    assert finding.contact.email is None
+    assert finding.contact.linkedin_url == "https://www.linkedin.com/in/alex-chen"
 
 
 @pytest.mark.parametrize(

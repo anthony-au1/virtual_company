@@ -146,9 +146,9 @@ def _literal_text(value: str, *, separator: str) -> str:
 
 
 def _grounding_rejection_reason(
-    evidence: _Evidence, anchors: tuple[str, ...]
+    evidence: _Evidence, anchors: tuple[str, str]
 ) -> str | None:
-    """Apply excerpt and local-anchor checks once and return the rejection reason."""
+    """Check the literal excerpt and local name/title anchors."""
     excerpt = _literal_text(evidence.excerpt, separator=r"\s+")
     occurrences = list(re.finditer(excerpt, evidence.text))
     if not occurrences:
@@ -188,8 +188,6 @@ def _grounding_rejection_reason(
         return "missing_name_anchor"
     if not anchor_present[1]:
         return "missing_job_title_anchor"
-    if len(anchors) > 2 and not anchor_present[2]:
-        return "missing_company_affiliation_anchor"
     return "local_anchor_proximity_failed"
 
 
@@ -291,8 +289,6 @@ def ground_contact(
     )
     first_party = _matches_domain(urlsplit(source_url).hostname, domain)
     anchors = (comparison_name, comparison_title)
-    if not first_party:
-        anchors += (comparison_company,)
     fields_valid = all(
         value and "\x00" not in value
         for value in (*anchors, excerpt, comparison_company)
